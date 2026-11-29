@@ -9,6 +9,10 @@
 import { describe, expect, test } from 'bun:test'
 import { CountingSemaphore, gitSemaphore } from '../../app/Actions/Git/semaphore'
 import { runGit, spawnGitLimited } from '../../app/Actions/Git/git'
+import { stdoutStream } from '../../app/Actions/Git/stream'
+
+/** This checkout's object store: a real repository with more output than one pipe holds. */
+const repository = Bun.spawnSync(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir']).stdout.toString().trim()
 
 /** Settle whatever is ready without waiting on anything that is not. */
 async function tick(): Promise<void> {
@@ -129,6 +133,44 @@ describe('spawnGitLimited', () => {
 
     await new Promise<void>(resolve => child!.on('close', () => resolve()))
     await tick()
+
+    expect(semaphore.active).toBe(0)
+  })
+
+  // A clone whose client walks away mid-transfer: the stream is cancelled, git
+  // is killed, and the slot must come back. CI cancels superseded runs during
+  // their checkout, so this is routine traffic, and a slot that leaked here
+  // never returned: eight of them and every clone answered 503 until restart.
+  test('releases its slot when the reader cancels mid-stream', async () => {
+    const semaphore = gitSemaphore('heavy')
+    const child = await spawnGitLimited('heavy', repository, ['cat-file', '--batch-all-objects', '--batch'])
+
+    expect(child).not.toBeNull()
+    expect(semaphore.active).toBe(1)
+
+    const reader = stdoutStream(child!).getReader()
+    await reader.read()
+    await reader.cancel()
+
+    const until = Date.now() + 5_000
+    while (semaphore.active > 0 && Date.now() < until)
+      await new Promise(resolve => setTimeout(resolve, 20))
+
+    expect(semaphore.active).toBe(0)
+  })
+
+  // The same walk-away, one level up: a child that exits while its output
+  // was never read to the end.
+  test('releases its slot when the child exits with output nobody read', async () => {
+    const semaphore = gitSemaphore('heavy')
+    const child = await spawnGitLimited('heavy', repository, ['cat-file', '--batch-all-objects', '--batch'])
+
+    expect(child).not.toBeNull()
+    child!.kill('SIGKILL')
+
+    const until = Date.now() + 5_000
+    while (semaphore.active > 0 && Date.now() < until)
+      await new Promise(resolve => setTimeout(resolve, 20))
 
     expect(semaphore.active).toBe(0)
   })

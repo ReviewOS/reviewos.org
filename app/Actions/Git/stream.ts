@@ -69,6 +69,9 @@ export function stdoutStream(child: StreamableChild): ReadableStream<Uint8Array>
     },
     cancel() {
       child.kill('SIGKILL')
+      // Let go of the pipe too, so the unread remainder is discarded rather
+      // than held open behind an iterator nobody will advance again.
+      void iterator.return?.()
     },
   })
 }

@@ -394,6 +394,9 @@ async function runGitCommand(command: Command, report: (error: unknown) => void)
   child.stdout.on('data', chunk => command.write(new Uint8Array(chunk)))
   child.stderr.on('data', chunk => command.writeStderr(new Uint8Array(chunk)))
 
+  // Released at exit too: see `spawnGitLimited` for the slot that leaked
+  // when only `close` released it.
+  child.on('exit', () => releaseSlot())
   child.on('error', (error) => {
     releaseSlot()
     report(error)

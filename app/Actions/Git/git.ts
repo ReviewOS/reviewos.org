@@ -370,8 +370,14 @@ export async function spawnGitLimited(
 
   const child = spawnGit(repositoryPath, args, env)
 
-  // `close` rather than `exit`: the slot guards the whole process including
-  // its output being read, and `close` is when the streams are done.
+  // `exit` as well as `close`. `close` waits for stdout to end, and stdout
+  // only ends once somebody reads it to the end: a clone whose client walked
+  // away (a cancelled CI run, mid-checkout) killed git with output still
+  // unread, so `close` never came and the slot never returned. Eight of those
+  // and every transfer answered 503 until the server restarted. Once git has
+  // exited it holds no CPU, disk or memory of its own, which is all the slot
+  // ever stood for; whatever output remains is already in this process.
+  child.on('exit', release)
   child.on('close', release)
   child.on('error', release)
 
