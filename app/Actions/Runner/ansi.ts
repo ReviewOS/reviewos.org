@@ -58,16 +58,22 @@ interface Style {
   underline: boolean
 }
 
+import { neutralizeTemplateSyntax } from '@stacksjs/stx/template-syntax-escape'
+
+/** Bare no-arg STX block directives that `neutralizeTemplateSyntax` does not yet catch. */
+const BARE_STX_DIRECTIVE = /@(?=(?:auth|guest|production|development|staging|testing|once|verbatim|raw|csrf)(?![a-z]))/g
+
 const NOTHING: Style = { colour: '', background: '', bold: false, dim: false, italic: false, underline: false }
 
-/** HTML-escaped, including quotes: this text ends up inside attributes too. */
+/** HTML-escaped, including quotes and STX template directives: this text lands inside attributes and `{!! job.logHtml !!}`. */
 export function escapeHtml(text: string): string {
-  return text
+  return neutralizeTemplateSyntax(text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
+    .replace(/'/g, '&#39;'))
+    .replace(BARE_STX_DIRECTIVE, '&#64;')
 }
 
 /** Apply one SGR parameter to a style, the way a terminal would. */

@@ -44,6 +44,14 @@ describe('escapeHtml', () => {
   test('escapes the ampersand first, so an entity is not double-decoded', () => {
     expect(escapeHtml('&lt;')).toBe('&amp;lt;')
   })
+
+  test('neutralizes bare STX block directives in source text such as @testing-library or @guest', () => {
+    expect(escapeHtml("import '@testing-library/react'")).toBe("import '&#64;testing-library/react'")
+    expect(escapeHtml('@guest @auth @production @staging @development')).toBe(
+      '&#64;guest &#64;auth &#64;production &#64;staging &#64;development',
+    )
+    expect(escapeHtml('hello @octocat')).toBe('hello @octocat')
+  })
 })
 
 describe('tokenKey', () => {

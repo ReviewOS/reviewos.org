@@ -87,6 +87,12 @@ describe('what the log cannot do to the page', () => {
     expect(escapeHtml(`" '`)).toBe('&quot; &#39;')
   })
 
+  test('neutralizes STX directives in CI log output so logs cannot trigger template passes', () => {
+    expect(escapeHtml('Installing @testing-library/react {{ env }} @if(true)')).toContain('&#64;testing-library/react')
+    expect(escapeHtml('Installing @testing-library/react {{ env }} @if(true)')).toContain('&#64;if(true)')
+    expect(escapeHtml('Installing @testing-library/react {{ env }} @if(true)')).not.toContain('{{')
+  })
+
   test('a link is only ever http or https', () => {
     // The one thing a log must not be able to do is hand the reader a
     // `javascript:` URL dressed as a build artefact.

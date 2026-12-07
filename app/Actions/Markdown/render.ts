@@ -107,12 +107,16 @@ const PARSER_OPTIONS = {
   headings: { ids: true },
 } as const
 
+/** Bare no-arg STX block directives that `neutralizeTemplateSyntax` does not yet catch. */
+const BARE_STX_DIRECTIVE = /@(?=(?:auth|guest|production|development|staging|testing|once|verbatim|raw|csrf)(?![a-z]))/g
+
 /** Text placed between tags. */
 export function escapeText(value: string): string {
   return neutralizeTemplateSyntax(value
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;'))
+    .replace(BARE_STX_DIRECTIVE, '&#64;')
 }
 
 /**

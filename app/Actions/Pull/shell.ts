@@ -15,6 +15,9 @@
 
 import { neutralizeTemplateSyntax } from '@stacksjs/stx/template-syntax-escape'
 
+/** Bare no-arg STX block directives that `neutralizeTemplateSyntax` does not yet catch. */
+const BARE_STX_DIRECTIVE = /@(?=(?:auth|guest|production|development|staging|testing|once|verbatim|raw|csrf)(?![a-z]))/g
+
 /** Escape text and attributes, including later template passes over the page. */
 export function escapeHtml(value: string): string {
   return neutralizeTemplateSyntax(value
@@ -22,6 +25,7 @@ export function escapeHtml(value: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;'))
+    .replace(BARE_STX_DIRECTIVE, '&#64;')
 }
 
 /**
