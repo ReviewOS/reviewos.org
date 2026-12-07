@@ -17,10 +17,19 @@
  */
 
 import type { Actor, LockRecord, LockStore, ObjectStoreLike } from 'ts-git-lfs'
+import type { MalwarePolicy, MalwareScanner } from '../Security/malware'
 import { ObjectStore, verifyObject } from 'ts-git-lfs'
+import { normalizeMalwarePolicy, scanMalwareBytes } from '../Security/malware'
 import { blobStore } from './blobs'
 import { join, resolve } from 'node:path'
 import { path as frameworkPath } from '@stacksjs/path'
+
+export interface LfsObjectStoreOptions {
+  policy?: MalwarePolicy
+  scanner?: MalwareScanner
+  repositoryId?: number | null
+  onWarning?: (detail: { oid: string, signature: string, reason: string }) => void
+}
 
 /**
  * The LFS object store, on this forge's blob store.
@@ -36,9 +45,10 @@ import { path as frameworkPath } from '@stacksjs/path'
  * a two-level fan-out, so an instance that already has LFS objects on disk
  * finds every one of them exactly where it left them.
  */
-export function blobObjectStore(owner: string, name: string): ObjectStoreLike {
+export function blobObjectStore(owner: string, name: string, options: LfsObjectStoreOptions = {}): ObjectStoreLike {
   const prefix = `lfs/${owner.toLowerCase()}/${stripGitSuffix(name).toLowerCase()}`
   const keyFor = (oid: string): string => `${prefix}/${oid.slice(0, 2)}/${oid.slice(2, 4)}/${oid}`
+  const policy = normalizeMalwarePolicy(options.policy)
 
   return {
     async lookup(oid: string) {
@@ -97,6 +107,22 @@ export function blobObjectStore(owner: string, name: string): ObjectStoreLike {
 
       if (!verified.ok)
         return { ok: false, reason: verified.reason }
+
+      // Scan verified bytes before storing so infected LFS objects never land
+      // in object storage.
+      const verdict = await scanMalwareBytes(
+        bytes,
+        { surface: 'lfs', oid: verified.oid, repositoryId: options.repositoryId ?? null },
+        options.scanner,
+      )
+      if (!verdict.clean) {
+        if (policy === 'warn') {
+          options.onWarning?.({ oid: verified.oid, signature: verdict.signature, reason: verdict.reason })
+        }
+        else {
+          return { ok: false, reason: `LFS object ${verified.oid} refused: ${verdict.reason}` }
+        }
+      }
 
       const key = keyFor(verified.oid)
       const store = await blobStore()

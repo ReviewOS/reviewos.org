@@ -24,7 +24,11 @@
  * the ordinary object store, which is exactly what it should do.
  */
 
+import type { MalwareScanner } from '../Security/malware'
 import type { Finding, SecretPattern } from './secrets'
+import { Buffer } from 'node:buffer'
+import process from 'node:process'
+import { scanMalwareBytes } from '../Security/malware'
 import { isFullSha, runGit } from './git'
 import { ZERO_SHA } from './push'
 import { assertConfiguredScanBudget, CONFIGURED_SCAN_BUDGET_MS, ConfiguredPatternError } from './patterns'
@@ -232,5 +236,199 @@ export function reportLines(findings: readonly Finding[], truncated = false): st
   if (truncated)
     lines.push('  (the push was too large to scan completely)')
 
+  return lines
+}
+
+/** Per-push cap on new blobs inspected by the malware pass. */
+export const MALWARE_BLOB_LIMIT = 500
+/** Maximum size of a single blob read from git quarantine for malware scanning. */
+export const MALWARE_MAX_BLOB_BYTES = 16 * 1024 * 1024
+/** Total byte budget across all blobs scanned in one ref update. */
+export const MALWARE_TOTAL_BYTE_LIMIT = 64 * 1024 * 1024
+
+export interface MalwareBlobFinding {
+  oid: string
+  path: string
+  signature: string
+  reason: string
+}
+
+export interface MalwareScanResult {
+  findings: MalwareBlobFinding[]
+  scannedBlobs: number
+  scannedBytes: number
+  truncated: boolean
+}
+
+/**
+ * Scan every new blob introduced by a ref update (including binary files) for
+ * malware directly out of git's quarantine object directory.
+ *
+ * Uses `git rev-list --objects` to enumerate new objects and a single binary
+ * `git cat-file --batch` stream to read raw blob bytes without per-file forks
+ * or UTF-8 mangling.
+ */
+export async function scanMalwareUpdate(
+  repositoryPath: string,
+  before: string,
+  after: string,
+  options: {
+    quarantine?: QuarantineEnv
+    excludeRefs?: readonly string[]
+    scanner?: MalwareScanner
+    blobLimit?: number
+    maxBlobBytes?: number
+    totalByteLimit?: number
+    repositoryId?: number | null
+  } = {},
+): Promise<MalwareScanResult> {
+  if (!isFullSha(after))
+    return { findings: [], scannedBlobs: 0, scannedBytes: 0, truncated: false }
+
+  const blobLimit = options.blobLimit ?? MALWARE_BLOB_LIMIT
+  const maxBlobBytes = options.maxBlobBytes ?? MALWARE_MAX_BLOB_BYTES
+  const totalByteLimit = options.totalByteLimit ?? MALWARE_TOTAL_BYTE_LIMIT
+
+  const revArgs = [
+    'rev-list',
+    `--max-count=${SCAN_COMMIT_LIMIT}`,
+    '--objects',
+    '--no-object-names',
+  ]
+  // Note: we WANT object paths so findings report the exact file path, so omit --no-object-names.
+  revArgs.pop()
+
+  let input: string | undefined
+  if (isFullSha(before) && before !== ZERO_SHA) {
+    revArgs.push(`${before}..${after}`)
+  }
+  else {
+    revArgs.push('--stdin')
+    input = [after, ...(options.excludeRefs ?? []).map(ref => `^${ref}`)].join('\n')
+  }
+
+  const listResult = await runGit(repositoryPath, revArgs, {
+    timeoutMs: 20_000,
+    input,
+    maxBytes: 2 * 1024 * 1024,
+    priority: 'background',
+    env: options.quarantine as Record<string, string> | undefined,
+  })
+
+  if (!listResult.ok)
+    return { findings: [], scannedBlobs: 0, scannedBytes: 0, truncated: false }
+
+  const candidates = new Map<string, string>()
+  let truncated = listResult.truncated === true
+  for (const rawLine of listResult.stdout.split('\n')) {
+    if (rawLine.length < 42)
+      continue
+    const space = rawLine.indexOf(' ')
+    if (space !== 40)
+      continue
+    const oid = rawLine.slice(0, 40)
+    const filePath = rawLine.slice(41)
+    if (!filePath || !isFullSha(oid) || candidates.has(oid))
+      continue
+    candidates.set(oid, filePath)
+    if (candidates.size >= blobLimit) {
+      truncated = true
+      break
+    }
+  }
+
+  if (candidates.size === 0)
+    return { findings: [], scannedBlobs: 0, scannedBytes: 0, truncated }
+
+  const oids = [...candidates.keys()]
+  const batchInput = `${oids.join('\n')}\n`
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    ...(options.quarantine ?? {}),
+  }
+
+  const proc = Bun.spawn(['git', '--git-dir', repositoryPath, 'cat-file', '--batch'], {
+    stdin: new Blob([batchInput]),
+    stdout: 'pipe',
+    stderr: 'pipe',
+    env,
+  })
+
+  const rawOut = new Uint8Array(await new Response(proc.stdout).arrayBuffer())
+  const exitCode = await proc.exited
+  if (exitCode !== 0)
+    return { findings: [], scannedBlobs: 0, scannedBytes: 0, truncated }
+
+  const findings: MalwareBlobFinding[] = []
+  let scannedBlobs = 0
+  let scannedBytes = 0
+  let pos = 0
+
+  while (pos < rawOut.length) {
+    // Find header newline
+    let nl = pos
+    while (nl < rawOut.length && rawOut[nl] !== 0x0A)
+      nl++
+    if (nl >= rawOut.length)
+      break
+
+    const header = Buffer.from(rawOut.subarray(pos, nl)).toString('utf8')
+    pos = nl + 1
+
+    const parts = header.split(' ')
+    if (parts.length < 3 || parts[1] === 'missing')
+      continue
+
+    const oid = parts[0]
+    const objType = parts[1]
+    const size = Number.parseInt(parts[2], 10)
+    if (!Number.isSafeInteger(size) || size < 0 || pos + size > rawOut.length)
+      break
+
+    const body = rawOut.subarray(pos, pos + size)
+    pos += size + 1 // trailing LF after object payload
+
+    if (objType !== 'blob')
+      continue
+
+    if (size > maxBlobBytes) {
+      truncated = true
+      continue
+    }
+    if (scannedBytes + size > totalByteLimit) {
+      truncated = true
+      break
+    }
+
+    const filePath = candidates.get(oid) ?? oid
+    scannedBlobs++
+    scannedBytes += size
+
+    const verdict = await scanMalwareBytes(
+      body,
+      { surface: 'git-push', name: filePath, oid, repositoryId: options.repositoryId ?? null },
+      options.scanner,
+    )
+    if (!verdict.clean) {
+      findings.push({
+        oid,
+        path: filePath,
+        signature: verdict.signature,
+        reason: verdict.reason,
+      })
+    }
+  }
+
+  return { findings, scannedBlobs, scannedBytes, truncated }
+}
+
+export function malwareReportLines(findings: readonly MalwareBlobFinding[], truncated = false): string[] {
+  const lines: string[] = []
+  for (const finding of findings.slice(0, REPORT_LIMIT))
+    lines.push(`  ${finding.path}  malware detected: ${finding.signature}`)
+  if (findings.length > REPORT_LIMIT)
+    lines.push(`  ...and ${findings.length - REPORT_LIMIT} more`)
+  if (truncated)
+    lines.push('  (some large blobs were skipped due to push scan limits)')
   return lines
 }

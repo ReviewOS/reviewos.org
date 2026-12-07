@@ -5,7 +5,8 @@ import { serviceArgs, spawnGitLimited } from '../app/Actions/Git/git'
 import { cacheStdout, stdoutStream } from '../app/Actions/Git/stream'
 import { gitRequestBody, UnsupportedGitContentEncoding } from '../app/Actions/Git/requestBody'
 import { GATE_ENDPOINT, HOOK_ENDPOINT, hookSecret, repositoryByGitDir, repositoryPaths } from '../app/Actions/Git/hooks'
-import { refsToExclude, reportLines, safeQuarantine, scanUpdate } from '../app/Actions/Git/scan'
+import { malwareReportLines, refsToExclude, reportLines, safeQuarantine, scanMalwareUpdate, scanUpdate } from '../app/Actions/Git/scan'
+import { normalizeMalwarePolicy } from '../app/Actions/Security/malware'
 import { CONFIGURED_SCAN_BUDGET_MS, ConfiguredPatternError, instancePatterns, pushProtectionSettings } from '../app/Actions/Git/patterns'
 import { decideBypass, readBypass } from '../app/Actions/Git/bypass'
 import { auditEvent } from '../app/Audit/events'
@@ -538,16 +539,25 @@ route.post(GATE_ENDPOINT, async (request: any) => {
   if (refused.length > 0)
     return new Response(JSON.stringify({ ok: false, refused }), { headers: { 'Content-Type': 'application/json' } })
 
+  // Malware pass over every new blob (including binaries) in git's quarantine.
+  const malware = await scanMalwarePushed(payload, path, repository, updates)
+  if (malware.refused.length > 0) {
+    return new Response(
+      JSON.stringify({ ok: false, refused: malware.refused }),
+      { headers: { 'Content-Type': 'application/json' } },
+    )
+  }
+
   // Push protection. Scanning after the fact is a cleanup procedure: by then
   // the credential is in the reflog, in every clone, and possibly in a mirror.
   // This is the one moment where refusing prevents anything.
   const settings = await pushProtectionSettings()
   if (!settings.enabled)
-    return allow()
+    return allow(malware.warnings.length > 0 ? { warnings: malware.warnings } : {})
 
   const protection = await scanPushed(payload, path, repository, updates)
   if (protection.length === 0)
-    return allow()
+    return allow(malware.warnings.length > 0 ? { warnings: malware.warnings } : {})
 
   // Somebody has looked at a finding and decided it is wrong. The bypass is
   // easy to use and impossible to use quietly - see `app/Actions/Git/bypass`.
@@ -606,6 +616,49 @@ route.post(GATE_ENDPOINT, async (request: any) => {
  * security check did not complete. Other optional scan failures retain their
  * existing fail-open policy.
  */
+async function scanMalwarePushed(
+  payload: any,
+  path: string,
+  repository: any,
+  updates: ReturnType<typeof parseRefUpdates>,
+): Promise<{ refused: Array<{ ref: string, reason: string }>, warnings: string[] }> {
+  const policy = normalizeMalwarePolicy(repository?.malware_scan_policy)
+  const quarantine = safeQuarantine(payload?.quarantine, path)
+  const creating = updates.filter(update => update.change === 'created')
+  const excludeRefs = creating.length > 0
+    ? await refsToExclude(path, updates.map(update => update.ref), quarantine)
+    : []
+
+  const refused: Array<{ ref: string, reason: string }> = []
+  const warnings: string[] = []
+
+  for (const update of updates) {
+    if (update.change === 'deleted')
+      continue
+
+    const result = await scanMalwareUpdate(path, update.before, update.after, {
+      quarantine,
+      excludeRefs,
+      repositoryId: Number(repository?.id) || null,
+    })
+
+    if (result.findings.length === 0)
+      continue
+
+    const lines = [
+      `${update.name} carries malware:`,
+      ...malwareReportLines(result.findings, result.truncated),
+    ].join('\n')
+
+    if (policy === 'warn')
+      warnings.push(lines)
+    else
+      refused.push({ ref: update.ref, reason: lines })
+  }
+
+  return { refused, warnings }
+}
+
 async function scanPushed(
   payload: any,
   path: string,
@@ -1143,7 +1196,10 @@ async function lfs(request: any): Promise<Response> {
     // The blob store rather than a directory, so LFS follows the same driver
     // as everything else. On a local instance the keys resolve to the paths
     // the objects already occupy.
-    objects: blobObjectStore(parsed.owner, parsed.name),
+    objects: blobObjectStore(parsed.owner, parsed.name, {
+      policy: normalizeMalwarePolicy((repository as any).malware_scan_policy),
+      repositoryId: Number(repository.id),
+    }),
     locks: new DatabaseLockStore(Number(repository.id)),
     endpoint: endpointFor(request, parsed.owner, parsed.name),
     authorize: () => ({ actor: actorFrom(user, mayWrite), read: mayRead, write: mayWrite }),

@@ -1,4 +1,6 @@
 import type { BlobStore } from '../Git/blobs'
+import type { MalwarePolicy, MalwareScanner } from '../Security/malware'
+import { MalwareDetectedError, normalizeMalwarePolicy, scanMalwareStream } from '../Security/malware'
 
 /**
  * Files attached to a release: a built binary, a checksum file, a signature.
@@ -193,20 +195,110 @@ function headerSafe(name: string): string {
     .slice(0, 200) || 'download'
 }
 
-/** Validate actual streamed bytes and hash incrementally, without a second upload buffer. */
-export async function storeAssetUpload(store: BlobStore, key: string, file: Pick<File, 'size' | 'stream'>): Promise<string> {
-  if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > MAX_ASSET_BYTES) throw new Error('Invalid upload size')
+export interface StoreAssetUploadOptions {
+  policy?: MalwarePolicy
+  scanner?: MalwareScanner
+  name?: string
+  repositoryId?: number | null
+  onWarning?: (detail: { name?: string, signature: string, reason: string }) => void
+}
+
+/** Validate actual streamed bytes, hash incrementally, and scan for malware while streaming. */
+export async function storeAssetUpload(
+  store: BlobStore,
+  key: string,
+  file: Pick<File, 'size' | 'stream'>,
+  options: StoreAssetUploadOptions = {},
+): Promise<string> {
+  if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > MAX_ASSET_BYTES)
+    throw new Error('Invalid upload size')
+
+  const policy = normalizeMalwarePolicy(options.policy)
   const hash = new Bun.CryptoHasher('sha256')
   let received = 0
+
+  // Tee chunks into the streaming malware scanner concurrently with store.put
+  // so large release binaries are scanned incrementally without buffering the
+  // entire file in memory.
+  let scanController!: ReadableStreamDefaultController<Uint8Array>
+  let scanStreamClosed = false
+  const scanReadable = new ReadableStream<Uint8Array>({
+    start(controller) {
+      scanController = controller
+    },
+    cancel() {
+      scanStreamClosed = true
+    },
+  })
+  const scanPromise = scanMalwareStream(
+    scanReadable,
+    { surface: 'release-asset', name: options.name, repositoryId: options.repositoryId ?? null },
+    options.scanner,
+  )
+
   async function* upload() {
-    for await (const chunk of file.stream()) {
-      received += chunk.byteLength
-      if (received > file.size) throw new Error('Upload exceeded its declared size')
-      hash.update(chunk); yield chunk
+    try {
+      for await (const chunk of file.stream()) {
+        received += chunk.byteLength
+        if (received > file.size)
+          throw new Error('Upload exceeded its declared size')
+        hash.update(chunk)
+        if (!scanStreamClosed) {
+          try {
+            scanController.enqueue(chunk)
+          }
+          catch {
+            scanStreamClosed = true
+          }
+        }
+        yield chunk
+      }
+      if (received !== file.size)
+        throw new Error('Upload did not match its declared size')
+      if (!scanStreamClosed) {
+        scanStreamClosed = true
+        try {
+          scanController.close()
+        }
+        catch {}
+      }
     }
-    if (received !== file.size) throw new Error('Upload did not match its declared size')
+    catch (err) {
+      if (!scanStreamClosed) {
+        scanStreamClosed = true
+        try {
+          scanController.error(err)
+        }
+        catch {}
+      }
+      throw err
+    }
   }
-  const written = await store.put(key, upload())
-  if (written.size !== received) throw new Error('Stored upload size differs')
+
+  let written: { size: number }
+  try {
+    written = await store.put(key, upload())
+  }
+  catch (err) {
+    // Wait for scanPromise to settle to avoid unhandled rejections.
+    await scanPromise.catch(() => {})
+    throw err
+  }
+
+  const verdict = await scanPromise
+  if (!verdict.clean) {
+    if (policy === 'warn') {
+      options.onWarning?.({ name: options.name, signature: verdict.signature, reason: verdict.reason })
+    }
+    else {
+      await store.delete(key).catch(() => {})
+      throw new MalwareDetectedError(verdict.signature, `Release asset refused: ${verdict.reason}`)
+    }
+  }
+
+  if (written.size !== received) {
+    await store.delete(key).catch(() => {})
+    throw new Error('Stored upload size differs')
+  }
   return hash.digest('hex')
 }

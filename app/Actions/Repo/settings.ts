@@ -10,6 +10,7 @@
  */
 
 import { isSafeSegment } from '../Git/storage'
+import { MALWARE_POLICIES } from '../Security/malware'
 import { isNotFalse } from '../Support/sql'
 
 /** Fields a settings change may touch. Absent means "leave it alone". */
@@ -26,6 +27,7 @@ export interface SettingsPatch {
   allow_rebase_merge?: boolean
   delete_branch_on_merge?: boolean
   default_merge_strategy?: string
+  malware_scan_policy?: string
 }
 
 export const MERGE_STRATEGIES = ['merge', 'squash', 'rebase'] as const
@@ -173,6 +175,15 @@ export function decideSettings(
       return { ok: false, error: 'No such merge strategy', status: 422 }
 
     changes.default_merge_strategy = strategy
+  }
+
+  if (patch.malware_scan_policy !== undefined) {
+    const policy = String(patch.malware_scan_policy).trim().toLowerCase()
+
+    if (!(MALWARE_POLICIES as readonly string[]).includes(policy))
+      return { ok: false, error: 'No such malware scan policy', status: 422 }
+
+    changes.malware_scan_policy = policy
   }
 
   if (Object.keys(changes).length === 0)

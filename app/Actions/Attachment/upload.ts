@@ -7,7 +7,9 @@
  * enforced on two of the three paths is a size limit that is not enforced.
  */
 
+import type { MalwarePolicy, MalwareScanner } from '../Security/malware'
 import type { AttachmentKind } from './storage'
+import { normalizeMalwarePolicy, repositoryMalwarePolicy, scanMalwareBytes } from '../Security/malware'
 import {
   attachmentBlobKey, attachmentUrl,
   kindFor,
@@ -79,10 +81,17 @@ export function inspect(file: UploadedFile): { ok: true, kind: AttachmentKind, b
  * job. The other order leaves a row pointing at nothing, which is a broken
  * image in somebody's issue forever.
  */
+export interface StoreAttachmentOptions {
+  policy?: MalwarePolicy
+  scanner?: MalwareScanner
+  onWarning?: (detail: { filename: string, signature: string, reason: string }) => void
+}
+
 export async function storeAttachment(
   file: UploadedFile,
   repositoryId: number,
   uploaderId: number | null,
+  options: StoreAttachmentOptions = {},
 ): Promise<UploadResult> {
   const inspected = inspect(file)
   if (!inspected.ok)
@@ -91,6 +100,24 @@ export async function storeAttachment(
   const { kind, bytes } = inspected
   const key = newAttachmentKey()
   const filename = safeFilename(String(file.originalName ?? file.filename ?? ''), key, kind.extension)
+
+  // Scan inspected bytes before writing to blob storage or inserting a DB row.
+  const verdict = await scanMalwareBytes(
+    bytes,
+    { surface: 'attachment', name: filename, repositoryId },
+    options.scanner,
+  )
+  if (!verdict.clean) {
+    const policy = options.policy
+      ? normalizeMalwarePolicy(options.policy)
+      : await repositoryMalwarePolicy(repositoryId)
+    if (policy === 'warn') {
+      options.onWarning?.({ filename, signature: verdict.signature, reason: verdict.reason })
+    }
+    else {
+      return { ok: false, error: `Attachment refused: ${verdict.reason}`, status: 422 }
+    }
+  }
 
   // Through the store, which for a local instance writes exactly where
   // attachments have always been - `attachments/aa/bb/key` under the store's

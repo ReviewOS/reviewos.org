@@ -14,7 +14,9 @@
  * downloaded is worse than making the job pick another name.
  */
 
+import type { MalwarePolicy, MalwareScanner } from '../Security/malware'
 import { db } from '@stacksjs/database'
+import { normalizeMalwarePolicy, repositoryMalwarePolicy, scanMalwareBytes } from '../Security/malware'
 import {
   artifactKey,
   artifactKeyFor,
@@ -44,6 +46,9 @@ export interface StoreInput {
   retentionDays?: number | null
   runnerId?: string | null
   now?: Date
+  malwarePolicy?: MalwarePolicy
+  malwareScanner?: MalwareScanner
+  onMalwareWarning?: (detail: { name: string, signature: string, reason: string }) => void
 }
 
 export type StoreOutcome =
@@ -108,18 +113,36 @@ export async function storeArtifact(input: StoreInput): Promise<StoreOutcome> {
     }
   }
 
+  const repositoryId = input.repositoryId ?? (Number((await db
+    .selectFrom('workflow_runs')
+    .select(['repository_id'])
+    .where('id', '=', input.runId)
+    .executeTakeFirst())?.repository_id ?? 0) || null)
+
+  // Scan artifact bytes before storing in blob storage or recording a row.
+  const verdict = await scanMalwareBytes(
+    input.bytes,
+    { surface: 'artifact', name, repositoryId },
+    input.malwareScanner,
+  )
+  if (!verdict.clean) {
+    const policy = input.malwarePolicy
+      ? normalizeMalwarePolicy(input.malwarePolicy)
+      : await repositoryMalwarePolicy(repositoryId)
+    if (policy === 'warn') {
+      input.onMalwareWarning?.({ name, signature: verdict.signature, reason: verdict.reason })
+    }
+    else {
+      return { ok: false, reason: `Artifact ${name} refused: ${verdict.reason}`, status: 422 }
+    }
+  }
+
   const written = await writeBlob(digest, input.bytes)
 
   if (!written.ok)
     return { ok: false, reason: written.reason, status: 500 }
 
   const retention = expiresAt({ requestedDays: input.retentionDays ?? null, now: input.now })
-
-  const repositoryId = input.repositoryId ?? (Number((await db
-    .selectFrom('workflow_runs')
-    .select(['repository_id'])
-    .where('id', '=', input.runId)
-    .executeTakeFirst())?.repository_id ?? 0) || null)
 
   const created = await db
     .insertInto('workflow_artifacts')

@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
 import { authorizeRepository } from '../Repo/authorize'
+import { MalwareDetectedError, normalizeMalwarePolicy } from '../Security/malware'
 import { assetBlobKey, decideAsset, newAssetKey, storeAssetUpload } from './assets'
 
 /**
@@ -78,9 +79,15 @@ export default new Action({
     try {
       const { blobStore } = await import('../Git/blobs')
       const store = await blobStore()
-      checksum = await storeAssetUpload(store, blobKey, file)
+      checksum = await storeAssetUpload(store, blobKey, file, {
+        name: decision.name,
+        repositoryId: Number(repository.id),
+        policy: normalizeMalwarePolicy((repository as any).malware_scan_policy),
+      })
     }
     catch (error) {
+      if (error instanceof MalwareDetectedError)
+        return response.json({ error: error.reason, signature: error.signature }, 422)
       return response.json({ error: `Could not store that file: ${error}` }, 500)
     }
 

@@ -368,5 +368,19 @@ export default defineModel({
       validation: { rule: schema.boolean() },
       factory: () => false,
     },
+
+    /**
+     * What the malware scanner does when a detection fires on a push, LFS
+     * object, attachment, release asset, or CI artifact: `'refuse'` (default)
+     * rejects the upload/push, while `'warn'` records a warning and lets it
+     * through.
+     */
+    malware_scan_policy: {
+      order: 25,
+      fillable: true,
+      default: 'refuse',
+      validation: { rule: schema.enum(['refuse', 'warn']) },
+      factory: () => 'refuse',
+    },
   },
 } as const)
