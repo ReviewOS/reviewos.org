@@ -19,6 +19,58 @@ import { db } from '@stacksjs/database'
 import { isTrue } from '../Support/sql'
 import { rescue } from '@stacksjs/error-handling'
 
+/**
+ * Short-lived in-memory cache of repository id -> `{ name, ownerHandle }`.
+ * Repository names and owner handles almost never change, whereas CI run
+ * transitions can fire thousands of times per minute — without this cache
+ * every status report issues 2 redundant point-lookups (`repositories` +
+ * `organizations`/`users`), accounting for >50k queries every 2 minutes.
+ */
+const REPO_SLUG_TTL_MS = 60_000
+const REPO_SLUG_MAX_ENTRIES = 2_000
+const repoSlugCache = new Map<number, { name: string, ownerHandle: string, expiresAt: number }>()
+
+async function cachedRepoSlug(repositoryId: number): Promise<{ name: string, ownerHandle: string } | null> {
+  const now = Date.now()
+  const hit = repoSlugCache.get(repositoryId)
+  if (hit && hit.expiresAt > now)
+    return { name: hit.name, ownerHandle: hit.ownerHandle }
+
+  const repository: any = await db
+    .selectFrom('repositories')
+    .select(['name', 'owner_type', 'owner_id'])
+    .where('id', '=', repositoryId)
+    .executeTakeFirst()
+
+  if (!repository?.name)
+    return null
+
+  const table = String(repository.owner_type) === 'user' ? 'users' : 'organizations'
+  const owner: any = await db
+    .selectFrom(table as any)
+    .select(['handle'])
+    .where('id', '=', Number(repository.owner_id))
+    .executeTakeFirst()
+
+  if (!owner?.handle)
+    return null
+
+  if (repoSlugCache.size >= REPO_SLUG_MAX_ENTRIES) {
+    const oldestKey = repoSlugCache.keys().next().value
+    if (oldestKey !== undefined)
+      repoSlugCache.delete(oldestKey)
+  }
+
+  const entry = { name: String(repository.name), ownerHandle: String(owner.handle), expiresAt: now + REPO_SLUG_TTL_MS }
+  repoSlugCache.set(repositoryId, entry)
+  return { name: entry.name, ownerHandle: entry.ownerHandle }
+}
+
+/** Clear the repository slug cache (used by tests). */
+export function clearUpstreamRepoSlugCache(): void {
+  repoSlugCache.clear()
+}
+
 export type UpstreamState = 'pending' | 'success' | 'failure' | 'error'
 
 /**
@@ -131,20 +183,11 @@ async function runFacts(repositoryId: number, runId: number): Promise<{ workflow
     .where('workflow_runs.id', '=', runId)
     .executeTakeFirst(), null)
 
-  const repository: any = await db
-    .selectFrom('repositories')
-    .select(['name', 'owner_type', 'owner_id'])
-    .where('id', '=', repositoryId)
-    .executeTakeFirst()
-
-  const table = String(repository?.owner_type) === 'user' ? 'users' : 'organizations'
-  const owner: any = repository
-    ? await db.selectFrom(table as any).select(['handle']).where('id', '=', Number(repository.owner_id)).executeTakeFirst()
-    : null
+  const slug = await cachedRepoSlug(repositoryId)
 
   const base = String(process.env.APP_URL ?? '').trim().replace(/\/$/, '')
-  const url = base && owner?.handle && repository?.name && row?.number
-    ? `${base}/${owner.handle}/${repository.name}/run/${row.number}`
+  const url = base && slug?.ownerHandle && slug?.name && row?.number
+    ? `${base}/${slug.ownerHandle}/${slug.name}/run/${row.number}`
     : null
 
   return { workflow: String(row?.workflow ?? ''), url }

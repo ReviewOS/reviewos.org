@@ -41,7 +41,7 @@ export const config: PantryConfig = {
      * drift actually came from. `tests/unit/ci-bun-pin.test.ts` holds the two
      * in step.
      */
-    bun: '1.4.4',
+    bun: '1.4.5',
     // Git 2.56 fixes index-pack child delta-base eviction during fresh bundle
     // restores. Pin the verified runtime so deploys reproduce that behavior.
     git: '2.56.0',

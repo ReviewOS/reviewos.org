@@ -44,7 +44,7 @@ const INSTALL_RUNTIME = [
  * the deploy rather than producing a site that answers intermittently.
  */
 const API_PORT = 3073
-const SEARCH_PORT = 8208
+const SEARCH_PORT = 8108
 
 // These are runtime objects, never contents of a deployment tarball. The
 // production environment points every process at the same absolute blob root.
