@@ -13,6 +13,7 @@
 import { parseRestrictions, repositoryForView, repositoryPath } from '../../../../functions/repo'
 import { cookieJarFromHeader } from '../../../../functions/identity'
 import { startsCollapsed } from '../../../../../app/Actions/Pull/manifest'
+import { loadStackRows } from '../../../../../app/Actions/Pull/stack'
 import { approvalsSatisfied, machineAccountsAmong, commitDiff, commitsOnBranch, crossFileMoves, diffTotals, isBehindBase, loadCoverage, moveNotes, isGenerated, mergeBlockers, parseDiff, previewsFor, pullRequestDiff, pushActorFor, refreshMergeability, renderDiffFile, highlightDiffFile, loadReviewThreads, anchorThreads, threadSlotFor, branchExists, checksPanel, annotationsByLine, annotationsForLine, renderAnnotations, SSR_DIFF_BYTE_LIMIT } from '../../../../functions/review'
 import { testSummaryForPull } from '../../../../functions/tests'
 // The stack helpers from the module that owns them. They used to be
@@ -648,16 +649,12 @@ const blockers = pullRequest
 /*
  * The stack this pull request belongs to.
  *
- * Loaded for the whole repository in one query rather than by walking parent
- * links a level at a time: a stack is small, and a round trip per level is the
- * shape that makes a deep stack slow to open.
+ * Walk only the connected chain (ancestors by PK + descendants via
+ * `pull_requests_stack_index`) instead of scanning every pull request in the
+ * repository on every page view.
  */
 const stackRows = pullRequest
-  ? await db
-      .selectFrom('pull_requests')
-      .select(['id', 'number', 'title', 'state', 'head_branch', 'base_branch', 'stack_parent_id', 'draft'])
-      .where('repository_id', '=', Number(repoRow.id))
-      .execute()
+  ? await loadStackRows(db, Number(repoRow.id), pullRequest)
   : []
 
 const stackMembers = stackRows.map((row: any) => ({

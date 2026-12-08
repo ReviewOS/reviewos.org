@@ -6,6 +6,7 @@
 // cases lead here.
 
 import { describe, expect, test } from 'bun:test'
+import { loadStackRows } from '../../app/Actions/Pull/stack'
 import type { StackMember } from '../../resources/functions/stack'
 import {
   blockedBy,
@@ -280,5 +281,61 @@ describe('landableThrough', () => {
 
   test('an unknown member lands nothing', () => {
     expect(landableThrough(chain, 99, ready)).toEqual([])
+  })
+})
+
+describe('loadStackRows', () => {
+  function fakeDb(table: Record<string, any>[]) {
+    let queries = 0
+    const makeQuery = () => {
+      const filters: Array<(row: Record<string, any>) => boolean> = []
+      const builder: any = {
+        select: () => builder,
+        where(col: string, op: string, val: any) {
+          if (op === '=')
+            filters.push(row => row[col] === val)
+          else if (op === 'in')
+            filters.push(row => Array.isArray(val) && val.includes(row[col]))
+          return builder
+        },
+        async execute() {
+          queries++
+          return table.filter(row => filters.every(fn => fn(row)))
+        },
+        async executeTakeFirst() {
+          queries++
+          return table.find(row => filters.every(fn => fn(row)))
+        },
+      }
+      return builder
+    }
+    return {
+      selectFrom: () => makeQuery(),
+      get queryCount() { return queries },
+    }
+  }
+
+  test('loads only the connected stack chain instead of all repository PRs', async () => {
+    const table = [
+      { id: 1, repository_id: 7, number: 1, stack_parent_id: null },
+      { id: 2, repository_id: 7, number: 2, stack_parent_id: 1 },
+      { id: 3, repository_id: 7, number: 3, stack_parent_id: 2 },
+      { id: 99, repository_id: 7, number: 99, stack_parent_id: null },
+      { id: 100, repository_id: 7, number: 100, stack_parent_id: 99 },
+    ]
+    const db = fakeDb(table)
+    const rows = await loadStackRows(db, 7, table[1])
+    expect(rows.map(r => r.id).sort((a, b) => a - b)).toEqual([1, 2, 3])
+  })
+
+  test('performs only one indexed child lookup for unstacked PRs', async () => {
+    const table = [
+      { id: 10, repository_id: 7, number: 10, stack_parent_id: null },
+      { id: 11, repository_id: 7, number: 11, stack_parent_id: null },
+    ]
+    const db = fakeDb(table)
+    const rows = await loadStackRows(db, 7, table[0])
+    expect(rows.map(r => r.id)).toEqual([10])
+    expect(db.queryCount).toBe(1)
   })
 })

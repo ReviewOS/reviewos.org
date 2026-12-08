@@ -50,6 +50,8 @@ export interface AuthenticatedRunner {
  * unauthenticated caller *which* of those it was is telling it whether a token
  * exists.
  */
+export const RUNNER_LAST_SEEN_THROTTLE_MS = 15_000
+
 export async function authenticateRunner(request: RequestInstance): Promise<AuthenticatedRunner | null> {
   const token = bearerFrom(request)
   if (!token)
@@ -57,7 +59,7 @@ export async function authenticateRunner(request: RequestInstance): Promise<Auth
 
   const row = await db
     .selectFrom('runners')
-    .select(['id', 'name', 'state', 'scope_type', 'scope_id', 'labels', 'tags'])
+    .select(['id', 'name', 'state', 'scope_type', 'scope_id', 'labels', 'tags', 'last_seen_at'])
     .where('token_hash', '=', hashToken(token))
     .executeTakeFirst()
 
@@ -66,12 +68,17 @@ export async function authenticateRunner(request: RequestInstance): Promise<Auth
 
   // Seen, whether or not it is given work. A list of runners is a list of
   // machines somebody is paying for, and "last seen three weeks ago" is the
-  // only way to notice one that quietly stopped.
-  await db
-    .updateTable('runners')
-    .set({ last_seen_at: new Date().toISOString() })
-    .where('id', '=', Number(row.id))
-    .execute()
+  // only way to notice one that quietly stopped. Throttle writes to once per
+  // 15s so tight runner poll loops do not hammer PostgreSQL with redundant
+  // UPDATEs on every request.
+  const lastSeenMs = row.last_seen_at ? Date.parse(String(row.last_seen_at)) : Number.NaN
+  if (Number.isNaN(lastSeenMs) || (Date.now() - lastSeenMs) >= RUNNER_LAST_SEEN_THROTTLE_MS) {
+    await db
+      .updateTable('runners')
+      .set({ last_seen_at: new Date().toISOString() })
+      .where('id', '=', Number(row.id))
+      .execute()
+  }
 
   return {
     row,

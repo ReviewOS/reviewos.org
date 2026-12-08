@@ -3,7 +3,7 @@ import { schema } from '@stacksjs/validation'
 import { apiError } from '../../Api/errors'
 import { conditional, etagFrom } from '../../Api/etag'
 import { authorizeRepository } from '../Repo/authorize'
-import { buildStack, orphanMessage, orphanReason, positionIn, stackSummary } from './stack'
+import { buildStack, loadStackRows, orphanMessage, orphanReason, positionIn, STACK_PR_COLUMNS, stackSummary } from './stack'
 
 /**
  * The stack a pull request belongs to, bottom first.
@@ -43,21 +43,17 @@ export default new Action({
       })
     }
 
-    /*
-     * Every pull request in the repository, because a stack is a chain and the
-     * chain is only knowable from the whole set: a member three above this one
-     * is reachable only by following `stack_parent_id` up through rows this
-     * query has not seen yet.
-     *
-     * Repositories with thousands of pull requests will want this narrowed. The
-     * honest version of that is a recursive query, not a `LIMIT`, and it is not
-     * worth writing before there is a repository that needs it.
-     */
-    const rows = await db
+    const targetRow = await db
       .selectFrom('pull_requests')
-      .select(['id', 'number', 'title', 'state', 'head_branch', 'base_branch', 'stack_parent_id', 'draft', 'updated_at'])
+      .select(STACK_PR_COLUMNS)
       .where('repository_id', '=', repository.id)
-      .execute()
+      .where('number', '=', number)
+      .executeTakeFirst()
+
+    if (!targetRow)
+      return apiError('not_found', 'No such pull request')
+
+    const rows = await loadStackRows(db, Number(repository.id), targetRow)
 
     const members = rows.map(row => ({
       id: Number(row.id),
