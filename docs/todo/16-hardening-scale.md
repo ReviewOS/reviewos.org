@@ -319,3 +319,5 @@ infrastructure converges on that pattern, and the container path stops being the
 - [x] Move the Stacks pins to 0.75.687 and the stx pins to 0.2.941, the first releases carrying Stacks `140b1237e6` and stx `6a4fc7628b3`, and delete the local `PendingRenderConfig` from `config/server.ts`, so the page server reads `render` and `ServerConfig` checks it.
 
 - [x] Skip pool reads on runner polls with no eligible jobs. Count running jobs only when a quota or competition between repositories can affect the claim.
+
+- [x] Share concurrent render priority lookups for the same session digest within the existing bounded cache. Skip duplicate robots rule checks on unchanged paths.

@@ -105,3 +105,12 @@ test('config/server.ts sends this rule to the page server, one slot and a long R
   expect(await background.match(page('/o/r/tree/main'))).toBe(true)
   expect(await background.match(page('/o/r/issues'))).toBe(false)
 })
+
+test('concurrent code browser requests share one lookup per token, including after expiry', async () => {
+  const visit = (token: string, now: number) => background(page('/o/r/tree/main', { authorization: `Bearer ${token}` }), () => now)
+  for (const now of [0, 60_000]) {
+    const answers = await Promise.all(Array.from({ length: 100 }, (_, i) => visit(i % 2 ? 'good-token' : 'invalid', now)))
+    expect(answers).toEqual(Array.from({ length: 100 }, (_, i) => i % 2 === 0))
+  }
+  expect(lookups).toBe(4)
+})

@@ -55,7 +55,7 @@ export function isCrawlerSpace(pathname: string): boolean {
     decoded = decodeURIComponent(pathname)
   }
   catch {}
-  return compiled.some(rule => rule.test(pathname) || rule.test(decoded))
+  return compiled.some(rule => rule.test(pathname) || (decoded !== pathname && rule.test(decoded)))
 }
 
 /** A session token the request carries: a bearer, else the sign-in cookie. */
@@ -82,7 +82,7 @@ export function sessionToken(request: Request, cookieName: string): string | nul
 
 const SESSION_CACHE_MS = 60_000
 const SESSION_CACHE_LIMIT = 10_000
-const sessions = new Map<string, { valid: boolean, until: number }>()
+const sessions = new Map<string, { valid: Promise<boolean>, until: number }>()
 
 /** Forget every remembered answer. For tests. */
 export function forgetSessions(): void {
@@ -115,21 +115,24 @@ async function isSignedIn(token: string, options: RenderPriorityOptions): Promis
   if (known && known.until > now)
     return known.valid
 
-  let valid = false
-  try {
-    valid = Boolean(await (options.validate ?? defaultValidate)(token))
-  }
-  catch {
-    // A token that makes the lookup throw is not a session. The page itself
-    // decides what to show; this only decides where the request waits.
-    valid = false
-  }
-
+  // Publish the pending lookup before yielding. Parallel page requests
+  // with the same token share both the lookup and its expiry.
+  const valid = validateSession(token, options)
   sessions.delete(key)
   sessions.set(key, { valid, until: now + SESSION_CACHE_MS })
   if (sessions.size > SESSION_CACHE_LIMIT)
     sessions.delete(sessions.keys().next().value!)
   return valid
+}
+
+async function validateSession(token: string, options: RenderPriorityOptions): Promise<boolean> {
+  try {
+    return Boolean(await (options.validate ?? defaultValidate)(token))
+  }
+  catch {
+    // Only the render queue uses this answer. The page still checks access.
+    return false
+  }
 }
 
 /**
