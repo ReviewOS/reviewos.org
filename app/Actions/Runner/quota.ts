@@ -23,9 +23,20 @@
  */
 
 import { db } from '@stacksjs/database'
-import { maxRunningPerOwner, maxRunningPerRepository } from '../../../config/ci-quotas'
+import { fairQueueing, maxRunningPerOwner, maxRunningPerRepository } from '../../../config/ci-quotas'
 import { rescue } from '@stacksjs/error-handling'
 import { splitLabels } from './protocol'
+
+/** Only read running jobs when the counts can affect this offer. */
+export function needsFleetLoad(rows: readonly { repository_id?: unknown }[], env: Record<string, string | undefined> = process.env): boolean {
+  if (!rows.length)
+    return false
+  if (maxRunningPerRepository(env) || maxRunningPerOwner(env))
+    return true
+
+  const first = Number(rows[0]?.repository_id)
+  return fairQueueing(env) && rows.some(row => Number(row.repository_id) !== first)
+}
 
 /** How many jobs each repository and owner is holding right now. */
 export interface FleetLoad {

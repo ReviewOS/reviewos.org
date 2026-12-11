@@ -7,7 +7,7 @@
 // everyone except the team that owns the busy repository.
 
 import { describe, expect, test } from 'bun:test'
-import { fairOrder, loadOf, withinQuota } from '../../app/Actions/Runner/quota'
+import { fairOrder, loadOf, needsFleetLoad, withinQuota } from '../../app/Actions/Runner/quota'
 import { DEFAULT_QUEUE_TIMEOUT_HOURS, fairQueueing, maxRunningPerOwner, maxRunningPerRepository, queueTimeoutHours } from '../../config/ci-quotas'
 
 function load(byRepository: Record<number, number>, byOwner: Record<number, number> = {}) {
@@ -165,4 +165,15 @@ describe('the queue timeout', () => {
     expect(queueTimeoutHours({ CI_QUEUE_TIMEOUT_HOURS: '-3' })).toBe(0)
     expect(queueTimeoutHours({ CI_QUEUE_TIMEOUT_HOURS: 'soon' })).toBe(0)
   })
+})
+
+test('fleet counts are only needed for a ceiling or competition between repositories', () => {
+  const single = [{ repository_id: 3 }, { repository_id: '3' }]
+  const competing = [...single, { repository_id: 4 }]
+  expect(needsFleetLoad([], { CI_MAX_RUNNING_PER_OWNER: '1' })).toBe(false)
+  expect(needsFleetLoad(single, {})).toBe(false)
+  expect(needsFleetLoad(competing, {})).toBe(true)
+  expect(needsFleetLoad(competing, { CI_FAIR_QUEUEING: 'off' })).toBe(false)
+  expect(needsFleetLoad(single, { CI_MAX_RUNNING_PER_OWNER: '2' })).toBe(true)
+  expect(needsFleetLoad(single, { CI_MAX_RUNNING_PER_REPOSITORY: '1', CI_FAIR_QUEUEING: 'off' })).toBe(true)
 })

@@ -19,7 +19,7 @@ import { announceJob, announceRunIfMoved } from '../Workflow/announce'
 import { hashToken } from './authenticate'
 import type { QueueFacts } from './fleet'
 import { queueAccepts } from './fleet'
-import { fairOrder, fleetLoad, withinQuota } from './quota'
+import { fairOrder, fleetLoad, needsFleetLoad, withinQuota } from './quota'
 import { fairQueueing } from '../../../config/ci-quotas'
 import type { JobFacts, RunnerFacts } from './protocol'
 import { leaseUntil, mayClaim, splitLabels } from './protocol'
@@ -290,62 +290,30 @@ export async function claimNextJob(
   runner: RunnerFacts,
   now: Date = new Date(),
 ): Promise<ClaimedJob | null> {
-  /*
-   * The queue this machine serves, read once rather than per candidate.
-   *
-   * Null for a runner in no queue, which is the ordinary case and means the
-   * fleet rules do not apply - a runner that predates pools behaves exactly as
-   * it did.
-   */
-  const queue = await queueOf(runner.id)
+  // Most polls have no work. Check local eligibility before reading the
+  // pool or counting up to 5,000 running jobs across the entire instance.
+  const eligible = (await candidates(runner)).flatMap((row) => {
+    const facts = factsOf(row)
+    return mayClaim(runner, facts, now).ok ? [{ row, facts, repository_id: facts.repositoryId }] : []
+  })
+  if (!eligible.length)
+    return null
 
-  /*
-   * A machine somebody asked to stop is offered nothing.
-   *
-   * Checked before the candidates rather than after: the point of a graceful
-   * stop is that the machine takes no *new* work, and a claim that examined
-   * jobs first would occasionally hand one out in the moment between the
-   * request and the poll.
-   */
+  const queue = await queueOf(runner.id)
+  const shortlist = eligible.filter(({ facts }) => queueAccepts(queue, facts.repositoryId).ok)
+  if (!shortlist.length)
+    return null
+
+  const load = needsFleetLoad(shortlist) ? await fleetLoad(runner.labels) : null
+  const offered = load && fairQueueing() ? fairOrder(shortlist, load) : shortlist
+
+  // An idle claim still checks for an operator stop in ClaimJobAction.
+  // Check here before leasing work, after the potentially slow reads.
   if (await stopRequestedFor(runner.id))
     return null
 
-  /*
-   * What the fleet is holding, read once for this poll.
-   *
-   * Both the ceiling and the fairness need it, and asking per candidate would
-   * turn one query into fifty on the hottest path this instance has.
-   */
-  const load = await fleetLoad(runner.labels)
-
-  // One query for the candidates either way: the fair pass reorders what came
-  // back rather than asking for it twice.
-  const shortlist = await candidates(runner)
-  const offered = fairQueueing() ? fairOrder(shortlist, load) : shortlist
-
-  for (const row of offered) {
-    const facts = factsOf(row)
-
-    if (!mayClaim(runner, facts, now).ok)
-      continue
-
-    /*
-     * And what this repository is already holding.
-     *
-     * A skip rather than a failure: nothing about being over a ceiling says the
-     * work is wrong, only that it is not this machine's turn. The job stays
-     * queued and the next poll asks again.
-     */
-    if (!withinQuota(load, { repositoryId: facts.repositoryId, ownerId: facts.ownerId }))
-      continue
-
-    /*
-     * The fleet rules: a paused queue hands out nothing, and a pool serves the
-     * repositories it lists. Checked here rather than in SQL because the same
-     * function answers the run page's "why is this queued", and two
-     * implementations of a boundary is one that eventually leaks.
-     */
-    if (!queueAccepts(queue, facts.repositoryId).ok)
+  for (const { row, facts } of offered) {
+    if (load && !withinQuota(load, facts))
       continue
 
     if (await overParallelLimit(row))

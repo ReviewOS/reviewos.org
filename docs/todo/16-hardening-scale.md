@@ -317,3 +317,5 @@ infrastructure converges on that pattern, and the container path stops being the
 
 - [x] Render signed-out visits to the spaces robots.txt disallows in stx's background class: one slot, eight waiting, behind every person, refused with `Retry-After: 30`. A crawler ignoring robots.txt from many addresses held every render slot and the whole site answered "rendering is busy" (#19). The rule reads the wildcard half of `seo.robots.disallow` rather than keeping a second list, and a session counts only once its token validates, so a forged `session=x` cookie does not skip the line. Framework halves: stx `6a4fc7628b3` (`renderPriority`, background limits, `Retry-After`) and Stacks `140b1237e6` (`config/server.ts#render`).
 - [x] Move the Stacks pins to 0.75.687 and the stx pins to 0.2.941, the first releases carrying Stacks `140b1237e6` and stx `6a4fc7628b3`, and delete the local `PendingRenderConfig` from `config/server.ts`, so the page server reads `render` and `ServerConfig` checks it.
+
+- [x] Skip pool reads on runner polls with no eligible jobs. Count running jobs only when a quota or competition between repositories can affect the claim.
