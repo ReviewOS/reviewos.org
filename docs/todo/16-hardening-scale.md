@@ -325,3 +325,5 @@ infrastructure converges on that pattern, and the container path stops being the
 - [x] Serialize live pull request reads, collapse socket bursts into one follow-up read, and cancel outstanding reads when the reviewer leaves.
 
 - [x] Poll for jobs every five seconds for the first idle minute and every fifteen seconds afterward, respecting fixed intervals and autoscaler timeouts.
+
+- [x] Check Git batch header fields and the scanner signature capture before using them under strict TypeScript indexing.

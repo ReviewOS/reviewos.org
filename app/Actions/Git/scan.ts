@@ -375,13 +375,11 @@ export async function scanMalwareUpdate(
     const header = Buffer.from(rawOut.subarray(pos, nl)).toString('utf8')
     pos = nl + 1
 
-    const parts = header.split(' ')
-    if (parts.length < 3 || parts[1] === 'missing')
+    const [oid, objType, sizeText] = header.split(' ')
+    if (!oid || !objType || objType === 'missing' || sizeText === undefined)
       continue
 
-    const oid = parts[0]
-    const objType = parts[1]
-    const size = Number.parseInt(parts[2], 10)
+    const size = Number.parseInt(sizeText, 10)
     if (!Number.isSafeInteger(size) || size < 0 || pos + size > rawOut.length)
       break
 
