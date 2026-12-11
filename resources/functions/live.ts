@@ -56,15 +56,28 @@ export function watchPullRequest(options: LiveOptions): LiveHandle {
   let stopped = false
   let timer: any = null
   let socket: WebSocket | null = null
+  let active: AbortController | null = null
+  let pending = false
   let previous: LiveSnapshot | null = null
 
   async function read(): Promise<void> {
     if (stopped)
       return
 
+    // Messages are invalidations. Serialize snapshots so an older response
+    // cannot overwrite a newer one, and catch up once after a burst.
+    if (active) {
+      pending = true
+      return
+    }
+
+    clearTimeout(timer)
+    active = new AbortController()
+    let received = false
     try {
       const answer = await fetch('/api/repos/pulls/live', {
         method: 'POST',
+        signal: AbortSignal.any([active.signal, AbortSignal.timeout(30_000)]),
         headers: writeHeaders('application/json'),
         body: JSON.stringify({
           owner: options.owner,
@@ -77,6 +90,9 @@ export function watchPullRequest(options: LiveOptions): LiveHandle {
         return schedule(30_000)
 
       const state = (await answer.json()) as LiveSnapshot
+
+      if (stopped)
+        return
 
       options.onState(state)
 
@@ -91,13 +107,22 @@ export function watchPullRequest(options: LiveOptions): LiveHandle {
       }
 
       previous = state
-      schedule(state.pollAfterMs || 20_000)
+      received = true
+      if (!pending)
+        schedule(state.pollAfterMs || 20_000)
     }
     catch {
       // A failed read is not a reason to stop. The reader may have walked away
       // from a laptop that lost its network, and giving up would mean the page
       // is silently stale from then on - the exact failure the roadmap names.
       schedule(30_000)
+    }
+    finally {
+      active = null
+      const refresh = received && pending && !stopped
+      pending = false
+      if (refresh)
+        void read()
     }
   }
 
@@ -164,6 +189,7 @@ export function watchPullRequest(options: LiveOptions): LiveHandle {
   return {
     stop() {
       stopped = true
+      active?.abort()
       clearTimeout(timer)
       socket?.close()
       socket = null

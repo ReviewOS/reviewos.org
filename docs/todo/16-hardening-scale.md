@@ -321,3 +321,5 @@ infrastructure converges on that pattern, and the container path stops being the
 - [x] Skip pool reads on runner polls with no eligible jobs. Count running jobs only when a quota or competition between repositories can affect the claim.
 
 - [x] Share concurrent render priority lookups for the same session digest within the existing bounded cache. Skip duplicate robots rule checks on unchanged paths.
+
+- [x] Serialize live pull request reads, collapse socket bursts into one follow-up read, and cancel outstanding reads when the reviewer leaves.
