@@ -323,3 +323,5 @@ infrastructure converges on that pattern, and the container path stops being the
 - [x] Share concurrent render priority lookups for the same session digest within the existing bounded cache. Skip duplicate robots rule checks on unchanged paths.
 
 - [x] Serialize live pull request reads, collapse socket bursts into one follow-up read, and cancel outstanding reads when the reviewer leaves.
+
+- [x] Poll for jobs every five seconds for the first idle minute and every fifteen seconds afterward, respecting fixed intervals and autoscaler timeouts.

@@ -92,7 +92,7 @@ export interface LocalRunnerOptions {
   token: string
   /** Stable identity supplied by the authenticated controller, independent of credential rotation. */
   runnerId?: number
-  /** How long to wait between empty claims, in milliseconds. */
+  /** Fixed interval between empty claims in milliseconds. Defaults to adaptive polling. */
   idleMs?: number
   /** Stop after this many jobs. Zero means keep going. */
   maxJobs?: number
@@ -2056,6 +2056,12 @@ export async function runOnce(options: LocalRunnerOptions): Promise<JobOutcome |
   }
 }
 
+/** Keep the first minute fast for follow-up jobs, then cut idle traffic by two thirds. */
+export function idlePollDelay(elapsed: number, fixedMs?: number, timeoutMs = 0): number {
+  const interval = fixedMs ?? (elapsed < 60_000 ? 5000 : 15_000)
+  return timeoutMs > 0 ? Math.min(interval, Math.max(0, timeoutMs - elapsed)) : interval
+}
+
 /**
  * Claim jobs until there are none, or until `maxJobs` have run.
  *
@@ -2065,7 +2071,7 @@ export async function runOnce(options: LocalRunnerOptions): Promise<JobOutcome |
  */
 export async function runLoop(options: LocalRunnerOptions): Promise<JobOutcome[]> {
   const outcomes: JobOutcome[] = []
-  const idle = options.idleMs ?? 5000
+  const idle = idlePollDelay(0, options.idleMs)
   const limit = options.maxJobs ?? 0
   const idleTimeout = options.idleTimeoutMs ?? 0
 
@@ -2184,10 +2190,11 @@ export async function runLoop(options: LocalRunnerOptions): Promise<JobOutcome[]
      * that has been busy does not shut down the moment the queue empties for
      * one cycle.
      */
-    if (idleTimeout > 0 && Date.now() - idleSince >= idleTimeout)
+    const elapsed = Date.now() - idleSince
+    if (idleTimeout > 0 && elapsed >= idleTimeout)
       return outcomes
 
-    await new Promise(resolve => setTimeout(resolve, idle))
+    await new Promise(resolve => setTimeout(resolve, idlePollDelay(elapsed, options.idleMs, idleTimeout)))
   }
   }
 }
