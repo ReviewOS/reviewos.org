@@ -92,7 +92,7 @@
     "@ts-charts/shape": "0.2.7",
     "buddy-bot": "^0.10.5",
     "bun-query-builder": "0.6.4",
-    "mermaid": "^12.1.0",
+    "mermaid": "^13.0.0",
     "stacks": "0.75.687",
     "ts-git-lfs": "0.1.4",
     "ts-images": "^0.2.25",
