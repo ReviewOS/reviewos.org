@@ -3,7 +3,7 @@ import { coerced } from '../inputs'
 import { authorizeRepository } from '../Repo/authorize'
 import { forgeResponse, forgeResult, ForgeError, positiveId, refuse } from '../Support/forge'
 import { dbTimestamp } from '../Support/sql'
-import { changeProject, projectColumn, projectUrl } from './projects'
+import { changeProject, ensureBoardRow, projectColumn, projectUrl } from './projects'
 
 export default new Action({
   name: 'AddProjectItem', method: 'POST', description: 'Add an issue or pull request to a project board',
@@ -15,6 +15,7 @@ export default new Action({
         return refuse(request, auth.error, auth.status)
       const repositoryId = Number(auth.context.repository.id)
       const projectId = positiveId(request.getParam('project'))
+      await ensureBoardRow(repositoryId, positiveId(request.get('number')))
       const result = await changeProject(repositoryId, projectId, async (tx) => {
         const columnId = positiveId(request.get('column_id'))
         await projectColumn(tx, projectId, columnId)

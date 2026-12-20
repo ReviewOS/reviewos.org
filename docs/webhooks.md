@@ -35,6 +35,15 @@ Three rules the shapes follow:
 Each delivery carries a signature over the exact bytes sent. Verify it before trusting the
 body: a webhook endpoint that skips the check is an endpoint anybody can post to.
 
+- **`x-reviewos-signature-v2`** is `sha256=` and the hex HMAC-SHA256, keyed with the
+  webhook's secret, of `<x-reviewos-timestamp>.<body>`. Check the MAC, then refuse a timestamp more
+  than 300 seconds from your clock: that is what stops a captured delivery being replayed.
+- **`x-reviewos-signature-256`** is the same HMAC over the body alone. It is still sent for receivers
+  written before the timestamped one, and it proves the sender but not when it sent.
+- A form-encoded webhook receives `payload=<json>`, and both signatures cover those bytes.
+- Signatures are dropped if a redirect leaves the webhook's origin, so a delivery that
+  arrives without them was redirected somewhere it should not have been.
+
 ## The events
 
 | Event | Sent when |

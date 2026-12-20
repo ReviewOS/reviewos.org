@@ -1,4 +1,5 @@
 import type { CheckDetail, JobDetail, MonitorDetail, RunDetail, SuiteDetail, TestDetail } from '../Webhooks/payloads'
+import { singleLine } from '../Actions/Support/singleLine'
 /**
  * What each domain event says, and to whom.
  *
@@ -143,7 +144,10 @@ export function describe(event: NotificationEvent, subject: EventSubject): Notif
     }
   })()
 
-  return title === null ? null : { type: event, title, url: urlFor(subject) }
+  // One line. The sentence is an email subject, a push title and an inbox
+  // row, and an issue title, a release name or a handle that carries a line
+  // break would otherwise break all three - the first into a second header.
+  return title === null ? null : { type: event, title: singleLine(title), url: urlFor(subject) }
 }
 
 /**

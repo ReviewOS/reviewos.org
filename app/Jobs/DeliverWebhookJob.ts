@@ -3,13 +3,18 @@ import { Job } from '@stacksjs/queue'
 import { readText, safeFetch } from '../Actions/Webhook/ssrf'
 import {
   DELIVERY_HEADER,
+  encodeBody,
   EVENT_HEADER,
   MAX_ATTEMPTS,
   retryDelayMs,
   shouldDeactivate,
   shouldRetry,
-  signPayload,
   SIGNATURE_HEADER,
+  SIGNED_HEADERS,
+  signPayload,
+  signTimestamped,
+  TIMESTAMP_HEADER,
+  TIMESTAMPED_SIGNATURE_HEADER,
 } from '../Actions/Webhook/signing'
 
 /** Nobody's endpoint gets to hold a worker open. */
@@ -79,20 +84,32 @@ export default new Job({
     const event = String(payload?.event ?? '')
     const deliveryId = String(payload?.deliveryId ?? crypto.randomUUID())
 
+    const contentType = String(webhook.content_type ?? 'application/json')
+    const sent = encodeBody(body, contentType)
+    const secret = String(webhook.secret ?? '')
+    const timestamp = Math.floor(Date.now() / 1000)
+
     const headers: Record<string, string> = {
-      'content-type': String(webhook.content_type ?? 'application/json'),
+      'content-type': contentType,
       'user-agent': 'ReviewOS-Hookshot',
       [EVENT_HEADER]: event,
       [DELIVERY_HEADER]: deliveryId,
       // Over the exact bytes sent, not over a re-serialized object. A signature
       // computed from a re-encode is one the receiver cannot reproduce, and the
       // failure is a receiver who concludes the signature is worthless and
-      // stops checking it.
-      [SIGNATURE_HEADER]: signPayload(body, String(webhook.secret ?? '')),
+      // stops checking it. For a form-encoded webhook that is the encoded
+      // form, not the JSON inside it.
+      [SIGNATURE_HEADER]: signPayload(sent, secret),
+      // The body-only signature above is replayable forever by anybody who saw
+      // one delivery. This one covers the time too, so a receiver that checks
+      // it can refuse anything older than a few minutes. Both are sent so a
+      // receiver written against the first keeps working.
+      [TIMESTAMP_HEADER]: String(timestamp),
+      [TIMESTAMPED_SIGNATURE_HEADER]: signTimestamped(sent, secret, timestamp),
     }
 
     const started = Date.now()
-    const result = await post(String(webhook.url ?? ''), body, headers)
+    const result = await post(String(webhook.url ?? ''), sent, headers)
     const duration = Date.now() - started
 
     await record({
@@ -199,7 +216,13 @@ async function post(url: string, body: string, headers: Record<string, string>):
       headers,
       body,
       signal: AbortSignal.timeout(TIMEOUT_MS),
-    }, { maxRedirects: 3 })
+    }, {
+      maxRedirects: 3,
+      // A redirect to another origin keeps the body but not the signatures:
+      // they are addressed to the receiver somebody configured, and handed to
+      // whoever a redirect names they are a delivery that stranger can replay.
+      originBoundHeaders: [...SIGNED_HEADERS],
+    })
 
     if (!result.ok)
       return { status: null, response: '', error: result.refused.message ?? result.refused.reason ?? 'refused', refused: true }
@@ -245,7 +268,7 @@ async function record(entry: {
       payload: entry.body,
       // The signature is not stored. It is reproducible from the payload and
       // the secret, and a log full of valid signatures is a log worth stealing.
-      request_headers: JSON.stringify({ ...entry.headers, [SIGNATURE_HEADER]: '[redacted]' }),
+      request_headers: JSON.stringify({ ...entry.headers, [SIGNATURE_HEADER]: '[redacted]', [TIMESTAMPED_SIGNATURE_HEADER]: '[redacted]' }),
       response_status: entry.status,
       response_body: entry.response,
       duration_ms: entry.duration,

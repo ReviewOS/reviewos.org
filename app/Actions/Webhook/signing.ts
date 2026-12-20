@@ -9,10 +9,30 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto'
 
-/** The header a receiver checks. */
+/**
+ * The body-only signature, kept for receivers written against it.
+ *
+ * It proves the bytes came from here and says nothing about when, so anybody
+ * who saw one delivery - a proxy log, a misdirected redirect - can post it
+ * again forever and it verifies. New receivers should check
+ * `TIMESTAMPED_SIGNATURE_HEADER` instead.
+ */
 export const SIGNATURE_HEADER = 'x-reviewos-signature-256'
+
+/** Seconds since the epoch at signing, covered by the timestamped signature. */
+export const TIMESTAMP_HEADER = 'x-reviewos-timestamp'
+
+/** `sha256=<hex>` over `${timestamp}.${body}`. */
+export const TIMESTAMPED_SIGNATURE_HEADER = 'x-reviewos-signature-v2'
+
 export const EVENT_HEADER = 'x-reviewos-event'
 export const DELIVERY_HEADER = 'x-reviewos-delivery'
+
+/** Every header that is only meaningful to the receiver that was configured. */
+export const SIGNED_HEADERS = [SIGNATURE_HEADER, TIMESTAMP_HEADER, TIMESTAMPED_SIGNATURE_HEADER] as const
+
+/** How far a timestamp may be from the receiver's clock before it is refused. */
+export const TIMESTAMP_TOLERANCE_SECONDS = 300
 
 /**
  * The signature for a payload, as `sha256=<hex>`.
@@ -42,6 +62,54 @@ export function verifySignature(body: string, secret: string, signature: string)
     return false
 
   return timingSafeEqual(a, b)
+}
+
+/**
+ * The bytes a receiver gets for a payload, in the content type it asked for.
+ *
+ * `application/x-www-form-urlencoded` is one field, `payload`, holding the JSON
+ * - the shape every form-based webhook receiver expects. Sending the raw JSON
+ * under that content type, as this used to, gave a form parser one key made of
+ * the whole document and no value. The JSON itself is what is logged and what
+ * a redelivery replays, so the encoding happens here, at send time.
+ */
+export function encodeBody(json: string, contentType: string): string {
+  if (contentType === 'application/x-www-form-urlencoded')
+    return new URLSearchParams({ payload: json }).toString()
+
+  return json
+}
+
+/**
+ * The replay-resistant signature: the timestamp is inside the MAC, so a
+ * captured delivery stops verifying once it is older than the receiver's
+ * tolerance, and the timestamp cannot be refreshed without the secret.
+ */
+export function signTimestamped(body: string, secret: string, timestamp: number): string {
+  return signPayload(`${Math.floor(timestamp)}.${body}`, secret)
+}
+
+/**
+ * What a receiver does with the timestamped signature: check the MAC, then
+ * check the time. Both, because a fresh timestamp on a forged body and a valid
+ * MAC on an old one are each a replay.
+ */
+export function verifyTimestamped(
+  body: string,
+  secret: string,
+  timestamp: string | number,
+  signature: string,
+  options: { now?: number, toleranceSeconds?: number } = {},
+): boolean {
+  const seconds = Number(timestamp)
+  if (!Number.isInteger(seconds))
+    return false
+
+  const now = Math.floor((options.now ?? Date.now()) / 1000)
+  if (Math.abs(now - seconds) > (options.toleranceSeconds ?? TIMESTAMP_TOLERANCE_SECONDS))
+    return false
+
+  return verifySignature(`${seconds}.${body}`, secret, signature)
 }
 
 /** How many times a delivery is attempted before the webhook is left alone. */

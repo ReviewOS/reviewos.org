@@ -4,6 +4,7 @@ import { authorizeRepository } from '../Repo/authorize'
 import { recordCrossReferences } from './crossReferences'
 import { refuse } from '../Support/forge'
 import { BODY_TOO_LONG, bodyTooLong } from '../Markdown/limits'
+import { singleLine } from '../Support/singleLine'
 
 /**
  * Edit an issue's title or body.
@@ -83,7 +84,9 @@ export default new Action({
     const changes: Record<string, unknown> = {}
 
     if (rawTitle !== undefined) {
-      const title = String(rawTitle).trim()
+      // One line, as on open: a line break in a title is a header injected
+      // into every email that carries it.
+      const title = singleLine(rawTitle)
       if (!title)
         return refuse(request, 'An issue needs a title', 422)
       if (title.length > 255)

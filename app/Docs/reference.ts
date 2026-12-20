@@ -16,6 +16,7 @@
  */
 
 import { WEBHOOK_EVENTS } from '../Webhooks/payloads'
+import { SIGNATURE_HEADER, TIMESTAMP_HEADER, TIMESTAMP_TOLERANCE_SECONDS, TIMESTAMPED_SIGNATURE_HEADER } from '../Actions/Webhook/signing'
 
 export interface OpenApiDocument {
   paths: Record<string, Record<string, OpenApiOperation>>
@@ -320,6 +321,15 @@ export function renderWebhookReference(at: string): string {
     '',
     'Each delivery carries a signature over the exact bytes sent. Verify it before trusting the',
     'body: a webhook endpoint that skips the check is an endpoint anybody can post to.',
+    '',
+    `- **\`${TIMESTAMPED_SIGNATURE_HEADER}\`** is \`sha256=\` and the hex HMAC-SHA256, keyed with the`,
+    `  webhook's secret, of \`<${TIMESTAMP_HEADER}>.<body>\`. Check the MAC, then refuse a timestamp more`,
+    `  than ${TIMESTAMP_TOLERANCE_SECONDS} seconds from your clock: that is what stops a captured delivery being replayed.`,
+    `- **\`${SIGNATURE_HEADER}\`** is the same HMAC over the body alone. It is still sent for receivers`,
+    '  written before the timestamped one, and it proves the sender but not when it sent.',
+    '- A form-encoded webhook receives `payload=<json>`, and both signatures cover those bytes.',
+    '- Signatures are dropped if a redirect leaves the webhook\'s origin, so a delivery that',
+    '  arrives without them was redirected somewhere it should not have been.',
     '',
     '## The events',
     '',

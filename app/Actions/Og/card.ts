@@ -1,6 +1,6 @@
 import type { Font, SocialCardOptions } from 'ts-images'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, stat, unlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { path as frameworkPath } from '@stacksjs/path'
 import { parseColor, renderSocialCard } from 'ts-images'
@@ -67,6 +67,57 @@ function cacheDir(): string {
 }
 
 /**
+ * How many cards the cache keeps.
+ *
+ * Every retitle orphans a card and every new issue draws one, and a public
+ * endpoint is asked for whatever anybody likes, so a cache with no bound is a
+ * disk that fills at about 110 KB a request. Two thousand is a couple of
+ * hundred megabytes and every card anybody is actually sharing this week.
+ */
+export const MAX_CACHED_CARDS = 2000
+
+/** The names this cache writes, and so the only names its pruning deletes. */
+const CARD_FILE = /^[0-9a-f]{32}\.png$/
+
+/**
+ * Keep the cache at `cap` cards, dropping the least recently used.
+ *
+ * A hit touches its file, so "oldest" is least recently served rather than
+ * least recently drawn. Pruned to nine tenths of the cap rather than to the cap,
+ * so a full cache is not listed and stat'ed again on every miss that follows.
+ */
+export async function pruneCardCache(directory = cacheDir(), cap = MAX_CACHED_CARDS): Promise<number> {
+  let names: string[]
+
+  try {
+    names = (await readdir(directory)).filter(name => CARD_FILE.test(name))
+  }
+  catch {
+    return 0
+  }
+
+  if (names.length <= cap)
+    return 0
+
+  const dated = await Promise.all(names.map(async (name) => {
+    try {
+      return { name, used: (await stat(join(directory, name))).mtimeMs }
+    }
+    catch {
+      return { name, used: 0 }
+    }
+  }))
+
+  dated.sort((left, right) => left.used - right.used)
+
+  const excess = dated.slice(0, names.length - Math.floor(cap * 0.9))
+
+  await Promise.all(excess.map(one => unlink(join(directory, one.name)).catch(() => {})))
+
+  return excess.length
+}
+
+/**
  * The cache key for a card.
  *
  * Hashed from what the card *says* rather than from the URL it was asked for.
@@ -128,6 +179,10 @@ export async function cardFor(copy: CardCopy): Promise<{ bytes: Uint8Array, key:
   try {
     const cached = await readFile(file)
 
+    // Marked as used, so pruning drops what nobody is asking for.
+    const now = new Date()
+    void utimes(file, now, now).catch(() => {})
+
     return { bytes: new Uint8Array(cached), key }
   }
   catch {
@@ -144,6 +199,7 @@ export async function cardFor(copy: CardCopy): Promise<{ bytes: Uint8Array, key:
 
   void mkdir(cacheDir(), { recursive: true })
     .then(() => writeFile(file, bytes))
+    .then(() => pruneCardCache())
     .catch(() => {
       // A read-only or full disk costs a redraw per request, not a failure.
     })

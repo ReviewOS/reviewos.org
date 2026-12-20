@@ -48,6 +48,10 @@ export interface InstanceSearchRequest {
   limit?: number
   /** How many repositories may be considered at once. */
   concurrency?: number
+  /** Wall-clock budget for the whole search, in milliseconds. */
+  deadlineMs?: number
+  /** How many repositories may be grepped whole, when the index cannot narrow them. */
+  maxUnnarrowed?: number
 }
 
 export interface RepositoryMatches {
@@ -63,12 +67,36 @@ export interface InstanceSearchResult {
   skippedByIndex: number
   /** How many were searched. */
   searched: number
-  /** True when the result cap stopped the search early. */
+  /** True when the result cap, the deadline or the unnarrowed cap stopped the search early. */
   truncated: boolean
+  /** True when the deadline passed before every repository was considered. */
+  timedOut: boolean
+  /** Repositories passed over because the index could not narrow them and the cap was spent. */
+  skippedUnnarrowed: number
 }
 
 /** How many repositories to consider at once. Bounded: each one is a process. */
 export const DEFAULT_CONCURRENCY = 4
+
+/**
+ * The whole search's budget.
+ *
+ * Each grep has its own ten seconds, but a search is a hundred of them, and
+ * the git slots they hold at background priority are the same ones scans and
+ * imports wait on. Without an overall deadline one request held them for as
+ * long as the instance had repositories.
+ */
+export const DEFAULT_DEADLINE_MS = 20_000
+
+/**
+ * Repositories one search may grep whole.
+ *
+ * A narrowed grep reads a few files; an unnarrowed one reads a whole tree.
+ * A regex with no literal run, or a query against repositories with no shard,
+ * is the second kind for every repository, and that was 500 full-tree greps
+ * for anybody, signed in or not.
+ */
+export const DEFAULT_MAX_UNNARROWED = 25
 
 /** How many pathspecs a single grep may carry before it is cheaper to grep all. */
 export const MAX_PATHSPECS = 500
@@ -96,14 +124,21 @@ export async function candidatePaths(repository: Searchable, request: InstanceSe
    */
   const summary = await readSummary(repository.id)
 
-  if (!summary)
+  // No shard, or an older one that skipped files without saying which: the
+  // index cannot say what it is blind to, so it narrows nothing.
+  if (!summary || summary.unindexed === null)
     return null
 
-  if (!summaryMightHold(summary.bitmap, grams)) {
-    // A bit never set means no indexed file holds that trigram. Still subject
-    // to the staleness check: a file written since the build is not in the map.
+  if (!summaryMightHold(summary.bitmap, grams) && summary.unindexed === 0) {
+    // A bit never set means no indexed file holds that trigram, and there is
+    // no file the index skipped that grep would still read. Still subject to
+    // the staleness check: a file written since the build is not in the map.
     return changedSinceHead(repository, summary.commit)
   }
+
+  // Otherwise the shard is read. When the bitmap already said no, this is for
+  // its unindexed list: a large file or a bundle has no trigrams in the map
+  // and grep searches it all the same.
 
   const narrowed = await candidatesFor(repository.id, grams)
 
@@ -148,6 +183,8 @@ export async function searchRepository(
   repository: Searchable,
   request: InstanceSearchRequest,
   narrowed?: string[] | null,
+  /** A `performance.now()` deadline, covering the wait for a git slot as well as the grep. */
+  deadline?: number,
 ): Promise<RepositoryMatches | null> {
   const paths = narrowed === undefined ? await candidatePaths(repository, request) : narrowed
 
@@ -186,6 +223,7 @@ export async function searchRepository(
 
   const result = await runGit(repository.diskPath, args, {
     timeoutMs: 10_000,
+    deadline,
     maxBytes: SEARCH_BYTE_LIMIT,
     // Background: an instance-wide search is a batch of processes and must not
     // crowd out somebody loading a diff.
@@ -221,16 +259,30 @@ export async function searchInstance(
 ): Promise<InstanceSearchResult> {
   const limit = request.limit ?? MAX_RESULTS
   const concurrency = Math.max(1, Math.min(request.concurrency ?? DEFAULT_CONCURRENCY, 16))
+  // Monotonic, and the same clock `runGit` measures its own deadline on.
+  const deadline = performance.now() + Math.max(0, request.deadlineMs ?? DEFAULT_DEADLINE_MS)
+  const maxUnnarrowed = Math.max(0, request.maxUnnarrowed ?? DEFAULT_MAX_UNNARROWED)
   const results: RepositoryMatches[] = []
 
   let found = 0
   let searched = 0
   let skippedByIndex = 0
+  let skippedUnnarrowed = 0
+  let unnarrowed = 0
   let truncated = false
+  let timedOut = false
 
   for (let offset = 0; offset < repositories.length; offset += concurrency) {
     if (found >= limit) {
       truncated = true
+      break
+    }
+
+    // Checked between batches, and passed down to every grep - including its
+    // wait for a git slot - so the last batch cannot run past it either.
+    if (performance.now() >= deadline) {
+      truncated = true
+      timedOut = true
       break
     }
 
@@ -245,9 +297,29 @@ export async function searchInstance(
         return null
       }
 
+      // Counted before the grep starts, so a batch cannot overshoot the cap
+      // by running four at once against a budget of one.
+      if (paths === null || paths.length > MAX_PATHSPECS) {
+        if (unnarrowed >= maxUnnarrowed) {
+          skippedUnnarrowed += 1
+          truncated = true
+
+          return null
+        }
+
+        unnarrowed += 1
+      }
+
+      if (performance.now() >= deadline) {
+        timedOut = true
+        truncated = true
+
+        return null
+      }
+
       searched += 1
 
-      return searchRepository(repository, { ...request, limit: limit - found }, paths)
+      return searchRepository(repository, { ...request, limit: limit - found }, paths, deadline)
     }))
 
     for (const answer of answers) {
@@ -271,5 +343,12 @@ export async function searchInstance(
     }
   }
 
-  return { results, skippedByIndex, searched, truncated }
+  // A grep the deadline stopped mid-run returns nothing, which looks like no
+  // matches. Past the deadline the answer may be incomplete, and says so.
+  if (performance.now() >= deadline) {
+    timedOut = true
+    truncated = true
+  }
+
+  return { results, skippedByIndex, searched, truncated, timedOut, skippedUnnarrowed }
 }

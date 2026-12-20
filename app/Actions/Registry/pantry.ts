@@ -101,6 +101,30 @@ export async function requirePackage(repositoryId: number, name: string): Promis
     throw new ForgeError('No such package in this repository', 404)
 }
 
+/**
+ * Whether this repository may publish under `name`.
+ *
+ * A new name has to sit under the owner's scope, so nobody publishes
+ * `@acme/...` from a repository acme does not own. A name this repository has
+ * already claimed stays its own: requiring the current owner's scope for those
+ * too meant a repository that was renamed out from under `@old/`, or
+ * transferred to another owner, could never publish another version of the
+ * packages it already had - the scope check refused them and nothing else
+ * could reach them.
+ */
+export async function mayPublishName(repositoryId: number, ownerHandle: string, name: string): Promise<boolean> {
+  if (name.startsWith(`@${ownerHandle.toLowerCase()}/`))
+    return true
+
+  const claimed = await db
+    .selectFrom('registry_packages')
+    .select(['repository_id'])
+    .where('name', '=', name)
+    .executeTakeFirst()
+
+  return Boolean(claimed) && Number(claimed!.repository_id) === repositoryId
+}
+
 /** Reserve a global name once. Failed uploads retain their claim for a safe retry. */
 export async function claimPackage(repositoryId: number, name: string): Promise<void> {
   const existing = await db.selectFrom('registry_packages').select(['repository_id']).where('name', '=', name).executeTakeFirst()

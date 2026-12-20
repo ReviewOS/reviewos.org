@@ -7,6 +7,7 @@ import { readableCache } from '../Actions/Notification/readable'
 import { batchNotifications } from '../Actions/Notification/recipients'
 import { dbTimestamp, portable } from '../Actions/Support/sql'
 import { db } from '@stacksjs/database'
+import { singleLine } from '../Actions/Support/singleLine'
 
 /**
  * Send what was held, as one message per thread.
@@ -511,7 +512,10 @@ interface Attempt {
 
 /** The headline for a batch: the first title, and how many more. */
 function headline(titles: readonly string[]): string {
-  const first = titles[0] ?? 'Notifications'
+  // Flattened here because this becomes an email `Subject:` header and a push
+  // title, and a title stored before titles were kept to one line can still
+  // carry a break - which in a header starts a new one.
+  const first = singleLine(titles[0]) || 'Notifications'
 
   return titles.length > 1 ? `${first} (and ${titles.length - 1} more)` : first
 }
@@ -550,7 +554,7 @@ async function deliverEmail(address: string, url: string, titles: readonly strin
       to: address,
       subject,
       ...(html ? { html } : {}),
-      text: `${titles.map(title => `- ${title}`).join('\n')}\n\n${url}\n`,
+      text: `${titles.map(title => `- ${singleLine(title)}`).join('\n')}\n\n${url}\n`,
     })
 
     if (result?.success === false) {

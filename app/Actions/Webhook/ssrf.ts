@@ -413,14 +413,17 @@ export function isIpAddress(hostname: string): boolean {
  * nothing about it.
  */
 export function mayFollowRedirect(location: string, resolvedAddress: string | null): UrlVerdict {
-  const url = inspectUrl(location)
+  // Without the operator's list. It vouches for the URL somebody configured,
+  // not for wherever that URL's server chooses to send us next - see
+  // `safeFetch`.
+  const url = inspectUrl(location, { allowList: false })
   if (!url.allowed)
     return url
 
   if (resolvedAddress === null)
     return { allowed: false, reason: 'unresolved', message: 'That host did not resolve' }
 
-  return inspectAddress(resolvedAddress)
+  return inspectAddress(resolvedAddress, null, { allowList: false })
 }
 
 /** Every address a name resolves to. Injected in tests, which must not touch DNS. */
@@ -508,7 +511,21 @@ export interface SafeFetchOptions extends GuardOptions {
   lookup?: Lookup | null
   /** Hops to follow, each one vetted like the first. Zero returns the 3xx itself. */
   maxRedirects?: number
+  /**
+   * The policy check. Injected only by tests whose server is on loopback, the
+   * one kind of address the real check refuses.
+   */
+  vet?: typeof vetDestination
+  /**
+   * Headers that prove something about the sender - a webhook signature, say.
+   * Dropped as soon as a redirect leaves the origin that was asked for, along
+   * with the credential headers `fetch` itself would drop.
+   */
+  originBoundHeaders?: string[]
 }
+
+/** Headers that never follow a redirect to a different origin. */
+const CREDENTIAL_HEADERS = ['authorization', 'proxy-authorization', 'cookie']
 
 export type SafeFetchResult =
   | { ok: true, response: Response, url: string }
@@ -537,17 +554,30 @@ export async function safeFetch(raw: string, init: RequestInit = {}, options: Sa
   const fetchImpl = options.fetchImpl ?? fetch
   const lookup = options.lookup !== undefined ? options.lookup : (options.fetchImpl ? null : systemLookup)
   const maxRedirects = Math.max(0, options.maxRedirects ?? 3)
+  const vet = options.vet ?? vetDestination
 
   let target = raw
   let method = String(init.method ?? 'GET').toUpperCase()
   let body = init.body
+  const headers = new Headers(init.headers)
+  const origin = originOf(raw)
 
   for (let hop = 0; ; hop++) {
-    const destination = await vetDestination(target, { ...options, lookup })
+    /*
+     * The operator's allowlist covers the first hop only.
+     *
+     * It names a URL somebody configured, and it is the operator vouching for
+     * that host. A redirect is the receiver choosing a second destination, and
+     * honouring the list there let anybody who can add a webhook bounce off
+     * any public server into an allowlisted internal service - and read 4 KB
+     * of its answer back through the delivery log.
+     */
+    const policy = hop === 0 ? options : { ...options, allowList: false }
+    const destination = await vet(target, { ...policy, lookup })
     if (!destination.allowed)
       return { ok: false, refused: destination }
 
-    const request = pinned(target, destination.address ?? null, init.headers)
+    const request = pinned(target, destination.address ?? null, headers)
 
     const response = await fetchImpl(request.url, {
       ...init,
@@ -568,10 +598,28 @@ export async function safeFetch(raw: string, init: RequestInit = {}, options: Sa
 
     target = new URL(location, target).toString()
 
+    // A signature is a statement to the receiver that was configured. Sent to
+    // some other origin it is a credential handed to a stranger, and with the
+    // body it is a delivery they can replay at the real receiver.
+    if (originOf(target) !== origin) {
+      for (const name of [...CREDENTIAL_HEADERS, ...(options.originBoundHeaders ?? [])])
+        headers.delete(name)
+    }
+
     if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === 'POST')) {
       method = 'GET'
       body = undefined
     }
+  }
+}
+
+/** Scheme, host and port, the way a browser compares origins. */
+function originOf(raw: string): string {
+  try {
+    return new URL(raw).origin
+  }
+  catch {
+    return ''
   }
 }
 

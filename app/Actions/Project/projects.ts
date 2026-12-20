@@ -1,5 +1,6 @@
 import { db } from '@stacksjs/database'
 import { transaction } from '@stacksjs/orm'
+import { syncIssueRow } from '../Pull/issueRow'
 import { ForgeError } from '../Support/forge'
 import { dbTimestamp } from '../Support/sql'
 
@@ -41,6 +42,44 @@ export async function changeProject<T>(repositoryId: number, projectId: number, 
     const result = await work(tx, project)
     await tx.updateTable('projects').set({ revision: Number(project.revision) + 1, updated_at: dbTimestamp() }).where('id', '=', projectId).execute()
     return result
+  })
+}
+
+/**
+ * Make sure a number a board can hold has the `issues` row a card points at.
+ *
+ * A card is a `project_items.issue_id`, and a pull request is on a board
+ * through the `issues` row that stands behind it. Pull requests opened before
+ * that row existed - or whose row failed to write, which `syncIssueRow`
+ * tolerates rather than losing the change - had none, so adding one answered
+ * "no such issue or pull request" for a pull request that plainly exists. The
+ * row is written here from the pull request itself, the way the backfill
+ * would, so the board can hold it.
+ */
+export async function ensureBoardRow(repositoryId: number, number: number): Promise<void> {
+  const issue = await db.selectFrom('issues').select(['id']).where('repository_id', '=', repositoryId).where('number', '=', number).executeTakeFirst()
+  if (issue)
+    return
+
+  const pull: any = await db
+    .selectFrom('pull_requests')
+    .select(['number', 'title', 'body', 'author_id', 'state', 'closed_at', 'closed_by_id'])
+    .where('repository_id', '=', repositoryId)
+    .where('number', '=', number)
+    .executeTakeFirst()
+
+  if (!pull)
+    return
+
+  await syncIssueRow({
+    repositoryId,
+    number,
+    title: pull.title ?? '',
+    body: pull.body ?? null,
+    authorId: pull.author_id === null || pull.author_id === undefined ? null : Number(pull.author_id),
+    state: pull.state ?? 'open',
+    closedAt: pull.closed_at ?? null,
+    closedById: pull.closed_by_id === null || pull.closed_by_id === undefined ? null : Number(pull.closed_by_id),
   })
 }
 

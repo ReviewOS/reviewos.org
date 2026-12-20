@@ -7,6 +7,7 @@ import { allocateNumber, authorizeRepository } from '../Repo/authorize'
 import { recountOpenIssues } from '../Repo/counters'
 import { recordCrossReferences } from './crossReferences'
 import { refuse } from '../Support/forge'
+import { singleLine } from '../Support/singleLine'
 import { mentionedUserIds } from '../../Notifications/mentions'
 
 /**
@@ -39,6 +40,10 @@ export default new Action({
     // written to accept.
     labels: { rule: list },
     milestone_id: { rule: schema.number() },
+    // The template the form was opened from. Its declared labels apply even
+    // for a reporter who may not label: they are the maintainers' choice, made
+    // in the repository, not the reporter's.
+    template: { rule: schema.string() },
   },
 
   responses: {
@@ -59,7 +64,9 @@ export default new Action({
     if (!user)
       return refuse(request, 'Unauthenticated', 401)
 
-    const title = String(request.get('title') ?? '').trim()
+    // One line. A newline in a title is a header injected into every email
+    // about this issue, and a subject that breaks in two in every client.
+    const title = singleLine(request.get('title'))
     if (!title)
       return refuse(request, 'An issue needs a title', 422)
 
@@ -72,7 +79,21 @@ export default new Action({
     if (bodyTooLong(String(request.get('body') ?? '')))
       return refuse(request, BODY_TOO_LONG, 422)
 
-    const milestoneId = request.get('milestone_id') ? Number(request.get('milestone_id')) : null
+    /*
+     * Labels and a milestone are triage, and opening an issue is not.
+     *
+     * Anybody who can read a repository may open an issue on it, and this used
+     * to apply whatever labels and milestone they sent - so a stranger could
+     * file straight into `security`, `release-blocker` or the next milestone,
+     * which `LabelIssueAction` and `MilestoneIssueAction` refuse them. From a
+     * caller without those abilities both are dropped rather than refused:
+     * the form offers them to everybody, and losing a report over them is the
+     * wrong trade. A template's own labels still apply, below.
+     */
+    const mayLabel = auth.context.can('issue:label')
+    const mayMilestone = auth.context.can('issue:milestone')
+
+    const milestoneId = mayMilestone && request.get('milestone_id') ? Number(request.get('milestone_id')) : null
     if (milestoneId !== null) {
       const milestone = await db
         .selectFrom('milestones')
@@ -116,12 +137,16 @@ export default new Action({
 
     await recountOpenIssues(Number(repository.id))
 
-    // Labels chosen while writing. Applying a label is normally a triage
-    // power, and it still is: this only lets somebody label the issue they are
-    // opening, with labels that already exist on this repository. Names that
-    // do not match are ignored rather than rejected, because losing a whole
-    // report over a stale label in a bookmarked form is the wrong trade.
-    const applied = await applyLabels(Number(created?.id), repository.id, request.get('labels'))
+    // Labels chosen while writing, by somebody who may label, or the ones the
+    // chosen template declares, for somebody who may not. Only labels that
+    // already exist on this repository. Names that do not match are ignored
+    // rather than rejected, because losing a whole report over a stale label in
+    // a bookmarked form is the wrong trade.
+    const applied = await applyLabels(
+      Number(created?.id),
+      repository.id,
+      mayLabel ? request.get('labels') : await templateLabels(repository, request.get('template')),
+    )
 
     // A new report often opens by naming the issue it follows on from, and that
     // link is worth more on the older issue than on this one.
@@ -160,6 +185,39 @@ export default new Action({
     }, 201)
   },
 })
+
+/**
+ * The labels a template on the default branch declares, for a reporter who may
+ * not choose labels themselves.
+ *
+ * Read from the repository rather than taken from the form: the form's ticked
+ * boxes are whatever the request says, and the template is what a maintainer
+ * committed. Nothing when the slug names no template.
+ */
+async function templateLabels(repository: any, slug: unknown): Promise<string[]> {
+  const wanted = String(slug ?? '').trim()
+  if (!wanted)
+    return []
+
+  try {
+    const { ownerHandleFor } = await import('../Repo/owner')
+    const { servablePathFor } = await import('../Git/access')
+    const { listTree, readBlob } = await import('../Browse/load')
+    const { loadTemplates } = await import('./templates')
+
+    const owner = await ownerHandleFor(repository)
+    const diskPath = owner ? await servablePathFor(owner, String(repository.name)) : null
+    if (!diskPath)
+      return []
+
+    const templates = await loadTemplates(diskPath, String(repository.default_branch ?? 'main'), { listTree, readBlob })
+
+    return templates.find(template => template.slug === wanted)?.labels ?? []
+  }
+  catch {
+    return []
+  }
+}
 
 /**
  * Attach the requested labels, resolved by name within this repository.

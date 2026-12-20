@@ -126,6 +126,13 @@ export interface Shard {
   postings: Map<string, number[]>
   /** Files skipped for being binary or oversized, so a reader knows the gap. */
   skipped: number
+  /**
+   * The skipped files `git grep` would still search: too large, a line too
+   * long, or past the shard's byte ceiling. They have no trigrams here, so the
+   * index cannot rule them out, and every query offers them as candidates.
+   * Binaries are not listed - `git grep -I` skips them too.
+   */
+  unindexed: string[]
 }
 
 /**
@@ -189,7 +196,7 @@ export function summaryMightHold(bitmap: Uint8Array, grams: Set<string>): boolea
 
 /** An empty shard, which narrows nothing and hides nothing. */
 export function emptyShard(ref: string, commit: string): Shard {
-  return { ref, commit, paths: [], postings: new Map(), skipped: 0 }
+  return { ref, commit, paths: [], postings: new Map(), skipped: 0, unindexed: [] }
 }
 
 /** Add one file's contents to a shard under construction. */
@@ -218,6 +225,10 @@ export function addDocument(shard: Shard, path: string, contents: string): void 
  * is what makes this worth building.
  */
 export function candidates(shard: Shard, grams: Set<string>): string[] {
+  return [...indexedCandidates(shard, grams), ...shard.unindexed]
+}
+
+function indexedCandidates(shard: Shard, grams: Set<string>): string[] {
   if (grams.size === 0)
     return shard.paths.slice()
 
@@ -258,6 +269,41 @@ export function gramKey(gram: string): string {
   return [...gram].map(char => char.charCodeAt(0).toString(16).padStart(2, '0')).join('')
 }
 
+/** The current format. v2 added the unindexed list; v1 shards are still read. */
+export const SHARD_HEADER = '# reviewos code index v2'
+const SHARD_HEADER_V1 = '# reviewos code index v1'
+
+/**
+ * Where a shard's file table starts, and which files it could not index.
+ *
+ * `unindexed` is null for a v1 shard that skipped anything: that format kept
+ * the count and not the names, so it cannot say which files the index is blind
+ * to, and the only honest answer is to not narrow at all. A v1 shard that
+ * skipped nothing is complete and still narrows.
+ */
+function layout(lines: string[]): { pathsLine: number, unindexed: string[] | null } | null {
+  if (lines[0] === SHARD_HEADER_V1) {
+    const skipped = lines[3]?.startsWith('skipped ') ? Number(lines[3].slice(8)) : Number.NaN
+
+    return { pathsLine: 5, unindexed: skipped === 0 ? [] : null }
+  }
+
+  if (lines[0] !== SHARD_HEADER)
+    return null
+
+  const count = lines[5]?.startsWith('unindexed ') ? Number(lines[5].slice(10)) : Number.NaN
+
+  if (!Number.isInteger(count) || count < 0)
+    return null
+
+  const unindexed = lines.slice(6, 6 + count)
+
+  if (unindexed.length !== count)
+    return null
+
+  return { pathsLine: 6 + count, unindexed }
+}
+
 /**
  * A shard as bytes.
  *
@@ -272,13 +318,15 @@ export function gramKey(gram: string): string {
  */
 export function encodeShard(shard: Shard): string {
   const lines: string[] = [
-    '# reviewos code index v1',
+    SHARD_HEADER,
     `ref ${shard.ref}`,
     `commit ${shard.commit}`,
     `skipped ${shard.skipped}`,
     // Base64 rather than hex: half the bytes, and this line is read on every
     // query of every repository.
     `summary ${Buffer.from(summaryOf(shard)).toString('base64')}`,
+    `unindexed ${shard.unindexed.length}`,
+    ...shard.unindexed,
     `paths ${shard.paths.length}`,
     ...shard.paths,
     `postings ${shard.postings.size}`,
@@ -308,8 +356,11 @@ export function encodeShard(shard: Shard): string {
  */
 export function decodeShard(text: string): Shard | null {
   const lines = text.split('\n')
+  const shape = layout(lines)
 
-  if (lines[0] !== '# reviewos code index v1')
+  // An older shard that cannot name its unindexed files is rebuilt rather
+  // than read as if it had none.
+  if (!shape || shape.unindexed === null)
     return null
 
   const ref = lines[1]?.startsWith('ref ') ? lines[1].slice(4) : null
@@ -319,20 +370,21 @@ export function decodeShard(text: string): Shard | null {
   if (!lines[4]?.startsWith('summary '))
     return null
 
-  const pathCount = lines[5]?.startsWith('paths ') ? Number(lines[5].slice(6)) : Number.NaN
+  const at = shape.pathsLine
+  const pathCount = lines[at]?.startsWith('paths ') ? Number(lines[at].slice(6)) : Number.NaN
 
   if (ref === null || commit === null || !Number.isInteger(pathCount))
     return null
 
-  const paths = lines.slice(6, 6 + pathCount)
-  const postingsHeader = lines[6 + pathCount]
+  const paths = lines.slice(at + 1, at + 1 + pathCount)
+  const postingsHeader = lines[at + 1 + pathCount]
 
   if (paths.length !== pathCount || !postingsHeader?.startsWith('postings '))
     return null
 
   const postings = new Map<string, number[]>()
 
-  for (const line of lines.slice(7 + pathCount)) {
+  for (const line of lines.slice(at + 2 + pathCount)) {
     if (!line)
       continue
 
@@ -358,7 +410,7 @@ export function decodeShard(text: string): Shard | null {
     postings.set(gram, ids)
   }
 
-  return { ref, commit, paths, postings, skipped }
+  return { ref, commit, paths, postings, skipped, unindexed: shape.unindexed }
 }
 
 /**
@@ -367,10 +419,11 @@ export function decodeShard(text: string): Shard | null {
  * Everything before the file table - the commit it was built from and the
  * bitmap - so a caller can decide whether to read the rest.
  */
-export function decodeSummary(prefix: string): { ref: string, commit: string, bitmap: Uint8Array } | null {
+export function decodeSummary(prefix: string): { ref: string, commit: string, bitmap: Uint8Array, unindexed: number | null } | null {
   const lines = prefix.split('\n')
+  const v1 = lines[0] === SHARD_HEADER_V1
 
-  if (lines[0] !== '# reviewos code index v1')
+  if (!v1 && lines[0] !== SHARD_HEADER)
     return null
 
   const ref = lines[1]?.startsWith('ref ') ? lines[1].slice(4) : null
@@ -388,7 +441,24 @@ export function decodeSummary(prefix: string): { ref: string, commit: string, bi
   if (bitmap.byteLength !== SUMMARY_BITS / 8)
     return null
 
-  return { ref, commit, bitmap }
+  /*
+   * How many files the bitmap knows nothing about. The count, not the list:
+   * this is a prefix read and the list may run past it. Null is "unknown" - a
+   * v1 shard that skipped files - and a caller must not narrow on it.
+   */
+  let unindexed: number | null
+
+  if (v1) {
+    unindexed = lines[3] === 'skipped 0' ? 0 : null
+  }
+  else {
+    const count = lines[5]?.startsWith('unindexed ') ? Number(lines[5].slice(10)) : Number.NaN
+    if (!Number.isInteger(count) || count < 0)
+      return null
+    unindexed = count
+  }
+
+  return { ref, commit, bitmap, unindexed }
 }
 
 /**
@@ -407,19 +477,25 @@ export function decodeSummary(prefix: string): { ref: string, commit: string, bi
  */
 export function candidatesFromText(text: string, grams: Set<string>): string[] | null {
   const lines = text.split('\n')
+  const shape = layout(lines)
 
-  if (lines[0] !== '# reviewos code index v1')
+  // A v1 shard that skipped files without naming them cannot narrow.
+  if (!shape || shape.unindexed === null)
     return null
 
-  const pathCount = lines[5]?.startsWith('paths ') ? Number(lines[5].slice(6)) : Number.NaN
+  const at = shape.pathsLine
+  const pathCount = lines[at]?.startsWith('paths ') ? Number(lines[at].slice(6)) : Number.NaN
 
   if (!Number.isInteger(pathCount))
     return null
 
-  const paths = lines.slice(6, 6 + pathCount)
+  // Whatever the postings say, a file the index never read is a candidate:
+  // the trigram test below can only rule out files it has trigrams for.
+  const blind = shape.unindexed
+  const paths = lines.slice(at + 1, at + 1 + pathCount)
 
   if (grams.size === 0)
-    return paths
+    return [...paths, ...blind]
 
   const wanted = new Set<string>()
 
@@ -428,7 +504,7 @@ export function candidatesFromText(text: string, grams: Set<string>): string[] |
 
   const found = new Map<string, number[]>()
 
-  for (let index = 7 + pathCount; index < lines.length; index += 1) {
+  for (let index = at + 2 + pathCount; index < lines.length; index += 1) {
     const line = lines[index]
 
     if (!line)
@@ -455,10 +531,11 @@ export function candidatesFromText(text: string, grams: Set<string>): string[] |
       break
   }
 
-  // A trigram with no line at all is one no file holds: nothing can match.
+  // A trigram with no line at all is one no indexed file holds: only the
+  // files the index never read can still match.
   for (const key of wanted) {
     if (!found.has(key))
-      return []
+      return blind.slice()
   }
 
   const lists = [...found.values()].sort((left, right) => left.length - right.length)
@@ -475,8 +552,8 @@ export function candidatesFromText(text: string, grams: Set<string>): string[] |
     living = next
 
     if (living.size === 0)
-      return []
+      return blind.slice()
   }
 
-  return [...living].sort((left, right) => left - right).map(id => paths[id]!).filter(Boolean)
+  return [...[...living].sort((left, right) => left - right).map(id => paths[id]!).filter(Boolean), ...blind]
 }

@@ -1,5 +1,19 @@
-import { vetDestination } from '../Webhook/ssrf'
+import { safeFetch, vetDestination } from '../Webhook/ssrf'
 import { vapidKeys } from './vapid'
+
+/**
+ * The most browsers one person's notification rings.
+ *
+ * Every endpoint is a URL somebody else chose and a request this server makes
+ * on their say-so, so the count is a multiplier on whatever one notification
+ * costs - and on what the push-test button can be made to probe. Ten covers
+ * every device a person plausibly owns; the most recently seen win, because
+ * the oldest are the ones most likely to be a browser that is gone.
+ */
+export const MAX_PUSH_SUBSCRIPTIONS = 10
+
+/** Nobody's push service gets to hold a notification job open. */
+const PUSH_TIMEOUT_MS = 10_000
 
 /**
  * Ringing somebody's browsers, and forgetting the ones that are gone.
@@ -78,12 +92,17 @@ export async function pushToUser(
     .selectFrom('push_subscriptions')
     .select(['id', 'endpoint', 'public_key', 'auth_secret'])
     .where('user_id', '=', userId)
+    .orderBy('last_seen_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(MAX_PUSH_SUBSCRIPTIONS)
     .execute()
 
   if (rows.length === 0)
     return { sent: 0, pruned: 0, failed: 0 }
 
-  const { sendWebPush } = await import('@stacksjs/push')
+  // Only the protocol from the library - the VAPID headers and the RFC 8291
+  // encryption. The request itself goes through `safeFetch`, below.
+  const { buildVapidHeaders, encryptPayload } = await import('@stacksjs/push')
 
   /*
    * What the service worker receives.
@@ -106,60 +125,82 @@ export async function pushToUser(
   const dead: number[] = []
 
   for (const row of rows) {
-    /*
-     * The endpoint is checked again here, not only when it was registered.
-     *
-     * DNS is the subscriber's, and a name that pointed at a push service last
-     * month can point at 169.254.169.254 today. A blocked address prunes the
-     * row, since it will never be one this instance delivers to; a name that
-     * did not resolve is a failure, because a resolver blip is not evidence
-     * the browser is gone.
-     *
-     * Residual risk, stated: `sendWebPush` in the installed `@stacksjs/push`
-     * resolves the name again when it connects, so an answer that changes
-     * between this lookup and that one is not caught here. The framework's
-     * current source sends through `fetchPublicUrl`, which pins the checked
-     * address; upgrading the package closes the gap.
-     */
-    const destination = await vet(String(row.endpoint), { requireHttps: true, allowList: false })
-
-    if (!destination.allowed) {
-      if (destination.reason === 'unresolved')
-        outcome.failed += 1
-      else
-        dead.push(Number(row.id))
-
-      continue
-    }
+    const endpoint = String(row.endpoint)
 
     try {
-      const result = await sendWebPush({
-        subscription: {
-          endpoint: String(row.endpoint),
-          // Back to the wire names, which is what the driver and the browser
-          // both speak.
-          keys: { p256dh: String(row.public_key), auth: String(row.auth_secret) },
-        },
-        payload,
-        vapid,
-        subject: vapid.subject,
-        urgency: message.urgency ?? 'normal',
-        // Base64url and at most 32 characters, which every push service
-        // enforces by rejecting the request rather than by ignoring the header.
-        topic: message.tag ? topicOf(message.tag) : undefined,
-      })
+      const subscription = {
+        endpoint,
+        // Back to the wire names, which is what the protocol and the browser
+        // both speak.
+        keys: { p256dh: String(row.public_key), auth: String(row.auth_secret) },
+      }
 
-      if (result.success)
+      const body = encryptPayload(subscription, payload)
+      const headers: Record<string, string> = {
+        ...buildVapidHeaders({ endpoint, vapid, subject: vapid.subject }),
+        'TTL': String(60 * 60 * 24),
+        'Urgency': message.urgency ?? 'normal',
+        'Content-Encoding': 'aes128gcm',
+        'Content-Type': 'application/octet-stream',
+      }
+
+      // Base64url and at most 32 characters, which every push service
+      // enforces by rejecting the request rather than by ignoring the header.
+      if (message.tag)
+        headers.Topic = topicOf(message.tag)
+
+      /*
+       * Sent through `safeFetch`, never through the library's own `fetch`.
+       *
+       * The endpoint is a URL the subscriber chose. The installed driver
+       * fetched it by name with redirects followed, so a push service that
+       * answered `307 Location: http://169.254.169.254/` was followed into the
+       * metadata service, and the sent / pruned / failed counts the test
+       * button returns told the subscriber what each internal address said.
+       * `safeFetch` checks every address the name resolves to, connects to the
+       * one it checked, and with no redirects allowed hands back the 3xx
+       * itself - which no push service sends, so it counts as a failure.
+       *
+       * Checked on every send, not only at subscribe: DNS is the
+       * subscriber's, and a name that pointed at a push service last month
+       * can point somewhere else today. A blocked address prunes the row,
+       * since it will never be one this instance delivers to; a name that did
+       * not resolve is a failure, because a resolver blip is not evidence the
+       * browser is gone.
+       */
+      const result = await safeFetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: new Uint8Array(body),
+        signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
+      }, { requireHttps: true, allowList: false, maxRedirects: 0, vet })
+
+      if (!result.ok) {
+        if (result.refused.reason === 'unresolved')
+          outcome.failed += 1
+        else
+          dead.push(Number(row.id))
+
+        continue
+      }
+
+      const status = result.response.status
+      await result.response.body?.cancel().catch(() => {})
+
+      // 404 and 410 are the only two that mean the subscription is gone.
+      // Everything else, a redirect included, is a failure and the row stays.
+      if (status >= 200 && status < 300)
         outcome.sent += 1
-      else if (result.expired)
+      else if (status === 404 || status === 410)
         dead.push(Number(row.id))
       else
         outcome.failed += 1
     }
     catch (error) {
-      // A throw here is not evidence the subscription is dead, so the row
-      // stays. Reported, because a push channel that silently stopped is the
-      // failure this codebase has already been bitten by twice.
+      // A throw here - a timeout, a refused connection, keys that will not
+      // decode - is not evidence the subscription is dead, so the row stays.
+      // Reported, because a push channel that silently stopped is the failure
+      // this codebase has already been bitten by twice.
       console.error('[push] could not send:', error)
       outcome.failed += 1
     }

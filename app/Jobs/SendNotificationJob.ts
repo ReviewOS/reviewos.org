@@ -6,6 +6,7 @@ import { deliveryFor } from '../Actions/Notification/settings'
 import { deliveryPreference } from '../Actions/Notification/preferences'
 import { UNSUBSCRIBE_TTL } from '../Actions/Notification/unsubscribe'
 import { dbTimestamp } from '../Actions/Support/sql'
+import { singleLine } from '../Actions/Support/singleLine'
 
 /**
  * Send one notification on one interrupting channel.
@@ -244,8 +245,12 @@ async function send(
      */
     const { setting } = await import('../Ops/settings')
 
+    // One line, whatever the title was stored as: it is a `Subject:` header
+    // below, and a CR or LF there ends the header and starts another one.
+    const title = singleLine(payload.title)
+
     const rendered = await render('notification', {
-      title: payload.title,
+      title,
       url: link,
       repository: payload.repository ?? '',
       reason: payload.reason ?? 'you are subscribed',
@@ -257,11 +262,11 @@ async function send(
       to: address,
       // The whole sentence, not a category. It is the only part most people
       // read, and it decides whether they open the message or filter it.
-      subject: payload.title,
+      subject: title,
       ...(rendered ? { html: rendered } : {}),
       text: unsubscribe
-        ? `${payload.title}\n\n${link}\n\n--\nStop emails about this one: ${unsubscribe}\n`
-        : `${payload.title}\n\n${link}\n`,
+        ? `${title}\n\n${link}\n\n--\nStop emails about this one: ${unsubscribe}\n`
+        : `${title}\n\n${link}\n`,
       ...(unsubscribe ? { headers: buildListUnsubscribeHeaders(address, UNSUBSCRIBE_TTL, options) } : {}),
     })
 

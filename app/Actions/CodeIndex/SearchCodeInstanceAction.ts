@@ -2,7 +2,17 @@ import { Action } from '@stacksjs/actions'
 import { db } from '@stacksjs/database'
 import { schema } from '@stacksjs/validation'
 import { indexedRepositories } from './build'
-import { searchInstance, type Searchable } from './search'
+import { DEFAULT_MAX_UNNARROWED, searchInstance, type Searchable } from './search'
+
+/**
+ * Whole-tree greps an anonymous search may cost.
+ *
+ * Narrowed searches are cheap whoever asks; a regex the index cannot narrow is
+ * a full grep of every repository it reaches, on the git slots scans and
+ * imports share. Somebody signed in can be rate limited and asked; somebody
+ * anonymous is a loop, so they get a handful and a `truncated` answer.
+ */
+export const ANONYMOUS_MAX_UNNARROWED = 5
 
 /**
  * Code search across every repository the caller can read.
@@ -115,6 +125,7 @@ export default new Action({
       caseSensitive: String(request.get('case') ?? '') === 'true',
       language: String(request.get('language') ?? ''),
       limit: Math.min(Math.max(Number(request.get('limit') ?? 100), 1), 200),
+      maxUnnarrowed: viewerId ? DEFAULT_MAX_UNNARROWED : ANONYMOUS_MAX_UNNARROWED,
     })
 
     return response.json({
@@ -132,6 +143,10 @@ export default new Action({
       skipped_by_index: outcome.skippedByIndex,
       searched: outcome.searched,
       truncated: outcome.truncated,
+      // Why it was cut short, when it was: the clock, or repositories the
+      // index could not narrow and the search would not grep whole.
+      timed_out: outcome.timedOut,
+      skipped_unnarrowed: outcome.skippedUnnarrowed,
     })
   },
 })

@@ -41,7 +41,10 @@ route.get('/health', 'Actions/Ops/HealthAction').middleware('throttle:120,1m')
  * stranger and falls back to the generic site card for anything a stranger may
  * not see. See `app/Actions/Og/resolve.ts`.
  */
-route.get('/og', 'Actions/Og/SocialCardAction')
+// Throttled: a cache miss draws a 1200x630 PNG, and a loop over every issue of
+// a large repository is CPU and disk spent on cards nobody shares. Unfurlers
+// fetch once per link and cache the answer, so they never come near this.
+route.get('/og', 'Actions/Og/SocialCardAction').middleware('throttle:120,1m')
 
 /*
  * Metrics, for a scraper. Prometheus exposition format, because it is what

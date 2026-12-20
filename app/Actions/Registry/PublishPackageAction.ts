@@ -4,7 +4,8 @@ import registryConfig from '../../../config/registry'
 import { coerced } from '../inputs'
 import { authorizeRepository } from '../Repo/authorize'
 import { forgeResponse, forgeResult, ForgeError, refuse } from '../Support/forge'
-import { claimPackage, packageName, packageVersion, pantryJson, registryConfigured } from './pantry'
+import { ownerHandleFor } from '../Repo/owner'
+import { claimPackage, mayPublishName, packageName, packageVersion, pantryJson, registryConfigured } from './pantry'
 
 export default new Action({
   name: 'PublishPackage', method: 'POST', description: 'Publish a package version through the native Pantry registry',
@@ -26,7 +27,10 @@ export default new Action({
       metadata ??= { name: request.get('name'), version: request.get('version'), description: request.get('description'), license: request.get('license') }
       const name = packageName(metadata?.name)
       const owner = String(request.getParam('owner')).toLowerCase()
-      if (!name.startsWith(`@${owner}/`))
+      // The owner as stored, not as the URL spelled it: an old handle that
+      // still redirects here must not open its scope to whoever owns it now.
+      const currentOwner = (await ownerHandleFor(auth.context.repository)) ?? owner
+      if (!(await mayPublishName(Number(auth.context.repository.id), currentOwner, name)))
         throw new ForgeError('The package scope must match this repository owner', 403)
       const version = packageVersion(metadata?.version)
       const file = request.file('tarball')

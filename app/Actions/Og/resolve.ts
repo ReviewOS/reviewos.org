@@ -1,6 +1,7 @@
 import type { CardCopy } from './card'
 import { resolveOwner } from '../Identity/lookup'
 import { repositoryForView } from '../Repo/forView'
+import { ownerHandleFor } from '../Repo/owner'
 
 /**
  * Turn a request path into the copy its card should carry.
@@ -81,7 +82,20 @@ export async function cardCopyFor(path: string): Promise<CardCopy | null> {
     return null
 
   const repository: any = access.repository
-  const slug = `${handle}/${name}`
+
+  /*
+   * The row's spelling, never the URL's.
+   *
+   * The lookup ignores case, so `/Acme/Widgets`, `/ACME/widgets` and every
+   * other variant found the same repository - and the card printed whichever
+   * spelling was asked for. Each one was different copy, so a different cache
+   * key and another 110 KB PNG drawn and kept, as many as anybody cared to
+   * request. From the row there is one card per repository however it is
+   * spelled, and it says the name the way its owner wrote it.
+   */
+  const ownerHandle = (await ownerHandleFor(repository)) ?? handle.toLowerCase()
+  const repositoryName = String(repository.name ?? name)
+  const slug = `${ownerHandle}/${repositoryName}`
 
   if (section === 'pull' && number) {
     const pull: any = await db
@@ -142,8 +156,8 @@ export async function cardCopyFor(path: string): Promise<CardCopy | null> {
   const openIssues = Number(repository.open_issues_count ?? 0)
 
   return {
-    eyebrow: handle,
-    title: name,
+    eyebrow: ownerHandle,
+    title: repositoryName,
     subtitle: trimmed(repository.description, 140)
       || [
         stars ? `${stars} star${stars === 1 ? '' : 's'}` : '',
