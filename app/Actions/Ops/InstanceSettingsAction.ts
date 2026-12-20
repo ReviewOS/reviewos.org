@@ -3,7 +3,7 @@ import { schema } from '@stacksjs/validation'
 import { apiError } from '../../Api/errors'
 import { allSettings, decideSetting, SETTINGS, writeSetting } from '../../Ops/settings'
 import { currentActor } from '../Identity/lookup'
-import { refuseAccessToken } from '../Tokens/guard'
+import { refuseWithoutInstanceAbility } from '../Tokens/guard'
 
 /**
  * Read and change the settings that do not warrant a redeploy.
@@ -40,14 +40,14 @@ export default new Action({
     if (!user?.is_admin)
       return apiError('not_found', 'No such endpoint')
 
-    // A person, never an access token, for the reason written on
-    // `AdminAction`: no scope reaches the instance's settings, so a token
-    // here would act with its owner's whole standing.
-    const tokenRefusal = await refuseAccessToken(request, 'An access token cannot change instance settings. Sign in as an administrator instead.')
+    const key = String(request.get('key') ?? '').trim()
+
+    // A token needs `instance_administration`: read to list the settings,
+    // write to change one. See `AdminAction` for why it is asked after the
+    // administrator check rather than before.
+    const tokenRefusal = await refuseWithoutInstanceAbility(request, key ? 'instance:configure' : 'instance:view')
     if (tokenRefusal)
       return tokenRefusal
-
-    const key = String(request.get('key') ?? '').trim()
 
     // No key means a read. A separate GET route would be tidier and would also
     // be a second place the administrator check has to be right.

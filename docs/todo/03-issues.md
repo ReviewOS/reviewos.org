@@ -339,3 +339,7 @@ One pipeline, used by issues, pull requests, reviews, releases, and repository f
   issue row, with input deduplicated.
 - [x] **Filtering the issue list by a popular label bound every matching id** into the query. It is
   an `EXISTS` subquery.
+- [x] **The label, assignee and subscription tables enforce one row per pair.** Unique indexes
+  back the transactions, and the inserts that can still race use `insertOrIgnore`. Instances
+  that predate them run `./buddy db:dedupe-pairs` before `./buddy migrate`; it keeps the oldest
+  copy, or for a subscription the opt-out.

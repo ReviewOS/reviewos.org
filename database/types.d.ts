@@ -11,7 +11,7 @@ declare module '@stacksjs/database' {
       created_at: string
       updated_at: string | null
       access_token_id: number
-      scope: "contents" | "wiki" | "projects" | "packages" | "issues" | "pull_requests" | "webhooks" | "administration" | "checks" | "actions" | "actions_logs" | "fleet" | "members" | "organization_administration" | "billing"
+      scope: "contents" | "wiki" | "projects" | "packages" | "issues" | "pull_requests" | "webhooks" | "administration" | "checks" | "actions" | "actions_logs" | "fleet" | "members" | "organization_administration" | "billing" | "instance_administration"
       level: "read" | "write" | "admin"
     }
     access_token_repositories: {
@@ -1077,6 +1077,7 @@ declare module '@stacksjs/database' {
       comments_count: number
       is_pull_request: boolean
       external_author: string
+      external_id: string
     }
     jobs: {
       // columns
@@ -1833,6 +1834,7 @@ declare module '@stacksjs/database' {
       mergeable_head_sha: string
       mergeable_conflicts: string
       external_author: string
+      external_id: string
       auto_merge_strategy: "merge" | "squash" | "rebase"
       auto_merge_by_id: number
     }

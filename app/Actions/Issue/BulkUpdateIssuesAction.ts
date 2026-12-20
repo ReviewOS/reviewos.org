@@ -165,9 +165,9 @@ async function setLabel(ids: number[], requested: unknown, repositoryId: number,
     return succeed(request, { changed: ids.length, label: String(label.name), added: false }, 'Label removed')
   }
 
-  // Already-labelled issues are skipped rather than inserted again: the join
-  // table has no unique index to lean on, and a duplicate row shows the same
-  // label twice on the issue.
+  // Already-labelled issues are skipped rather than inserted again, so the
+  // count reported is what changed. The unique index on (issue, label) is what
+  // holds when another save lands between this read and the insert.
   const existing = await db
     .selectFrom('issue_labels')
     .select(['issue_id'])
@@ -179,10 +179,7 @@ async function setLabel(ids: number[], requested: unknown, repositoryId: number,
   const missing = ids.filter(id => !already.has(id))
 
   if (missing.length > 0) {
-    await db
-      .insertInto('issue_labels')
-      .values(missing.map(id => ({ issue_id: id, repository_id: repositoryId, label_id: labelId })))
-      .execute()
+    await db.insertOrIgnore('issue_labels', missing.map(id => ({ issue_id: id, repository_id: repositoryId, label_id: labelId })))
   }
 
   return succeed(request, { changed: missing.length, label: String(label.name), added: true }, 'Label added')

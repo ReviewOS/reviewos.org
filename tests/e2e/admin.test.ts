@@ -14,7 +14,9 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 const created = {
   adminId: 0,
   adminToken: '',
-  /** The administrator signed in, which is the only credential this surface takes. */
+  adminReadToken: '',
+  adminAdminToken: '',
+  /** The administrator signed in, the credential that needs no scope. */
   adminSession: '',
   personId: 0,
   personHandle: '',
@@ -90,6 +92,31 @@ beforeAll(async () => {
     const administrator = await make('adminuser', true)
     created.adminId = administrator.id
     created.adminToken = administrator.token
+
+    // Two more of the administrator's tokens, carrying the instance scope at
+    // read and at admin, for the tests that say what the scope opens.
+    const scoped = async (level: 'read' | 'admin'): Promise<string> => {
+      const token = generateToken()
+      const row: any = await db.insertInto('access_tokens').values({
+        user_id: administrator.id,
+        name: `admin test ${level}`,
+        prefix: token.prefix,
+        token_hash: token.hash,
+        selection: 'all',
+        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      }).returning(['id']).executeTakeFirst()
+
+      await db.insertInto('access_token_permissions').values({
+        access_token_id: Number(row?.id),
+        scope: 'instance_administration',
+        level,
+      }).execute()
+
+      return token.token
+    }
+
+    created.adminReadToken = await scoped('read')
+    created.adminAdminToken = await scoped('admin')
 
     const { createToken } = await import('@stacksjs/auth')
     const signedIn: any = await createToken(administrator.id, 'admin test session')
@@ -204,19 +231,40 @@ describe('the gate', () => {
       expect((await admin({ operation }, created.personToken)).status).toBe(404)
   }, 30_000)
 
-  test('an administrator\'s access token is refused, whatever it carries', async () => {
+  test('an administrator\'s access token without instance_administration is refused', async () => {
     if (!available)
       return
 
     /*
      * `currentActor` resolves a token to its owner, so this one - carrying no
      * scope at all - drove the whole surface for as long as its owner was an
-     * administrator. No scope reaches instance administration, so a token gets
-     * no answer here but no. A 403 rather than the 404: whoever holds an
+     * administrator. A 403 rather than the 404: whoever holds an
      * administrator's token already knows the endpoint exists.
      */
     for (const operation of ['stats', 'users', 'promote', 'deprovision'])
       expect((await admin({ operation }, created.adminToken)).status).toBe(403)
+  }, 30_000)
+
+  test('instance_administration read opens the reading, and nothing that changes anything', async () => {
+    if (!available)
+      return
+
+    expect((await admin({ operation: 'stats' }, created.adminReadToken)).status).toBe(200)
+    expect((await admin({ operation: 'users' }, created.adminReadToken)).status).toBe(200)
+
+    for (const operation of ['retry-job', 'promote', 'demote', 'deprovision'])
+      expect((await admin({ operation, handle: created.personHandle }, created.adminReadToken)).status).toBe(403)
+  }, 30_000)
+
+  test('instance_administration admin reaches the accounts, and only for an administrator', async () => {
+    if (!available)
+      return
+
+    expect((await admin({ operation: 'users' }, created.adminAdminToken)).status).toBe(200)
+
+    // The grant is a ceiling, not a promotion: the same scope on somebody who
+    // is not an administrator still finds no endpoint at all.
+    expect((await admin({ operation: 'stats' }, created.personToken)).status).toBe(404)
   }, 30_000)
 })
 

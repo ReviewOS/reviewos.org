@@ -20,6 +20,8 @@ export interface GitHubUser {
 }
 
 export interface GitHubIssue {
+  /** The forge-wide id, as distinct from the per-repository `number`. */
+  id?: number
   number?: number
   title?: string
   body?: string | null
@@ -34,6 +36,7 @@ export interface GitHubIssue {
 }
 
 export interface GitHubPull {
+  id?: number
   number?: number
   title?: string
   body?: string | null
@@ -165,6 +168,8 @@ export function attribute(user: GitHubUser | null | undefined, linked: ReadonlyM
 
 export interface MappedIssue {
   number: number
+  /** Upstream's id for it, stored as `external_id`; null when upstream gave none. */
+  externalId: string | null
   title: string
   body: string
   state: IssueState
@@ -174,11 +179,19 @@ export interface MappedIssue {
   closedAt: string | null
 }
 
+/** A positive integer id as the string `external_id` holds, or null. */
+export function externalIdOf(id: unknown): string | null {
+  const value = Number(id)
+
+  return Number.isSafeInteger(value) && value > 0 ? String(value) : null
+}
+
 export function mapIssue(issue: GitHubIssue, linked: ReadonlyMap<string, number>): MappedIssue | null {
   if (typeof issue.number !== 'number') return null
 
   return {
     number: issue.number,
+    externalId: externalIdOf(issue.id),
     title: String(issue.title ?? '').slice(0, 500),
     body: String(issue.body ?? ''),
     state: issueState(issue),
@@ -191,6 +204,7 @@ export function mapIssue(issue: GitHubIssue, linked: ReadonlyMap<string, number>
 
 export interface MappedPull {
   number: number
+  externalId: string | null
   title: string
   body: string
   state: PullState
@@ -219,6 +233,7 @@ export function mapPull(pull: GitHubPull, linked: ReadonlyMap<string, number>): 
 
   return {
     number: pull.number,
+    externalId: externalIdOf(pull.id),
     title: String(pull.title ?? '').slice(0, 500),
     body: String(pull.body ?? ''),
     state: pullState(pull),

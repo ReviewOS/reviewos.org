@@ -5,7 +5,7 @@ import { auditEvent } from '../../Audit/events'
 import { adminRepositories, adminUsers, failedJobs, instanceStats, retryFailedJob } from '../../Ops/admin'
 import { auditFrom } from '../Git/audit'
 import { currentActor } from '../Identity/lookup'
-import { refuseAccessToken } from '../Tokens/guard'
+import { refuseWithoutInstanceAbility } from '../Tokens/guard'
 
 /**
  * The administration surface: what this instance is, and the few levers.
@@ -47,25 +47,21 @@ export default new Action({
     if (!user?.is_admin)
       return apiError('not_found', 'No such endpoint')
 
+    const operation = String(request.get('operation') ?? 'stats').trim()
+
     /*
-     * A person, never an access token - and only once they are known to be an
-     * administrator, so a token belonging to anybody else still gets the 404
-     * that confirms nothing.
+     * A token needs `instance_administration` at the level the operation does -
+     * and is asked only once its owner is known to be an administrator, so a
+     * token belonging to anybody else still gets the 404 that confirms nothing.
      *
      * `currentActor` resolves a token to its owner, so an administrator's token
-     * carrying `issues: read` on one repository drove this whole surface. No
-     * token scope reaches the instance's administration: `fleet` is the
-     * machines, and every other scope is about a repository or an organization.
-     * A scripted path (deprovisioning from a SCIM handler, say) wants a scope
-     * of its own, which is a schema change to `access_token_permissions`; until
-     * one exists the answer is no rather than everything. A script can sign in
-     * as the administrator instead.
+     * carrying `issues: read` on one repository used to drive this whole
+     * surface. A scripted path (deprovisioning from a SCIM handler, say) now
+     * has a scope of its own instead of the owner's whole standing.
      */
-    const tokenRefusal = await refuseAccessToken(request, 'An access token cannot administer this instance. Sign in as an administrator instead.')
+    const tokenRefusal = await refuseWithoutInstanceAbility(request, instanceAbilityFor(operation))
     if (tokenRefusal)
       return tokenRefusal
-
-    const operation = String(request.get('operation') ?? 'stats').trim()
     const limit = Number(request.get('limit')) || 50
 
     if (operation === 'stats')
@@ -213,4 +209,17 @@ async function changeAdmin(request: any, actor: { id: number }, promote: boolean
   })
 
   return response.json({ handle, is_admin: promote })
+}
+
+/** What a token has to carry for an operation: looking, running, or people. */
+export function instanceAbilityFor(operation: string): 'instance:view' | 'instance:configure' | 'instance:administer' {
+  if (['stats', 'users', 'repositories', 'queue'].includes(operation))
+    return 'instance:view'
+
+  if (operation === 'retry-job')
+    return 'instance:configure'
+
+  // Promote, demote, deprovision - and anything unrecognized, which costs the
+  // most to be wrong about.
+  return 'instance:administer'
 }

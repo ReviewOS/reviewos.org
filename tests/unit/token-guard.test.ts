@@ -183,17 +183,28 @@ describe('every endpoint asks', () => {
     })
   }
 
-  // No scope reaches instance administration, so an administrator's token is
-  // refused there - after the administrator check, so anybody else's token
-  // still gets the 404 that confirms nothing.
+  // An administrator's token needs `instance_administration` there, asked
+  // after the administrator check, so anybody else's token still gets the 404
+  // that confirms nothing.
   for (const path of ['app/Actions/Ops/AdminAction.ts', 'app/Actions/Ops/InstanceSettingsAction.ts']) {
-    test(`${path} refuses a token, after the administrator check`, () => {
+    test(`${path} requires the instance scope, after the administrator check`, () => {
       const text = source(path)
 
-      expect(text).toContain('refuseAccessToken(request, ')
-      expect(text.indexOf('refuseAccessToken(request, ')).toBeGreaterThan(text.indexOf('if (!user?.is_admin)'))
+      expect(text).toContain('refuseWithoutInstanceAbility(request, ')
+      expect(text.indexOf('refuseWithoutInstanceAbility(request, ')).toBeGreaterThan(text.indexOf('if (!user?.is_admin)'))
     })
   }
+
+  test('each admin operation asks for the level its harm warrants', async () => {
+    const { instanceAbilityFor } = await import('../../app/Actions/Ops/AdminAction')
+
+    expect(instanceAbilityFor('stats')).toBe('instance:view')
+    expect(instanceAbilityFor('users')).toBe('instance:view')
+    expect(instanceAbilityFor('retry-job')).toBe('instance:configure')
+    expect(instanceAbilityFor('promote')).toBe('instance:administer')
+    expect(instanceAbilityFor('deprovision')).toBe('instance:administer')
+    expect(instanceAbilityFor('something-new')).toBe('instance:administer')
+  })
 
   test('a webhook secret is generated on update as on create, never chosen', () => {
     const webhook = source('app/Actions/Webhook/ManageWebhookAction.ts')

@@ -32,6 +32,7 @@ export default defineModel({
      */
     { name: 'issues_repo_number_index', columns: ['repository_id', 'number'], unique: true },
     { name: 'issues_repo_state_index', columns: ['repository_id', 'state'] },
+    { name: 'issues_repo_external_index', columns: ['repository_id', 'external_id'] },
   ],
 
   traits: {
@@ -194,6 +195,20 @@ export default defineModel({
      */
     external_author: {
       order: 14,
+      fillable: true,
+      validation: { rule: schema.string().max(120) },
+      factory: () => null,
+    },
+
+    /**
+     * The upstream issue's id on the forge it was mirrored or imported from.
+     *
+     * A number alone cannot tell upstream #501 from a local #501: mirror sync
+     * matched by number and so could update the wrong row. Null for anything
+     * created here.
+     */
+    external_id: {
+      order: 15,
       fillable: true,
       validation: { rule: schema.string().max(120) },
       factory: () => null,

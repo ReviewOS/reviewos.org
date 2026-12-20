@@ -38,6 +38,7 @@ export default defineModel({
      */
     { name: 'pull_requests_repo_number_index', columns: ['repository_id', 'number'], unique: true },
     { name: 'pull_requests_repo_state_index', columns: ['repository_id', 'state'] },
+    { name: 'pull_requests_repo_external_index', columns: ['repository_id', 'external_id'] },
     { name: 'pull_requests_stack_index', columns: ['stack_parent_id'] },
   ],
 
@@ -308,6 +309,14 @@ export default defineModel({
     /** Upstream author when the mirror could not link them. See `Issue`. */
     external_author: {
       order: 26,
+      fillable: true,
+      validation: { rule: schema.string().max(120) },
+      factory: () => null,
+    },
+
+    /** The upstream pull request's id, as `issues.external_id` is for issues. */
+    external_id: {
+      order: 29,
       fillable: true,
       validation: { rule: schema.string().max(120) },
       factory: () => null,

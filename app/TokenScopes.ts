@@ -76,6 +76,10 @@ export type RepositoryScope = typeof REPOSITORY_SCOPES[number]
  */
 export const INSTANCE_SCOPES = [
   'fleet',
+  // The operator's own surface: instance statistics, accounts, settings,
+  // deprovisioning. Separate from `fleet` because draining a queue and
+  // demoting an administrator are not the same trust.
+  'instance_administration',
 ] as const
 export type InstanceScope = typeof INSTANCE_SCOPES[number]
 
@@ -185,6 +189,12 @@ export const INSTANCE_ABILITY_SCOPES = {
   'fleet:view': { scope: 'fleet', level: 'read' },
   'fleet:operate': { scope: 'fleet', level: 'write' },
   'fleet:administer': { scope: 'fleet', level: 'admin' },
+  // Read is looking: statistics, the user list, the failed-job queue. Write is
+  // running the instance: retrying a job, changing a setting. Admin is about
+  // people: promoting, demoting and deprovisioning accounts.
+  'instance:view': { scope: 'instance_administration', level: 'read' },
+  'instance:configure': { scope: 'instance_administration', level: 'write' },
+  'instance:administer': { scope: 'instance_administration', level: 'admin' },
 } as const satisfies Record<string, TokenRequirement<InstanceScope>>
 
 export type InstanceAbility = keyof typeof INSTANCE_ABILITY_SCOPES

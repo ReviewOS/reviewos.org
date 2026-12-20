@@ -22,6 +22,13 @@ export default defineModel({
   indexes: [
     { name: 'notification_subscriptions_subject_index', columns: ['subject_type', 'subject_id'] },
     { name: 'notification_subscriptions_user_index', columns: ['user_id'] },
+    // One row per person per thread. Two would disagree - one subscribed, one
+    // unsubscribed - and which one a reader found decided whether they heard.
+    {
+      name: 'notification_subscriptions_user_subject_unique',
+      columns: ['user_id', 'subject_type', 'subject_id'],
+      unique: true,
+    },
   ],
 
   traits: {

@@ -52,6 +52,10 @@ export default {
   // them. See `app/Actions/Pull/issueRow.ts` for what the row is for.
   'pull:issue-rows': 'PullIssueRows',
 
+  // One-time, before the December 2026 migrations: removes the duplicate
+  // label, assignee and subscription rows their unique indexes would refuse.
+  'db:dedupe-pairs': 'DbDedupePairs',
+
   // The API and webhook reference, written by the code that implements them.
   // `--check` is what a test uses to notice the committed pages have drifted.
   'docs:reference': 'DocsReference',

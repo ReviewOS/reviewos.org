@@ -230,11 +230,37 @@ describe('who may change them', () => {
     if (!available)
       return
 
-    // `administration: admin` is a repository scope. Nothing a token can carry
-    // reaches the instance's settings, and before this one did by virtue of
-    // its owner.
+    // `administration: admin` is a repository scope. Only
+    // `instance_administration` reaches the instance's settings, and before
+    // this token did by virtue of its owner.
     expect((await post('/api/instance/settings', {}, created.adminToken)).status).toBe(403)
     expect((await post('/api/instance/settings', { key: 'registration', value: 'closed' }, created.adminToken)).status).toBe(403)
+  }, 30_000)
+
+  test('instance_administration read lists the settings and changes none', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    const { generateToken } = await import('../../app/Actions/Tokens/secret')
+    const token = generateToken()
+    const row: any = await db.insertInto('access_tokens').values({
+      user_id: created.adminId,
+      name: 'settings test read',
+      prefix: token.prefix,
+      token_hash: token.hash,
+      selection: 'all',
+      expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    }).returning(['id']).executeTakeFirst()
+
+    await db.insertInto('access_token_permissions').values({
+      access_token_id: Number(row?.id),
+      scope: 'instance_administration',
+      level: 'read',
+    }).execute()
+
+    expect((await post('/api/instance/settings', {}, token.token)).status).toBe(200)
+    expect((await post('/api/instance/settings', { key: 'registration', value: 'closed' }, token.token)).status).toBe(403)
   }, 30_000)
 
   test('a request with no credential at all does not get in either', async () => {

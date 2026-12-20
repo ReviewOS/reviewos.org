@@ -246,7 +246,8 @@
               "fleet",
               "members",
               "organization_administration",
-              "billing"
+              "billing",
+              "instance_administration"
             ],
             "enumTypeName": "access_token_permissions_scope_type"
           },
@@ -3234,6 +3235,15 @@
             "isUnique": true,
             "isNullable": true,
             "hasDefault": false
+          },
+          {
+            "name": "external_id",
+            "type": "string",
+            "isPrimaryKey": false,
+            "isUnique": false,
+            "isNullable": true,
+            "hasDefault": false,
+            "maxLength": 120
           }
         ],
         "indexes": [
@@ -3259,6 +3269,14 @@
               "uuid"
             ],
             "type": "unique"
+          },
+          {
+            "name": "issues_repo_external_index",
+            "columns": [
+              "repository_id",
+              "external_id"
+            ],
+            "type": "index"
           }
         ]
       },
@@ -3338,6 +3356,14 @@
               "user_id"
             ],
             "type": "index"
+          },
+          {
+            "name": "issue_assignees_issue_user_unique",
+            "columns": [
+              "issue_id",
+              "user_id"
+            ],
+            "type": "unique"
           }
         ]
       },
@@ -3555,6 +3581,14 @@
               "label_id"
             ],
             "type": "index"
+          },
+          {
+            "name": "issue_labels_issue_label_unique",
+            "columns": [
+              "issue_id",
+              "label_id"
+            ],
+            "type": "unique"
           }
         ]
       },
@@ -4735,6 +4769,15 @@
               "user_id"
             ],
             "type": "index"
+          },
+          {
+            "name": "notification_subscriptions_user_subject_unique",
+            "columns": [
+              "user_id",
+              "subject_type",
+              "subject_id"
+            ],
+            "type": "unique"
           }
         ]
       },
@@ -6032,6 +6075,15 @@
             "isUnique": true,
             "isNullable": true,
             "hasDefault": false
+          },
+          {
+            "name": "external_id",
+            "type": "string",
+            "isPrimaryKey": false,
+            "isUnique": false,
+            "isNullable": true,
+            "hasDefault": false,
+            "maxLength": 120
           }
         ],
         "indexes": [
@@ -6064,6 +6116,14 @@
               "uuid"
             ],
             "type": "unique"
+          },
+          {
+            "name": "pull_requests_repo_external_index",
+            "columns": [
+              "repository_id",
+              "external_id"
+            ],
+            "type": "index"
           }
         ]
       },
@@ -7679,6 +7739,20 @@
             "isUnique": true,
             "isNullable": true,
             "hasDefault": false
+          },
+          {
+            "name": "malware_scan_policy",
+            "type": "enum",
+            "isPrimaryKey": false,
+            "isUnique": false,
+            "isNullable": true,
+            "hasDefault": true,
+            "defaultValue": "refuse",
+            "enumValues": [
+              "refuse",
+              "warn"
+            ],
+            "enumTypeName": "repositories_malware_scan_policy_type"
           }
         ],
         "indexes": [
@@ -16334,7 +16408,7 @@
       }
     ]
   },
-  "hash": "27deb6ea42152ddd74ee5f5bd4ad898ae5ba5192443b063cfdbd369aac8de5ce",
+  "hash": "0fa4de612134e9080d32f26537a3a1b44a3d80664930e23722afdd5954de0dac",
   "dialect": "mysql",
-  "updatedAt": "2026-11-22T17:58:15.207Z"
+  "updatedAt": "2026-12-20T14:03:07.137Z"
 }

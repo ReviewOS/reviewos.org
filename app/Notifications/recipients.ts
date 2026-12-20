@@ -338,11 +338,13 @@ export async function subscribe(options: {
   if (existing)
     return
 
-  await db.insertInto('notification_subscriptions').values({
+  // Or ignore: two events subscribing the same person at once both find no
+  // row, and the unique index on (user, subject) lets exactly one write it.
+  await db.insertOrIgnore('notification_subscriptions', {
     user_id: options.userId,
     subject_type: options.subjectType,
     subject_id: options.subjectId,
     reason: options.reason,
     unsubscribed: false,
-  }).execute()
+  })
 }

@@ -1,6 +1,7 @@
 import type { OrganizationAbility } from '../../Permissions'
+import type { InstanceAbility } from '../../TokenScopes'
 import type { AuthenticatedToken } from './authenticate'
-import { tokenAllowsInOrganization, tokenReachesOrganization } from '../../TokenScopes'
+import { tokenAllowsInOrganization, tokenAllowsOnInstance, tokenReachesOrganization } from '../../TokenScopes'
 import { fineGrainedToken } from '../Repo/authorize'
 import { refuse } from '../Support/forge'
 
@@ -89,4 +90,27 @@ export async function accessTokenAllowsInOrganization(
 /** The refusal an organization endpoint sends when the token does not permit it. */
 export function refuseOrganizationToken(request: RequestInstance, ability: OrganizationAbility): Response {
   return refuse(request, `This token does not carry the organization permission ${ability} needs, or does not reach this organization`, 403)
+}
+
+/**
+ * Refuse a token that does not carry an instance ability, or null to proceed.
+ *
+ * For the operator's endpoints. The caller has already established that the
+ * owner is an administrator - a grant is a ceiling, never a promotion - so this
+ * only narrows: a session passes, a token passes with the right
+ * `instance_administration` level, and anything else is a 403 naming what was
+ * missing.
+ */
+export async function refuseWithoutInstanceAbility(
+  request: RequestInstance,
+  ability: InstanceAbility,
+): Promise<Response | null> {
+  const token = await presentsAccessToken(request)
+  if (!token)
+    return null
+
+  if (token !== 'rejected' && tokenAllowsOnInstance(token.grants, ability))
+    return null
+
+  return refuse(request, `This token does not carry instance_administration at the level ${ability} needs. Grant it on a new token, or sign in as an administrator.`, 403)
 }

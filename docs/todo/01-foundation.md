@@ -956,3 +956,7 @@ The half of this nobody builds, and the half that decides whether an instance is
   nOAuth pattern. Linking requires `emailVerified === true`.
 - [x] **Login timing told an attacker which emails have accounts.** The password hash is compared
   whether or not one exists.
+- [x] **An access token can administer the instance when it says so.** `instance_administration`
+  (read: statistics, accounts and settings; write: settings and job retries; admin: promoting,
+  demoting and deprovisioning) is offered to administrators only, and checked after `is_admin`,
+  never instead of it. Without it an administrator's token is still refused.

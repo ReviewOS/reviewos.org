@@ -261,8 +261,8 @@ export function highestNumber(items: readonly { number: number }[]): number {
 
 /** Rows already holding one of the numbers a sync is about to write. */
 export interface NumbersInUse {
-  issues: Map<number, { id: number, isPullRequest: boolean }>
-  pulls: Map<number, { id: number }>
+  issues: Map<number, { id: number, isPullRequest: boolean, externalId?: string | null }>
+  pulls: Map<number, { id: number, externalId?: string | null }>
 }
 
 /**
@@ -276,12 +276,14 @@ export interface NumbersInUse {
  * A number held by the other kind is a conflict: skipped and reported, never
  * overwritten.
  *
- * Same-kind rows are still matched by number. Telling a mirrored #501 from a
- * local one needs an upstream id on `issues` and `pull_requests`, which they do
- * not have yet; the counter advance above is what stops new local rows taking
- * upstream's numbers in the meantime.
+ * A same-kind row is the same item when it carries the same upstream id
+ * (`external_id`). One carrying a different upstream id is somebody else's
+ * #501 and is a conflict, not a row to overwrite. One carrying none predates
+ * the column - every mirrored row did until December 2026 - and is adopted:
+ * matched by number as before, and given its id by the update, so the next sync
+ * matches it properly.
  */
-export function planMirrored<T extends { number: number }>(
+export function planMirrored<T extends { number: number, externalId?: string | null }>(
   kind: 'issue' | 'pull',
   incoming: readonly T[],
   numbers: NumbersInUse,
@@ -295,7 +297,7 @@ export function planMirrored<T extends { number: number }>(
     const pull = numbers.pulls.get(item.number)
 
     if (kind === 'issue') {
-      if (pull || issue?.isPullRequest)
+      if (pull || issue?.isPullRequest || (issue && !sameUpstream(issue.externalId, item.externalId)))
         conflicts.push(item.number)
       else if (issue)
         update.push({ id: issue.id, incoming: item })
@@ -305,7 +307,7 @@ export function planMirrored<T extends { number: number }>(
       continue
     }
 
-    if (issue && !issue.isPullRequest)
+    if ((issue && !issue.isPullRequest) || (pull && !sameUpstream(pull.externalId, item.externalId)))
       conflicts.push(item.number)
     else if (pull)
       update.push({ id: pull.id, incoming: item })
@@ -314,6 +316,22 @@ export function planMirrored<T extends { number: number }>(
   }
 
   return { create, update, conflicts }
+}
+
+/**
+ * Whether a row here and an incoming item are the same upstream item.
+ *
+ * Unknown on either side counts as the same: a row with no id predates the
+ * column and is adopted, and an item upstream gave no id for cannot be told
+ * apart any better than by its number.
+ */
+export function sameUpstream(stored: string | null | undefined, incoming: string | null | undefined): boolean {
+  if (stored === null || stored === undefined || stored === '')
+    return true
+  if (incoming === null || incoming === undefined || incoming === '')
+    return true
+
+  return String(stored) === String(incoming)
 }
 
 /**
@@ -331,23 +349,32 @@ async function numbersInUse(repositoryId: number, wanted: readonly number[]): Pr
   for (const chunk of chunks(unique, 500)) {
     const issueRows = await db
       .selectFrom('issues')
-      .select(['id', 'number', 'is_pull_request'])
+      .select(['id', 'number', 'is_pull_request', 'external_id'])
       .where('repository_id', '=', repositoryId)
       .where('number', 'in', chunk)
       .execute()
 
-    for (const row of issueRows)
-      result.issues.set(Number(row.number), { id: Number(row.id), isPullRequest: Boolean(Number(row.is_pull_request)) })
+    for (const row of issueRows) {
+      result.issues.set(Number(row.number), {
+        id: Number(row.id),
+        isPullRequest: Boolean(Number(row.is_pull_request)),
+        externalId: row.external_id === null || row.external_id === undefined ? null : String(row.external_id),
+      })
+    }
 
     const pullRows = await db
       .selectFrom('pull_requests')
-      .select(['id', 'number'])
+      .select(['id', 'number', 'external_id'])
       .where('repository_id', '=', repositoryId)
       .where('number', 'in', chunk)
       .execute()
 
-    for (const row of pullRows)
-      result.pulls.set(Number(row.number), { id: Number(row.id) })
+    for (const row of pullRows) {
+      result.pulls.set(Number(row.number), {
+        id: Number(row.id),
+        externalId: row.external_id === null || row.external_id === undefined ? null : String(row.external_id),
+      })
+    }
   }
 
   return result

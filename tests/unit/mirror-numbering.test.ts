@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { highestNumber, planMirrored } from '../../app/Jobs/MirrorMetadataSyncJob'
+import { externalIdOf } from '../../app/Actions/Mirror/github'
+import { highestNumber, planMirrored, sameUpstream } from '../../app/Jobs/MirrorMetadataSyncJob'
 
 /**
  * Issues and pull requests share one number space, and a mirror sync has to
@@ -51,6 +52,42 @@ describe('planning a mirror sync by number', () => {
 
   test('an empty database creates everything', () => {
     expect(planMirrored('issue', [{ number: 1 }, { number: 2 }], none).create).toHaveLength(2)
+  })
+})
+
+describe('telling upstream #501 from a local #501', () => {
+  test('the same upstream id updates the row', () => {
+    const numbers = { issues: new Map([[501, { id: 9, isPullRequest: false, externalId: '7001' }]]), pulls: new Map() }
+
+    expect(planMirrored('issue', [{ number: 501, externalId: '7001' }], numbers).update.map(entry => entry.id)).toEqual([9])
+  })
+
+  test('a different upstream id is a conflict, never an overwrite', () => {
+    const issues = { issues: new Map([[501, { id: 9, isPullRequest: false, externalId: '7001' }]]), pulls: new Map() }
+    const pulls = { issues: new Map(), pulls: new Map([[502, { id: 10, externalId: '8001' }]]) }
+
+    expect(planMirrored('issue', [{ number: 501, externalId: '7002' }], issues).conflicts).toEqual([501])
+    expect(planMirrored('pull', [{ number: 502, externalId: '8002' }], pulls).conflicts).toEqual([502])
+  })
+
+  test('a row from before the column is adopted, so the update can give it its id', () => {
+    const numbers = { issues: new Map([[501, { id: 9, isPullRequest: false, externalId: null }]]), pulls: new Map() }
+
+    expect(planMirrored('issue', [{ number: 501, externalId: '7001' }], numbers).update.map(entry => entry.id)).toEqual([9])
+  })
+
+  test('unknown on either side is no evidence of a different item', () => {
+    expect(sameUpstream(null, '1')).toBe(true)
+    expect(sameUpstream('1', null)).toBe(true)
+    expect(sameUpstream('1', '1')).toBe(true)
+    expect(sameUpstream('1', '2')).toBe(false)
+  })
+
+  test('only a positive integer becomes an upstream id', () => {
+    expect(externalIdOf(7001)).toBe('7001')
+    expect(externalIdOf(0)).toBeNull()
+    expect(externalIdOf(undefined)).toBeNull()
+    expect(externalIdOf('x')).toBeNull()
   })
 })
 

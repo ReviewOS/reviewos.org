@@ -140,6 +140,16 @@ if (viewer?.is_admin || maintainsPools) {
     { value: 'admin', text: 'Create pools, appoint maintainers, mint registration tokens' },
   ] })
 }
+
+// The instance's own administration, for administrators only: to anybody else
+// it would be a permission that grants nothing.
+if (viewer?.is_admin) {
+  scopes.push({ key: 'instance_administration', label: 'Instance administration', levels: [
+    { value: 'read', text: 'Read statistics, accounts and settings' },
+    { value: 'write', text: 'Change settings and retry failed jobs' },
+    { value: 'admin', text: 'Promote, demote and deprovision accounts' },
+  ] })
+}
 </script>
 
 @layout('app')

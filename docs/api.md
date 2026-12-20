@@ -15,7 +15,7 @@ curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/repos/workflow-runs?owner=yo
 A token carries scopes, and a repository the token cannot reach answers **404** rather than
 403 - saying "forbidden" would confirm that a private repository exists.
 
-231 of the 242 operations below declare their inputs on the action, and this page
+232 of the 243 operations below declare their inputs on the action, and this page
 lists them. The rest validate inside the handler, so the page names the action instead of
 guessing - that number going up is the work, and a test holds it from going down.
 
@@ -1295,7 +1295,7 @@ Response headers: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Res
 | `201` | The issue, with the number it was given. |
 | `401` | Unauthenticated. |
 | `404` | No such repository or issue, or none this caller may see. A private repository answers this rather than 403, because a 403 confirms it exists. |
-| `422` | A title is required. An issue with no title is a row nobody can find again. |
+| `422` | A title is required, and a body holds at most 65,536 characters. An issue with no title is a row nobody can find again. |
 | `500` | Server error |
 
 ### `PUT /api/repos/issues`
@@ -1381,7 +1381,7 @@ Response headers: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Res
 | `401` | Unauthenticated. |
 | `403` | The issue is locked, and this caller is not somebody who may comment on a locked issue. |
 | `404` | No such repository or issue, or none this caller may see. A private repository answers this rather than 403, because a 403 confirms it exists. |
-| `422` | An empty comment. Nothing is not a remark. |
+| `422` | An empty comment, or one over 65,536 characters. Nothing is not a remark. |
 | `500` | Server error |
 
 ### `PUT /api/repos/issues/comments`
@@ -2110,13 +2110,28 @@ Response headers: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Res
 | `422` | Validation failed |
 | `500` | Server error |
 
+### `POST /api/repos/pulls/threads`
+
+| Name | In | Required | Type |
+|---|---|---|---|
+| `owner` | body | optional | string |
+| `repo` | body | optional | string |
+| `resolved` | body | optional | custom |
+| `thread_id` | body | optional | custom |
+
+| Status | Means |
+|---|---|
+| `200` | Successful response |
+| `422` | Validation failed |
+| `500` | Server error |
+
 ### `PUT /api/repos/pulls/threads`
 
 | Name | In | Required | Type |
 |---|---|---|---|
 | `owner` | body | optional | string |
 | `repo` | body | optional | string |
-| `resolved` | body | optional | string |
+| `resolved` | body | optional | custom |
 | `thread_id` | body | optional | custom |
 
 | Status | Means |
@@ -2592,6 +2607,7 @@ Response headers: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Res
 | `id` | body | optional | number |
 | `url` | body | optional | string |
 | `secret` | body | optional | string |
+| `rotate_secret` | body | optional | boolean |
 | `content_type` | body | optional | string |
 | `active` | body | optional | boolean |
 | `limit` | body | optional | number |

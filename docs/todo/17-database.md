@@ -410,3 +410,7 @@ Starts only after single-node MySQL is the default and stable.
       which is the claim the design rests on and the one that was unmeasured.
 
 - [x] Generate and apply the missing MySQL `pull_request_reviews.external_id` migration. The snapshot already declared the field while only the Postgres corpus created it; a fresh local MySQL installation now matches the model.
+- [ ] **The migration generator drops indexes before it creates their replacements.** On MySQL
+  that refuses to drop an index a foreign key is using, so replacing `(issue_id, label_id)` with a
+  unique index of the same columns failed halfway. The December 2026 unique indexes sit beside the
+  old ones instead. The fix belongs in the Stacks generator: create, then drop.

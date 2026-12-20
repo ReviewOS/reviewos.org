@@ -997,6 +997,22 @@ first - the one above, both halves - because a migration that fails halfway is
 the case where having one matters, and it is the only case where the answer is
 "restore" rather than "fix and re-run".
 
+### Upgrading past December 2026
+
+That release makes issue labels, assignees and notification subscriptions
+unique per pair. An older instance can hold duplicates - two saves that raced -
+and the index refuses to be created while any remain, so remove them first:
+
+```sh
+docker compose exec app bun run --bun ./buddy db:dedupe-pairs --dry-run
+docker compose exec app bun run --bun ./buddy db:dedupe-pairs
+docker compose exec app bun run --bun ./buddy migrate
+```
+
+It keeps the oldest copy of each pair, except that an unsubscribe wins over a
+subscription, so nobody who opted out starts hearing again. Running it on an
+instance with no duplicates changes nothing.
+
 ### MySQL over TCP
 
 MySQL 8.4 authenticates with `caching_sha2_password`. On the *first* connection

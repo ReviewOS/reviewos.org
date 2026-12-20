@@ -70,6 +70,10 @@ export default defineModel({
           'members',
           'organization_administration',
           'billing',
+          // Instance-wide again: the operator's own endpoints. Granted only to
+          // a token whose owner is an administrator, and checked as well as
+          // `is_admin`, never instead of it.
+          'instance_administration',
         ]),
       },
       factory: faker => faker.helpers.arrayElement(['contents', 'issues', 'pull_requests']),

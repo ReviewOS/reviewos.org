@@ -112,13 +112,25 @@ export default new Action({
       // notified does not require a subscription row - a mention reaches
       // somebody who was never subscribed - so without this, unsubscribing from
       // the email that mentioned you would do nothing at all.
-      await db.insertInto('notification_subscriptions').values({
+      //
+      // Or ignore, then mark: a subscription written between the read above
+      // and this insert wins the unique index, and the update makes sure the
+      // opt-out still lands on it rather than being lost to the race.
+      await db.insertOrIgnore('notification_subscriptions', {
         user_id: Number(user.id),
         subject_type: scope.type,
         subject_id: scope.id,
         reason: 'participating',
         unsubscribed: true,
-      }).execute()
+      })
+
+      await db
+        .updateTable('notification_subscriptions')
+        .set({ unsubscribed: true })
+        .where('user_id', '=', Number(user.id))
+        .where('subject_type', '=', scope.type)
+        .where('subject_id', '=', scope.id)
+        .execute()
     }
 
     return respond(request, { unsubscribed: true, subject_type: scope.type, subject_id: scope.id })

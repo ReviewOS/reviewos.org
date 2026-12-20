@@ -78,6 +78,7 @@ export function issueRow(issue: MappedIssue, repositoryId: number): Record<strin
   return {
     repository_id: repositoryId,
     number: issue.number,
+    external_id: issue.externalId,
     title: issue.title,
     body: issue.body,
     state: issue.state,
@@ -102,6 +103,7 @@ export function pullRow(
   return {
     repository_id: repositoryId,
     number: pull.number,
+    external_id: pull.externalId,
     title: pull.title,
     body: pull.body,
     // A pull request's local state vocabulary matches GitHub's once merged is

@@ -65,7 +65,9 @@ export function author(raw: unknown): { login: string, name?: string | null } | 
 /** A GitLab issue as the import's issue mapper expects one. */
 export function asIssue(raw: any): Record<string, unknown> {
   return {
-    // `iid`, never `id`. See the note at the top of this file.
+    // `iid`, never `id`. See the note at the top of this file. The `id` is
+    // kept as well, as the upstream identity `external_id` stores.
+    id: Number(raw?.id ?? 0) || undefined,
     number: Number(raw?.iid ?? 0),
     title: String(raw?.title ?? ''),
     body: String(raw?.description ?? ''),
@@ -82,6 +84,7 @@ export function asPullRequest(raw: any): Record<string, unknown> {
   const { state, mergedAt } = mergeRequestState(raw)
 
   return {
+    id: Number(raw?.id ?? 0) || undefined,
     number: Number(raw?.iid ?? 0),
     title: String(raw?.title ?? ''),
     body: String(raw?.description ?? ''),
