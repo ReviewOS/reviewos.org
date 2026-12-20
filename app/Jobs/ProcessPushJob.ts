@@ -53,7 +53,7 @@ export default new Job({
     // After the objects have landed, so what is measured is what the push left.
     const sizeKb = await recordSize(Number(repository.id), gitDir)
     const defaultBranch = await settleDefaultBranch(repository, updates, gitDir)
-    const refreshed = await refreshPullRequests(Number(repository.id), branches, {
+    const refreshed = await refreshPullRequests(gitDir, Number(repository.id), branches, {
       owner: owner ?? '',
       name: String(repository.name ?? ''),
     })
@@ -265,6 +265,7 @@ async function settleDefaultBranch(repository: any, updates: RefUpdate[], gitDir
  * has moved since it was computed. A wrong green is worse than a missing one.
  */
 async function refreshPullRequests(
+  gitDir: string,
   repositoryId: number,
   branches: RefUpdate[],
   repository?: { owner: string, name: string },
@@ -273,6 +274,18 @@ async function refreshPullRequests(
 
   for (const update of branches) {
     if (update.change === 'deleted')
+      continue
+
+    /*
+     * Only while the branch still points here.
+     *
+     * Push jobs can run late, out of order, or twice on a retry. One that wrote
+     * its `after` regardless could move a pull request's head back to an older
+     * commit than the branch holds, and a merge would then land that one. The
+     * branch on disk is the truth; the job for the newer push writes that.
+     */
+    const live = await runGit(gitDir, ['rev-parse', '--verify', `refs/heads/${update.name}^{commit}`])
+    if (live.ok && live.stdout.trim() !== update.after)
       continue
 
     try {

@@ -47,6 +47,8 @@ export default new Action({
     strategy: { rule: schema.enum(['merge', 'squash', 'rebase']) },
     subject: { rule: schema.string() },
     body_text: { rule: schema.string() },
+    // The head the caller reviewed. When given, the merge lands only that.
+    sha: { rule: schema.string() },
   },
 
   responses: {
@@ -348,6 +350,26 @@ export default new Action({
 
     const baseSha = liveBase.stdout.trim()
 
+    /*
+     * And the head, which has to be what the row says.
+     *
+     * The stored `head_sha` is only as fresh as the last push job. Merging it
+     * while a newer push was still queued landed the older commit, marked the
+     * pull request merged, and then deleted the branch that held the newer one
+     * - work nobody reviewed, merged, or could find again from the pull
+     * request. Refused instead, until the row catches up and somebody looks.
+     */
+    const liveHead = await runGit(resolved.path!, ['rev-parse', '--verify', `refs/heads/${String(pullRequest.head_branch)}^{commit}`])
+    if (!liveHead.ok)
+      return refuse(request, 'The head branch no longer exists', 409)
+
+    if (liveHead.stdout.trim() !== String(pullRequest.head_sha))
+      return refuse(request, 'The head branch has moved since this pull request was last updated. Look at what is there now, then merge again.', 409)
+
+    const expectedHead = String(request.get('sha') ?? '').trim()
+    if (expectedHead && expectedHead !== String(pullRequest.head_sha))
+      return refuse(request, 'That is not the head of this pull request any more. Look at what is there now, then merge again.', 409)
+
     const commits = await subjectsOnBranch(resolved.path!, baseSha, String(pullRequest.head_sha))
     const message = mergeCommitMessage(strategy, {
       number,
@@ -441,7 +463,9 @@ export default new Action({
     })
 
     if (mayDelete) {
-      const removed = await runGit(resolved.path!, ['update-ref', '-d', `refs/heads/${head}`])
+      // Only if it still points at what was merged: a push that landed after
+      // the merge is work that has not been merged, and must not go with it.
+      const removed = await runGit(resolved.path!, ['update-ref', '-d', `refs/heads/${head}`, String(pullRequest.head_sha)])
       deletedBranch = removed.ok
     }
 

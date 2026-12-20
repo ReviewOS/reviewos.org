@@ -1000,3 +1000,5 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 
 - [x] A comment review is not a verdict: it neither lifts a reviewer's change request nor drops their approval
 - [x] Dismissing a review leaves the reviewer with no verdict, rather than reviving the review it replaced
+- [x] A merge refuses when the head branch has moved past the pull request, and deletes the head branch only if it still points at what was merged
+- [x] A late or retried push job cannot move a pull request back to an older head
