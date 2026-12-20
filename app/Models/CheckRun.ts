@@ -23,15 +23,20 @@ export default defineModel({
     { name: 'check_runs_head_index', columns: ['repository_id', 'head_sha'] },
     { name: 'check_runs_name_index', columns: ['repository_id', 'name'] },
     /*
-     * The idempotency key, unique across the table.
+     * The idempotency key, unique within a repository.
      *
      * A CI system that retries a create - because the connection dropped after
      * the row was written but before the response arrived - must get the same
      * run back rather than a second one. Enforced by the database rather than
      * by a check-then-insert, because two workers retrying at once would both
      * find nothing and both insert.
+     *
+     * Per repository, not across the table. Unique everywhere, one
+     * repository's key blocked every other repository from using it - and a
+     * key like `build-1` is exactly what two unrelated CI setups pick - while
+     * the lookup that answers a retry was scoped to the repository anyway.
      */
-    { name: 'check_runs_idempotency_index', columns: ['idempotency_key'], unique: true },
+    { name: 'check_runs_repository_idempotency_index', columns: ['repository_id', 'idempotency_key'], unique: true },
   ],
 
   traits: {

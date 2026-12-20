@@ -1419,16 +1419,17 @@
             "type": "index"
           },
           {
-            "name": "check_runs_idempotency_index",
+            "name": "check_runs_uuid_unique",
             "columns": [
-              "idempotency_key"
+              "uuid"
             ],
             "type": "unique"
           },
           {
-            "name": "check_runs_uuid_unique",
+            "name": "check_runs_repository_idempotency_index",
             "columns": [
-              "uuid"
+              "repository_id",
+              "idempotency_key"
             ],
             "type": "unique"
           }
@@ -16385,7 +16386,7 @@
       }
     ]
   },
-  "hash": "e26c58d578cd25e755cc6049538bb2b47b5e232715b3c14b987138171f48428e",
+  "hash": "53bdafc8cc2bc9f8b003b8a8401a78cf793f7e3a3ba4c74b765d5aaa1d8ca531",
   "dialect": "postgres",
-  "updatedAt": "2026-12-20T17:10:54.602Z"
+  "updatedAt": "2026-12-20T21:14:00.942Z"
 }

@@ -115,7 +115,6 @@ export default new Action({
       },
     },
     ...REPOSITORY_ERRORS,
-    409: { description: 'The idempotency key is already in use by a check run in another repository. Keys are the reporter\'s own, so choose one that names the repository.' },
     422: { description: 'A malformed sha, an unknown state, a completed run with no conclusion, or a field longer than this instance stores.' },
   },
 
@@ -345,14 +344,13 @@ async function reportCheckRun(request: any, about: About, sha: string, reporterI
      * found nothing; the constraint let one in. This one is now an update of
      * the run its twin created, under the same transition rules as any other.
      */
+    // Unique per repository, so the run that won is in this one.
     const winner = await keyedRun(repositoryId, idempotencyKey)
 
-    if (winner)
-      return await applyToExisting(run, winner)
+    if (!winner)
+      throw error
 
-    // Held by a run in a repository this caller does not report on. Said
-    // without naming it, since whose key it is is not this caller's business.
-    return response.json({ error: 'That idempotency key is already in use. Use one that names this repository.' }, 409)
+    return await applyToExisting(run, winner)
   }
 
   await writeAnnotations(request, Number(created?.id), repositoryId)

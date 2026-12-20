@@ -2543,3 +2543,4 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] Statuses and check runs roll up by time, with attempt numbers deciding only between runs
 - [x] Check and coverage inputs are bounded to their column widths, and coverage replacement is one transaction
 - [x] Test reports reject unknown results instead of storing them as passed, write in one transaction, and link to their pull request (`head_branch`, not `head_ref`)
+- [x] The check run idempotency index is unique per repository, so two repositories may use the same key

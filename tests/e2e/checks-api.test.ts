@@ -376,22 +376,23 @@ describe('check runs', () => {
 })
 
 describe('a check run stays in its own repository', () => {
-  test('another repository\'s idempotency key cannot reach its run', async () => {
+  test('another repository\'s idempotency key cannot reach its run, and is free to use here', async () => {
     if (!available)
       return
 
     /*
-     * The key is unique across the whole table, and the lookup used to be
-     * too: a token allowed to report on one repository could send another
-     * repository's key and rewrite that run - its repository, commit, name
-     * and verdict.
+     * The lookup used to be across the table: a token allowed to report on
+     * one repository could send another repository's key and rewrite that
+     * run - its repository, commit, name and verdict. The key is now unique
+     * per repository, so the same key here is simply a run of this one.
      */
     const key = unique('shared-key-')
     const theirs = await report({ repository: created.otherName, name: 'deploy', status: 'completed', conclusion: 'failure', idempotency_key: key })
     expect(theirs.status).toBe(201)
 
-    const hijack = await report({ name: 'deploy', status: 'completed', conclusion: 'success', idempotency_key: key })
-    expect(hijack.status).toBe(409)
+    const mine = await report({ name: 'deploy', status: 'completed', conclusion: 'success', idempotency_key: key })
+    expect(mine.status).toBe(201)
+    expect(Number(mine.body.id)).not.toBe(Number(theirs.body.id))
 
     const row: any = await (globalThis as any).db
       .selectFrom('check_runs')
