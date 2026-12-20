@@ -2,7 +2,8 @@ import { Action } from '@stacksjs/actions'
 import { db } from '@stacksjs/database'
 import { decrypt } from '@stacksjs/security'
 import { schema } from '@stacksjs/validation'
-import { isSecureRequest, sessionCookie, sessionCookieName } from '../Auth/session'
+import { clearedCookie, isSecureRequest, sessionCookie, sessionCookieName } from '../Auth/session'
+import { ATPROTO_STATE_COOKIE, sameState, stateFromCookie } from './stateCookie'
 import { dbTimestamp } from '../Support/sql'
 import { clientId, redirectUri } from './client'
 import { resolveIdentity } from './identity'
@@ -43,6 +44,21 @@ export default new Action({
 
     if (!state)
       return response.json({ error: 'That authorization did not carry a state.' }, 400)
+
+    // Before the row is read or spent: a state from another browser's sign-in
+    // is refused without consuming it, so the person who started it can still
+    // finish in their own browser.
+    const carried = stateFromCookie(request)
+    if (!carried || !sameState(carried, state)) {
+      return new Response(JSON.stringify({ error: 'That authorization was started in a different browser. Start again here.' }), {
+        status: 400,
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+          'Set-Cookie': clearedCookie(ATPROTO_STATE_COOKIE, isSecureRequest(request)),
+        },
+      })
+    }
 
     const pending = await db
       .selectFrom('atproto_auth_requests')
@@ -180,6 +196,7 @@ export default new Action({
       maxAgeSeconds: Number(session.expiresIn ?? 60 * 60 * 24 * 7),
       secure: isSecureRequest(request),
     }))
+    headers.append('Set-Cookie', clearedCookie(ATPROTO_STATE_COOKIE, isSecureRequest(request)))
     headers.set('Content-Type', 'application/json')
     headers.set('Cache-Control', 'no-store')
 

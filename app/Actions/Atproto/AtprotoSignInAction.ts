@@ -3,6 +3,8 @@ import { db } from '@stacksjs/database'
 import { encrypt } from '@stacksjs/security'
 import { schema } from '@stacksjs/validation'
 import { dbTimestamp } from '../Support/sql'
+import { isSecureRequest, sessionCookie } from '../Auth/session'
+import { ATPROTO_STATE_COOKIE } from './stateCookie'
 import { clientId, redirectUri } from './client'
 import { resolveIdentity } from './identity'
 import { createDpopKey, createPkce, discoverAuthorizationServer, pushAuthorizationRequest, randomToken } from './oauth'
@@ -100,11 +102,26 @@ export default new Action({
     authorize.searchParams.set('client_id', clientId())
     authorize.searchParams.set('request_uri', pushed.requestUri)
 
-    return response.json({
+    // The state, held by this browser as well as by the table, so only the
+    // browser that started the flow can finish it. See `stateCookie.ts`. Lax,
+    // because the callback arrives as a top-level navigation from the
+    // identity's own server.
+    return new Response(JSON.stringify({
       authorize: authorize.toString(),
       did: identity.did,
       handle: identity.handle,
       linking: Boolean(user?.id),
+    }), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+        'Set-Cookie': sessionCookie(ATPROTO_STATE_COOKIE, state, {
+          maxAgeSeconds: Math.floor(AUTHORIZATION_TTL_MS / 1000),
+          secure: isSecureRequest(request),
+          sameSite: 'Lax',
+        }),
+      },
     })
   },
 })
