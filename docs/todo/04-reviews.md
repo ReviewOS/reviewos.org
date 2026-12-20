@@ -1005,3 +1005,4 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] A review thread on the base side stays on its base line when the branch moves, and thread tracking reads at most 16 MB of diff per older head
 - [x] CODEOWNERS asks only people who can read the repository, and the review queue and its badge leave out repositories the person can no longer read
 - [x] Retargeting a pull request to a new base dismisses its approvals, asks those reviewers again, disarms auto-merge and resets mergeability
+- [x] A squash merge names the pull request's author as author and whoever merged it as committer

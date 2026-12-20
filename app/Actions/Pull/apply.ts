@@ -23,6 +23,16 @@ export interface MergeInput {
   authorName: string
   authorEmail: string
   /**
+   * Who made the commit, when that is not who wrote it.
+   *
+   * A squash is the pull request's author's work, landed by whoever merged it.
+   * Recording the merger as the author credited every squashed change - in
+   * blame, history and contributor counts - to the maintainer who pressed the
+   * button. Absent means the author made it too.
+   */
+  committerName?: string
+  committerEmail?: string
+  /**
    * Build the merge commit and stop, leaving the branch where it is.
    *
    * The merge queue's whole purpose: the *prospective* result has to exist as
@@ -49,8 +59,8 @@ export async function performMerge(path: string, input: MergeInput): Promise<Mer
   const env = {
     GIT_AUTHOR_NAME: input.authorName,
     GIT_AUTHOR_EMAIL: input.authorEmail,
-    GIT_COMMITTER_NAME: input.authorName,
-    GIT_COMMITTER_EMAIL: input.authorEmail,
+    GIT_COMMITTER_NAME: input.committerName ?? input.authorName,
+    GIT_COMMITTER_EMAIL: input.committerEmail ?? input.authorEmail,
   }
 
   if (input.strategy === 'rebase')

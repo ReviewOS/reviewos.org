@@ -4,6 +4,7 @@ import { requirementsSatisfied, statusAsRun } from '../Checks/status'
 import { repositoryPath } from '../Git/storage'
 import { authorizeRepository } from '../Repo/authorize'
 import { approvalsSatisfied, machineAccountsAmong } from './anchoring'
+import { mergeIdentity } from './mergeIdentity'
 import { performMerge } from './apply'
 import type { PushActor } from '../Git/protection'
 import { allowedStrategies, defaultStrategy, isMergeStrategy, mergeBlockers, mergeCommitMessage, retargetStack } from './merge'
@@ -196,8 +197,7 @@ export default new Action({
         baseSha,
         subject: message.subject,
         body: message.body,
-        authorName: user.handle,
-        authorEmail: `${user.handle}@users.noreply.reviewos.org`,
+        ...await mergeIdentity(strategy, user, Number(current.author_id)),
       })
 
       // A failure part way through leaves everything below it merged, which is

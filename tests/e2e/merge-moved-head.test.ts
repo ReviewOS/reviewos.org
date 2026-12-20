@@ -14,6 +14,7 @@ const created = { ownerId: 0, token: '', handle: '', name: '', repositoryId: 0, 
 let available = false
 let port = 0
 let server: any = null
+const extraPullRequests: number[] = []
 
 const unique = (prefix: string) => `${prefix}${Buffer.from(crypto.getRandomValues(new Uint8Array(5))).toString('hex')}`
 
@@ -106,19 +107,24 @@ beforeAll(async () => {
 
 afterAll(async () => {
   const db = (globalThis as any).db
-  try {
-    if (created.pullRequestId) {
-      await db.deleteFrom('issues').where('repository_id', '=', created.repositoryId).execute().catch(() => undefined)
-      await db.deleteFrom('pull_requests').where('id', '=', created.pullRequestId).execute()
-    }
-    if (created.repositoryId)
-      await db.deleteFrom('repositories').where('id', '=', created.repositoryId).execute()
-    if (created.ownerId) {
-      await db.deleteFrom('access_tokens').where('user_id', '=', created.ownerId).execute()
-      await db.deleteFrom('users').where('id', '=', created.ownerId).execute()
-    }
+  // Each on its own, so one that fails cannot leave the rest behind.
+  const quietly = async (run: () => Promise<unknown>) => {
+    try { await run() }
+    catch (error) { console.warn('[merge-moved-head] cleanup:', error instanceof Error ? error.message : error) }
   }
-  catch { /* nothing else to release */ }
+
+  if (created.repositoryId) {
+    await quietly(() => db.deleteFrom('issues').where('repository_id', '=', created.repositoryId).execute())
+    await quietly(() => db.deleteFrom('pull_requests').where('repository_id', '=', created.repositoryId).execute())
+    // The push job and the merge write these, and each one holds the repository.
+    await quietly(() => db.deleteFrom('repository_contributors').where('repository_id', '=', created.repositoryId).execute())
+    await quietly(() => db.deleteFrom('activity_events').where('repository_id', '=', created.repositoryId).execute())
+    await quietly(() => db.deleteFrom('repositories').where('id', '=', created.repositoryId).execute())
+  }
+  if (created.ownerId) {
+    await quietly(() => db.deleteFrom('access_tokens').where('user_id', '=', created.ownerId).execute())
+    await quietly(() => db.deleteFrom('users').where('id', '=', created.ownerId).execute())
+  }
 
   // Only what this file made, by the names it made them with.
   if (created.bare) {
@@ -162,5 +168,49 @@ describe('merging a pull request whose branch has moved', () => {
     const landed = await merge(created.c)
     expect(landed.status).toBeLessThan(300)
     expect(String((await pullRequest()).state)).toBe('merged')
+  }, 30_000)
+  /*
+   * A squash is the author's change, landed by somebody else. It used to name
+   * the merger as author, crediting every squashed contribution in blame and
+   * history to whoever pressed the button.
+   */
+  test('a squash names the pull request\'s author as author and the merger as committer', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    const authorHandle = unique('mvha')
+    const author: any = await db.insertInto('users').values({ name: 'Contributor', email: `${authorHandle}@example.com`, handle: authorHandle, password: 'x' }).returning(['id']).executeTakeFirst()
+
+    try {
+      await git(created.work, 'checkout', '-q', '-b', 'contribution', 'change')
+      const head = await commit('d.txt', 'd\n')
+      await git(created.work, 'push', '-q', created.bare, 'contribution')
+      const base = await git(created.bare, 'rev-parse', 'refs/heads/main')
+
+      const pr: any = await db.insertInto('pull_requests').values({
+        repository_id: created.repositoryId, number: 2, title: 'A contribution', author_id: Number(author.id), state: 'open',
+        head_branch: 'contribution', head_sha: head, base_branch: 'main', base_sha: base, draft: false, mergeable_state: 'clean',
+      }).returning(['id']).executeTakeFirst()
+      extraPullRequests.push(Number(pr.id))
+
+      const answer = await fetch(`http://127.0.0.1:${port}/api/repos/pulls/merge`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${created.token}`, 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify({ owner: created.handle, repo: created.name, number: 2, strategy: 'squash' }),
+      })
+      expect(answer.status).toBeLessThan(300)
+
+      const names = await git(created.bare, 'log', '-1', '--format=%an %cn', 'refs/heads/main')
+      expect(names).toBe(`${authorHandle} ${created.handle}`)
+    }
+    finally {
+      // The merge wrote the pull request's issue row, which names its author.
+      await db.deleteFrom('issues').where('repository_id', '=', created.repositoryId).where('number', '=', 2).execute()
+      await db.deleteFrom('activity_events').where('actor_id', '=', Number(author.id)).execute()
+      for (const id of extraPullRequests.splice(0))
+        await db.deleteFrom('pull_requests').where('id', '=', id).execute()
+      await db.deleteFrom('users').where('id', '=', Number(author.id)).execute()
+    }
   }, 30_000)
 })

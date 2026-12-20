@@ -4,6 +4,7 @@ import { schema } from '@stacksjs/validation'
 import { closingTargets, withoutSelf } from '../Issue/closing'
 import { runGit } from '../Git/git'
 import { performMerge } from './apply'
+import { mergeIdentity } from './mergeIdentity'
 import { repositoryPath } from '../Git/storage'
 import { authorizeRepository } from '../Repo/authorize'
 import { recountOpenIssues } from '../Repo/counters'
@@ -395,8 +396,7 @@ export default new Action({
       baseSha,
       subject: givenSubject || message.subject,
       body: givenBody === undefined ? message.body : String(givenBody),
-      authorName: user.handle,
-      authorEmail: `${user.handle}@users.noreply.reviewos.org`,
+      ...await mergeIdentity(strategy, user, Number(pullRequest.author_id)),
     })
 
     if (!merged.ok)
