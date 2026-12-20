@@ -197,6 +197,20 @@ export function leaseIsLive(job: Pick<JobFacts, 'leaseExpiresAt'>, now: Date): b
  */
 export const RECLAIM_GRACE_SECONDS = 30
 
+/**
+ * How many machines may lose a job before the job is the suspect.
+ *
+ * Requeuing a job whose runner died is at-least-once recovery and it is right;
+ * doing it without a limit is how one job takes down a fleet one machine at a
+ * time. Three: enough that two unlucky machines do not fail somebody's build,
+ * few enough that a job which kills whatever runs it stops being handed out.
+ *
+ * Here rather than beside the sweep, because a lapsed lease is recovered in two
+ * places - the sweep requeues it, a polling runner takes it over directly - and
+ * both have to count against the same number.
+ */
+export const MAX_LOST_ATTEMPTS = 3
+
 /** Whether a lapsed lease is old enough for its job to be given to someone else. */
 export function leaseIsReclaimable(job: Pick<JobFacts, 'leaseExpiresAt'>, now: Date, graceSeconds = RECLAIM_GRACE_SECONDS): boolean {
   return !leaseIsLive(job, new Date(now.getTime() - graceSeconds * 1000))

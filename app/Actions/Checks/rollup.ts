@@ -25,6 +25,14 @@
  * A CI system posts `pending` then `success` under one name, and re-runs post
  * again. Only the newest attempt of each name counts, or a re-run that fixed
  * the build would leave the original failure winning forever.
+ *
+ * "Newest" is one timeline for both kinds of report: when the database
+ * recorded it. Statuses used to be ordered by their position in the list and
+ * check runs by their attempt number, two scales that mean nothing to each
+ * other, so the third status ever posted under a name outranked a failing
+ * first-attempt check run of the same name whenever it had been sent. Between
+ * two check runs the attempt still decides, because a re-run is newer than
+ * the run it replaced even when the old one's last update arrived late.
  */
 
 export type RollupState = 'failure' | 'pending' | 'success' | 'neutral'
@@ -33,10 +41,33 @@ export interface Report {
   /** The context or check name, which is what "latest per name" is keyed on. */
   name: string
   state: RollupState
-  /** Higher is newer. An attempt number, or a timestamp in milliseconds. */
+  /** Higher is newer: when the report was recorded, in milliseconds. */
   order: number
+  /** A check run's attempt, which decides between two runs of one name. */
+  attempt?: number
   /** Where it came from, for a page that has to explain a disagreement. */
   source: 'status' | 'check_run'
+}
+
+/**
+ * A database timestamp as milliseconds, or 0 when there is none.
+ *
+ * The driver hands back a `Date` or a string depending on the engine, and a
+ * string without a zone is UTC here: every timestamp column in this schema is
+ * written that way (`dbTimestamp`, and MySQL's `utc_timestamp()` default).
+ * Reading it as local time would only shift both kinds of report alike, but
+ * the comparison should not depend on that.
+ */
+export function momentOf(value: unknown): number {
+  if (value instanceof Date)
+    return Number.isFinite(value.getTime()) ? value.getTime() : 0
+
+  const text = String(value ?? '').trim()
+  if (!text)
+    return 0
+
+  const zoned = /(?:[zZ]|[+-]\d\d:?\d\d)$/.test(text) ? text : `${text.replace(' ', 'T')}Z`
+  return Date.parse(zoned) || Date.parse(text) || 0
 }
 
 /** A commit status row as a report. `error` and `failure` mean the same here. */
@@ -46,7 +77,8 @@ export function fromStatus(row: { context?: unknown, state?: unknown, created_at
   return {
     name: String(row.context ?? ''),
     state: state === 'success' ? 'success' : state === 'pending' ? 'pending' : 'failure',
-    order: order ?? (Date.parse(String(row.created_at ?? '')) || 0),
+    // Appended, never updated, so when it was created is when it was said.
+    order: order ?? momentOf(row.created_at),
     source: 'status',
   }
 }
@@ -70,6 +102,8 @@ export function fromCheckRun(row: {
   conclusion?: unknown
   attempt?: unknown
   completed_at?: unknown
+  created_at?: unknown
+  updated_at?: unknown
 }): Report {
   const status = String(row.status ?? 'queued')
   const conclusion = String(row.conclusion ?? '')
@@ -90,9 +124,20 @@ export function fromCheckRun(row: {
   return {
     name: String(row.name ?? ''),
     state,
-    order: Number(row.attempt) || (Date.parse(String(row.completed_at ?? '')) || 0),
+    // Updated in place as it progresses, so its latest word is its last
+    // update; one never updated said everything when it was created.
+    order: momentOf(row.updated_at) || momentOf(row.created_at) || momentOf(row.completed_at),
+    attempt: Number(row.attempt) || 1,
     source: 'check_run',
   }
+}
+
+/** Whether `report` is newer than `held`, under one name. Ties go to `report`. */
+function supersedes(report: Report, held: Report): boolean {
+  if (report.source === 'check_run' && held.source === 'check_run' && report.attempt !== undefined && held.attempt !== undefined && report.attempt !== held.attempt)
+    return report.attempt > held.attempt
+
+  return report.order >= held.order
 }
 
 /**
@@ -109,7 +154,7 @@ export function latestPerName(reports: readonly Report[]): Report[] {
   for (const report of reports) {
     const held = newest.get(report.name)
 
-    if (!held || report.order >= held.order)
+    if (!held || supersedes(report, held))
       newest.set(report.name, report)
   }
 

@@ -18,6 +18,8 @@ import { blobStore } from '../Git/blobs'
 import { canRestore, canSave, readableScopes, writableScope } from './cacheScope'
 import type { RunFacts } from './cacheScope'
 import { rescue } from '@stacksjs/error-handling'
+import { MAX_REQUEST_BODY_BYTES } from '../Artifact/storage'
+import { isUniqueViolation } from '../Support/unique'
 
 /**
  * How big a snapshot may be.
@@ -35,14 +37,13 @@ import { rescue } from '@stacksjs/error-handling'
 export const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024 * 1024
 
 /**
- * The most one request body may carry to this instance.
- *
- * Bun's default `maxRequestBodySize`, which the Stacks server does not raise.
- * A larger snapshot is refused with a 413 before the save action reads a byte,
- * so this - not `MAX_SNAPSHOT_BYTES` - is what a runner can actually upload, and
- * it is what the restore answer tells the runner so it stops packing past it.
+ * The most one request body may carry to this instance, which is one number
+ * for every upload and lives beside the artifact ceilings. A larger snapshot is
+ * refused with a 413 before the save action reads a byte, so this - not
+ * `MAX_SNAPSHOT_BYTES` - is what a runner can actually upload, and it is what
+ * the restore answer tells the runner so it stops packing past it.
  */
-export const MAX_REQUEST_BODY_BYTES = 128 * 1024 * 1024
+export { MAX_REQUEST_BODY_BYTES }
 
 /** The largest snapshot a runner can save here. */
 export const MAX_UPLOAD_SNAPSHOT_BYTES = Math.min(MAX_SNAPSHOT_BYTES, MAX_REQUEST_BODY_BYTES)
@@ -292,6 +293,23 @@ export async function saveSnapshot(input: SaveInput): Promise<SaveOutcome> {
   if (existing)
     return { ok: true, duplicate: true, reason: 'already stored', scope }
 
+  /*
+   * The digest is computed here, never taken from the runner.
+   *
+   * The blob is addressed by it and written first-come: a later save of the
+   * same digest finds the blob there and keeps it. Believing the header let a
+   * job store any bytes under a digest it chose - one the default branch would
+   * produce later - and every run restoring that key afterwards unpacked what
+   * the job planted, on whatever scope trusted it.
+   */
+  const bytes = await bytesOf(input.body)
+
+  if (bytes.byteLength !== Math.round(input.sizeBytes))
+    return { ok: false, duplicate: false, reason: 'the snapshot is not the size it was sent as' }
+
+  if (new Bun.CryptoHasher('sha256').update(bytes).digest('hex') !== String(input.digest))
+    return { ok: false, duplicate: false, reason: 'the snapshot does not match its sha-256' }
+
   const store = await blobStore()
   const key = snapshotBlobKey(input.repositoryId, input.digest)
 
@@ -306,7 +324,7 @@ export async function saveSnapshot(input: SaveInput): Promise<SaveOutcome> {
   const already = await store.stat(key).catch(() => null)
 
   if (!already)
-    await store.put(key, input.body as any)
+    await store.put(key, bytes)
 
   try {
     await db
@@ -329,11 +347,27 @@ export async function saveSnapshot(input: SaveInput): Promise<SaveOutcome> {
     // Two runs of the same branch finishing their install together is ordinary,
     // and the unique index is what makes the race harmless rather than a check
     // both of them passed.
-    if (String((error as any)?.message ?? '').match(/duplicate|unique/i))
+    if (isUniqueViolation(error))
       return { ok: true, duplicate: true, reason: 'stored by another run first', scope }
 
     throw error
   }
 
   return { ok: true, duplicate: false, reason: 'stored', scope }
+}
+
+/**
+ * A snapshot's bytes, whatever shape they arrived in.
+ *
+ * Held whole because they have to be hashed before they are stored, and the
+ * request that carried them was already bounded by `MAX_REQUEST_BODY_BYTES`.
+ */
+async function bytesOf(body: SaveInput['body']): Promise<Uint8Array> {
+  if (body instanceof Uint8Array)
+    return body
+
+  if (body instanceof ArrayBuffer)
+    return new Uint8Array(body)
+
+  return new Uint8Array(await new Response(body).arrayBuffer())
 }

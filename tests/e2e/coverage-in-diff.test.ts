@@ -253,6 +253,35 @@ describe('coverage in the diff', () => {
     expect(/class="line[^"]*is-uncovered/.test(html)).toBe(false)
   }, 30_000)
 
+  test('an upload that fails partway leaves the report before it whole', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    const stored = async () => (await db
+      .selectFrom('coverage_files')
+      .select(['path', 'covered_lines', 'uncovered_lines'])
+      .where('repository_id', '=', created.repositoryId)
+      .where('commit_sha', '=', created.headSha)
+      .orderBy('path')
+      .execute()).map((row: any) => `${row.path}:${row.covered_lines}:${row.uncovered_lines}`)
+
+    const before = await stored()
+    expect(before.length).toBe(1)
+
+    /*
+     * Two paths the index cannot tell apart - it reads the first 255
+     * characters - so the second row cannot be written. The first file's
+     * could, and used to be, after the old report had already been deleted:
+     * a commit left holding a report no run made.
+     */
+    const long = `src/${'d'.repeat(260)}`
+    const { status } = await upload(`SF:app.ts\nDA:1,0\nend_of_record\nSF:${long}/a.ts\nDA:1,1\nend_of_record\nSF:${long}/b.ts\nDA:1,1\nend_of_record\n`)
+    expect(status).not.toBe(201)
+
+    expect(await stored()).toEqual(before)
+  }, 60_000)
+
   test('what does not read as lcov is refused', async () => {
     if (!available)
       return

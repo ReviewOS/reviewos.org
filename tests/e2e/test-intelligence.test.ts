@@ -210,6 +210,49 @@ describe('ingesting results', () => {
     expect((await ingest({ key: 'no-sha', headSha: '', executions: [{ scope: '', name: 'x', result: 'passed' }] })).ok).toBe(false)
   }, 60_000)
 
+  test('a report that fails partway leaves nothing, so its retry is recorded whole', async () => {
+    if (!available)
+      return
+
+    /*
+     * The run row used to be written first, with zero counts, and the results
+     * one by one after it. A report that failed halfway kept the row and its
+     * key, and the collector's retry was told "already recorded, passed" for a
+     * run in which nothing was counted.
+     */
+    const broken = ingest({
+      key: 'half-1',
+      executions: [
+        { scope: 'src/h.ts', name: 'first', result: 'failed' },
+        // Not a result the column holds, so this row cannot be written.
+        { scope: 'src/h.ts', name: 'second', result: 'not-a-result' },
+      ],
+    })
+    await expect(broken).rejects.toBeTruthy()
+
+    const retried = await ingest({
+      key: 'half-1',
+      executions: [
+        { scope: 'src/h.ts', name: 'first', result: 'failed' },
+        { scope: 'src/h.ts', name: 'second', result: 'passed' },
+      ],
+    })
+
+    expect(retried.duplicate).toBe(false)
+    expect(retried.verdict).toBe('failed')
+    expect(retried.counts).toEqual({ passed: 1, failed: 1, skipped: 0, mutedFailures: 0 })
+  }, 60_000)
+
+  test('a report past the ceiling is refused before anything is written', async () => {
+    if (!available)
+      return
+
+    const { MAX_EXECUTIONS } = await import('../../app/Actions/Tests/ingest')
+    const executions = Array.from({ length: MAX_EXECUTIONS + 1 }, (_, index) => ({ scope: '', name: `t${index}`, result: 'passed' }))
+
+    expect((await ingest({ key: 'too-many', executions })).ok).toBe(false)
+  }, 60_000)
+
   test('a JUnit report goes in through the same path', async () => {
     if (!available)
       return

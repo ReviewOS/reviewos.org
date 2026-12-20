@@ -121,7 +121,7 @@ export default new Action({
      * silently prefer the poorer report.
      */
     const reports = [
-      ...statuses.map((row, index) => fromStatus(row, index + 1)),
+      ...statuses.map(row => fromStatus(row)),
       ...runs.map(row => fromCheckRun(row)),
     ]
 

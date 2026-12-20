@@ -6,7 +6,7 @@ import { announceRunIfMoved } from '../Actions/Workflow/announce'
 import { claimableSince } from '../Actions/Runner/claim'
 import { unclaimedError } from '../Actions/Workflow/impossible'
 import { splitLabels } from '../Actions/Runner/protocol'
-import { leaseIsReclaimable } from '../Actions/Runner/protocol'
+import { leaseIsReclaimable, MAX_LOST_ATTEMPTS } from '../Actions/Runner/protocol'
 import { queueTimeoutHours } from '../../config/ci-quotas'
 import { reclaimedByCloud } from '../Actions/Runner/Autoscale/reclaimed'
 import { raw } from 'bun-query-builder'
@@ -194,14 +194,11 @@ export default new Job({
 export const DEFAULT_JOB_TIMEOUT_MINUTES = 360
 
 /**
- * How many machines may lose a job before the job is the suspect.
- *
- * Requeuing a job whose runner died is at-least-once recovery and it is right;
- * doing it without a limit is how one job takes down a fleet one machine at a
- * time. Three: enough that two unlucky machines do not fail somebody's build,
- * few enough that a job which kills whatever runs it stops being handed out.
+ * How many machines may lose a job before the job is the suspect. Defined with
+ * the lease rules, because a claim taking over a lapsed lease counts against
+ * the same number this sweep does.
  */
-export const MAX_LOST_ATTEMPTS = 3
+export { MAX_LOST_ATTEMPTS }
 
 /**
  * Stop the jobs that ran past their `timeout-minutes`.

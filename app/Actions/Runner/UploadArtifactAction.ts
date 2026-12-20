@@ -1,7 +1,7 @@
 import { Action } from '@stacksjs/actions'
 import { db } from '@stacksjs/database'
 import { storeArtifact } from '../Artifact/store'
-import { artifactName, MAX_ARTIFACT_BYTES, megabytes } from '../Artifact/storage'
+import { artifactName, MAX_UPLOAD_ARTIFACT_BYTES, megabytes } from '../Artifact/storage'
 import { authenticateJob, refuseJobCredential } from './authenticate'
 import { protocolOf, refuseProtocol, runnerJson } from './gate'
 
@@ -86,20 +86,32 @@ export default new Action({
     if (producer && Number(producer[1]) !== Number(job.id))
       return runnerJson({ error: 'A job cannot publish another producer’s collected artifacts' }, 403)
 
+    /*
+     * The declared length, before a byte is read: an upload that says it is
+     * too large is refused with the number instead of being held in memory
+     * first to find out.
+     */
+    const declared = Number(header(request, 'Content-Length'))
+    if (Number.isFinite(declared) && declared > MAX_UPLOAD_ARTIFACT_BYTES) {
+      return runnerJson({
+        error: `An artifact may be at most ${megabytes(MAX_UPLOAD_ARTIFACT_BYTES)}; this one is ${megabytes(declared)}`,
+      }, 413)
+    }
+
     const bytes = await readBody(request)
 
     if (!bytes)
       return runnerJson({ error: 'An artifact needs a body' }, 422)
 
     /*
-     * The ceiling is checked twice: once here against what arrived, and once
-     * inside `storeArtifact` against the run's total. This one exists so an
-     * oversized upload is refused with the number rather than by whatever
-     * happens when a body outgrows memory.
+     * The ceiling is checked again against what arrived, since a length header
+     * is the sender's word, and once more inside `storeArtifact` against the
+     * run's total. The limit is the one a request can actually carry here, not
+     * the larger one the store would hold.
      */
-    if (bytes.byteLength > MAX_ARTIFACT_BYTES) {
+    if (bytes.byteLength > MAX_UPLOAD_ARTIFACT_BYTES) {
       return runnerJson({
-        error: `An artifact may be at most ${megabytes(MAX_ARTIFACT_BYTES)}; this one is ${megabytes(bytes.byteLength)}`,
+        error: `An artifact may be at most ${megabytes(MAX_UPLOAD_ARTIFACT_BYTES)}; this one is ${megabytes(bytes.byteLength)}`,
       }, 413)
     }
 

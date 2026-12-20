@@ -3703,3 +3703,15 @@ Named so they stop being re-proposed, in the manner of the index's deferred list
       independent of a database driver's Date formatting. Reject obsolete
       weekday cursors with a refresh instruction. A real PostgreSQL API
       regression spans different weekdays and checks complete, unique pages.
+
+## Second audit
+
+Fixes from the second whole-codebase audit, each with a test that failed before it.
+
+- [x] Taking over a lapsed lease counts a lost runner, and the cap stops a job bouncing between dying machines
+- [x] Claim reads only queued jobs and lapsed leases, so fifty live jobs cannot starve the queue
+- [x] A pool plugin or policy failure fails the job with its reason, and the job's base and head branches reach the runner
+- [x] Step state accepts only the four real states; an unknown one is ignored, a missing one with a non-zero exit is failed
+- [x] Artifact uploads are capped below the request body limit, checked against Content-Length, and totalled under a lock
+- [x] Cache snapshots are hashed on save and verified by the runner before unpacking
+- [x] A job's `permissions:` block decides whether it may mint an OIDC token, and the token's issuer comes from configuration

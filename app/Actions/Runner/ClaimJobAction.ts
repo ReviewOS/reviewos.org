@@ -353,7 +353,10 @@ export default new Action({
     const pull: any = context?.pull_request_id
       ? await db
           .selectFrom('pull_requests')
-          .select(['number', 'title', 'state', 'draft', 'head_ref', 'base_ref', 'head_sha'])
+          // The branch columns are `head_branch` and `base_branch`; the names the
+          // runner reads stay `head_ref` and `base_ref`, which is what Actions
+          // calls them. Selecting the wire names failed the whole read.
+          .select(['number', 'title', 'state', 'draft', 'head_branch as head_ref', 'base_branch as base_ref', 'head_sha'])
           .where('id', '=', Number(context.pull_request_id))
           .executeTakeFirst()
       : null
@@ -602,14 +605,17 @@ export default new Action({
 
     const attached = await poolPlugins(claimed.poolId)
 
+    /*
+     * Failed the way every other refusal after the claim is: through the
+     * report path, which revokes the job's credential, clears the lease, writes
+     * the error and settles the run. Setting the row to `failed` directly left
+     * the run `running` with nothing left in it to finish, its dependants
+     * blocked behind a job nobody announced, and a token still live for work
+     * that was never going to start.
+     */
     if (!attached.ok) {
-      await db
-        .updateTable('workflow_jobs')
-        .set({ state: 'failed', finished_at: new Date().toISOString(), condition_reason: attached.reason })
-        .where('id', '=', claimed.jobId)
-        .execute()
-
-      return runnerJson({ job: null, runner_id: runner.facts.id })
+      const failed = await failJobDefinition(runner.facts, claimed, attached.reason)
+      return runnerJson({ job: null, runner_id: runner.facts.id, error: failed.ok ? attached.reason : failed.reason }, failed.ok ? 200 : 409)
     }
 
     // The operator's first, then the workflow's: a fleet-wide profiler wraps
@@ -624,13 +630,8 @@ export default new Action({
       })
 
       if (!verdict.ok) {
-        await db
-          .updateTable('workflow_jobs')
-          .set({ state: 'failed', finished_at: new Date().toISOString(), condition_reason: verdict.reason })
-          .where('id', '=', claimed.jobId)
-          .execute()
-
-        return runnerJson({ job: null, runner_id: runner.facts.id })
+        const failed = await failJobDefinition(runner.facts, claimed, verdict.reason)
+        return runnerJson({ job: null, runner_id: runner.facts.id, error: failed.ok ? verdict.reason : failed.reason }, failed.ok ? 200 : 409)
       }
 
       const located = context ? repositoryPath(await ownerHandleOf(context), String(context.repository)) : { path: null as string | null }

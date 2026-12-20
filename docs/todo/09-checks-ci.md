@@ -2538,3 +2538,8 @@ failed evidence into success.
 Fixes from the second whole-codebase audit, each with a test that failed before it.
 
 - [x] A deployment and its preview link must belong to the pull request's own repository
+- [x] A check's idempotency key is scoped to its repository, and a concurrent retry re-reads instead of failing
+- [x] Only `workflow` creates `workflow` checks, and annotations cannot write into another provider's check
+- [x] Statuses and check runs roll up by time, with attempt numbers deciding only between runs
+- [x] Check and coverage inputs are bounded to their column widths, and coverage replacement is one transaction
+- [x] Test reports reject unknown results instead of storing them as passed, write in one transaction, and link to their pull request (`head_branch`, not `head_ref`)

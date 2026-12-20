@@ -212,3 +212,39 @@ describe('a snapshot past what the instance accepts', () => {
     }
   })
 })
+
+describe('a restored snapshot', () => {
+  /*
+   * Checked against the digest it was stored under before it is unpacked. A
+   * blob whose bytes are not what its address names - planted before the
+   * instance checked saves, or written by anything else with the store - is
+   * somebody's install hooks, run in this workspace.
+   */
+  test('is unpacked only when its bytes are what the instance says they are', async () => {
+    const packed = join(root, 'served.tar.gz')
+    expect((await packSnapshot(source, packed)).ok).toBe(true)
+    const bytes = new Uint8Array(await Bun.file(packed).arrayBuffer())
+    const honest = new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
+
+    let digest = 'f'.repeat(64)
+    const server = Bun.serve({ port: 0, fetch: () => new Response(bytes, { headers: { 'X-Cache-Digest': digest, 'X-Cache-Scope': 'refs/heads/main' } }) })
+
+    try {
+      const into = join(root, 'restore-checked')
+      mkdirSync(into, { recursive: true })
+
+      const refused = await restoreCache({ baseUrl: `http://127.0.0.1:${server.port}`, jobToken: 't', key: 'k', workspace: into, scratch: root })
+      expect(refused.restored).toBe(false)
+      expect(String(refused.reason)).toContain('digest')
+      expect(existsSync(join(into, 'node_modules', 'installed.js'))).toBe(false)
+
+      digest = honest
+      const restored = await restoreCache({ baseUrl: `http://127.0.0.1:${server.port}`, jobToken: 't', key: 'k', workspace: into, scratch: root })
+      expect(restored.restored).toBe(true)
+      expect(existsSync(join(into, 'node_modules', 'installed.js'))).toBe(true)
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+})

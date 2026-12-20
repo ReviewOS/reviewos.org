@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
 import { authorizeRepository } from '../Repo/authorize'
+import { isUniqueViolation } from '../Support/unique'
 import { parseLcov } from './coverage'
 
 /**
@@ -20,6 +21,15 @@ import { parseLcov } from './coverage'
  * would produce a report no run ever made.
  */
 export const MAX_REPORT_BYTES = 10 * 1024 * 1024
+
+/** The longest path kept: PATH_MAX, which no file in a commit exceeds. */
+const MAX_PATH_LENGTH = 4096
+
+/** The most a `text` column holds on MySQL, in bytes. */
+const LINES_BYTES = 65_535
+
+/** Rows per insert. One statement per file was a round trip per file. */
+const INSERT_BATCH = 200
 
 export default new Action({
   name: 'UploadCoverage',
@@ -44,7 +54,7 @@ export default new Action({
     201: { description: 'The report, as this instance now holds it: the commit and the per-file coverage it will show in a diff.' },
     401: { description: 'Unauthenticated.' },
     403: { description: 'Reporting coverage needs the `checks` scope on a token that can reach this repository.' },
-    413: { description: 'The report is larger than this instance accepts. A coverage file that big is usually a whole monorepo reported as one.' },
+    413: { description: 'The report is larger than this instance accepts, or one file in it measures more lines than it stores for a file. A coverage file that big is usually a whole monorepo reported as one.' },
     422: { description: 'A full commit sha is required, and the body has to read as lcov. A truncated upload fails here rather than becoming a diff with no coverage.' },
     404: { description: 'No such repository, or none this caller may see.' },
   },
@@ -77,28 +87,66 @@ export default new Action({
     if (parsed.size === 0)
       return response.json({ error: 'That does not read as lcov' }, 422)
 
-    // Replace, never accumulate: delete the commit's previous rows, then
-    // write the new report. The unique index on (repository, sha, path) is
-    // what makes a concurrent double upload safe - one of them wins whole.
-    await db
-      .deleteFrom('coverage_files')
-      .where('repository_id', '=', Number(repository.id))
-      .where('commit_sha', '=', sha)
-      .execute()
-
-    let files = 0
-    for (const [path, lines] of parsed) {
-      await db.insertInto('coverage_files').values({
+    const rows = [...parsed]
+      // A path no filesystem allows is not a file in this commit.
+      .filter(([path]) => path.length <= MAX_PATH_LENGTH)
+      .map(([path, lines]) => ({
         repository_id: Number(repository.id),
         commit_sha: sha,
         path,
         uncovered_lines: JSON.stringify(lines.uncovered),
         covered_lines: JSON.stringify(lines.covered),
-      }).execute()
+      }))
 
-      files += 1
+    /*
+     * Each file's line lists live in a `text` column, which MySQL caps at 64 KB.
+     * A file with tens of thousands of measured lines does not fit, and the
+     * insert failed as a 500 a CI system retries forever. Said instead, with
+     * the file, before anything is replaced.
+     */
+    const oversized = rows.find(row => Buffer.byteLength(row.covered_lines) > LINES_BYTES || Buffer.byteLength(row.uncovered_lines) > LINES_BYTES)
+    if (oversized)
+      return response.json({ error: `${oversized.path} reports more lines than this instance stores for one file` }, 413)
+
+    /*
+     * Replace, never accumulate, and as one unit.
+     *
+     * The delete and the inserts used to be separate statements, so an upload
+     * that failed halfway - a dropped connection, one file's line list too long
+     * for its column - left the commit holding part of a report: some files
+     * with coverage and the rest showing none, which in a diff reads as code
+     * nobody tested. In a transaction it is the old report or the new one.
+     *
+     * Two uploads for one commit at once: the second either waits for the
+     * first's rows or collides with them on the unique index once they commit.
+     * A collision is tried once more, which then deletes what the first wrote
+     * and replaces it - the later upload wins whole, as it would have in order.
+     */
+    const replace = async () => {
+      await db.transaction(async (handle: unknown) => {
+        const tx: any = handle
+
+        await tx
+          .deleteFrom('coverage_files')
+          .where('repository_id', '=', Number(repository.id))
+          .where('commit_sha', '=', sha)
+          .execute()
+
+        for (let at = 0; at < rows.length; at += INSERT_BATCH)
+          await tx.insertInto('coverage_files').values(rows.slice(at, at + INSERT_BATCH)).execute()
+      })
     }
 
-    return response.json({ sha, files }, 201)
+    try {
+      await replace()
+    }
+    catch (error) {
+      if (!isUniqueViolation(error))
+        throw error
+
+      await replace()
+    }
+
+    return response.json({ sha, files: rows.length }, 201)
   },
 })

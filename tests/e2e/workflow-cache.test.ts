@@ -246,6 +246,36 @@ describe('what is refused before the bytes are read', () => {
     expect((await saveSnapshot({ ...base, digest: 'not-a-digest' })).ok).toBe(false)
     expect((await saveSnapshot({ ...base, sizeBytes: 0 })).ok).toBe(false)
   }, 120_000)
+
+  test('bytes that are not what their digest names are refused, and not stored under it', async () => {
+    if (!available)
+      return
+
+    /*
+     * The blob is addressed by the digest and kept first-come, so a job that
+     * could name the digest of a snapshot the default branch will produce, and
+     * send other bytes under it, had every later restore of that key unpack
+     * what it planted.
+     */
+    const { saveSnapshot, snapshotBlobKey } = await import('../../app/Actions/Workflow/cache')
+    const { blobStore } = await import('../../app/Actions/Git/blobs')
+
+    const honest = new TextEncoder().encode(`the install main will produce ${unique('n')}`)
+    const planted = new TextEncoder().encode(`something else entirely ${unique('n')}`)
+    const digest = await digestOf(honest)
+
+    const refused = await saveSnapshot({
+      repositoryId: created.repositoryId,
+      facts: feature,
+      cacheKey: unique('key').padEnd(64, '0').slice(0, 64),
+      digest,
+      sizeBytes: planted.byteLength,
+      body: planted,
+    })
+
+    expect(refused.ok).toBe(false)
+    expect(await (await blobStore()).stat(snapshotBlobKey(created.repositoryId, digest))).toBeFalsy()
+  }, 120_000)
 })
 
 describe('a key that was invalidated', () => {

@@ -310,7 +310,7 @@ export async function checksPanel(input: {
     .execute()
 
   const reports: Report[] = [
-    ...statuses.map((row, index) => fromStatus(row, index + 1)),
+    ...statuses.map(row => fromStatus(row)),
     ...runs.map(row => fromCheckRun(row)),
   ]
 

@@ -16,7 +16,9 @@ import {
   isOrphaned,
   MAX_ARTIFACT_BYTES,
   MAX_RETENTION_DAYS,
+  MAX_REQUEST_BODY_BYTES,
   MAX_RUN_ARTIFACT_BYTES,
+  MAX_UPLOAD_ARTIFACT_BYTES,
   megabytes,
   withinCeilings,
 } from '../../app/Actions/Artifact/storage'
@@ -116,6 +118,20 @@ describe('the ceilings', () => {
 
     expect(verdict.ok).toBe(false)
     expect((verdict as any).reason).toContain('A run may hold at most')
+  })
+
+  test('the limit is the one a request can actually carry, and says so', () => {
+    /*
+     * The store would hold 500 MB, but the server refuses any body over its
+     * request limit before the upload action sees it - so promising the larger
+     * number sent a runner a bare 413 with no reason.
+     */
+    expect(MAX_UPLOAD_ARTIFACT_BYTES).toBeLessThanOrEqual(MAX_REQUEST_BODY_BYTES)
+    expect(MAX_UPLOAD_ARTIFACT_BYTES).toBeLessThanOrEqual(MAX_ARTIFACT_BYTES)
+
+    const verdict = withinCeilings(MAX_REQUEST_BODY_BYTES + 1, 0)
+    expect(verdict.ok).toBe(false)
+    expect((verdict as any).reason).toContain('128 MB')
   })
 
   test('an empty body is refused as one', () => {

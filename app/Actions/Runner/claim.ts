@@ -22,7 +22,7 @@ import { queueAccepts } from './fleet'
 import { fairOrder, fleetLoad, needsFleetLoad, withinQuota } from './quota'
 import { fairQueueing } from '../../../config/ci-quotas'
 import type { JobFacts, RunnerFacts } from './protocol'
-import { leaseUntil, mayClaim, splitLabels } from './protocol'
+import { leaseUntil, MAX_LOST_ATTEMPTS, mayClaim, RECLAIM_GRACE_SECONDS, splitLabels } from './protocol'
 import { raw } from 'bun-query-builder'
 import { isTrue, speaksMysql } from '../Support/sql'
 
@@ -79,7 +79,7 @@ export interface ClaimedJob {
  * would want this narrowed in SQL - the limit is what keeps that from being
  * urgent.
  */
-async function candidates(runner: RunnerFacts, limit = 50): Promise<any[]> {
+async function candidates(runner: RunnerFacts, now: Date, limit = 50): Promise<any[]> {
   let query = db
     .selectFrom('workflow_jobs')
     .innerJoin('workflow_runs', 'workflow_runs.id', '=', 'workflow_jobs.workflow_run_id')
@@ -98,6 +98,7 @@ async function candidates(runner: RunnerFacts, limit = 50): Promise<any[]> {
       'workflow_jobs.queued_at as queued_at',
       'workflow_jobs.created_at as created_at',
       'workflow_jobs.attempt as attempt',
+      'workflow_jobs.lost_runners as lost_runners',
       'workflow_jobs.execution_ms as execution_ms',
       'workflow_jobs.execution_started_at as execution_started_at',
       'workflow_jobs.queue_ms as queue_ms',
@@ -107,9 +108,19 @@ async function candidates(runner: RunnerFacts, limit = 50): Promise<any[]> {
       'workflow_runs.repository_id as repository_id',
       'repositories.owner_id as owner_id',
     ])
-    // `queued` is the ordinary case; `running` is the one whose lease may have
-    // lapsed, which is how work is recovered from a machine that died.
-    .where('workflow_jobs.state', 'in', ['queued', 'running'])
+    /*
+     * `queued` is the ordinary case; `running` is the one whose lease may have
+     * lapsed, which is how work is recovered from a machine that died.
+     *
+     * Only a running job whose lease is already past the reclaim grace, and
+     * that is decided here rather than after the limit. Every live job used to
+     * come back as a candidate too, ahead of queued work of lower priority or a
+     * later id, and `mayClaim` threw them away only once the fifty were in hand:
+     * an instance with fifty jobs running handed a polling runner nothing while
+     * the queue behind them starved. The cutoff is a Date, never input, and the
+     * lease column holds the same ISO spelling, so the comparison is textual.
+     */
+    .whereRaw(raw(`(workflow_jobs.state = 'queued' OR (workflow_jobs.state = 'running' AND (workflow_jobs.lease_expires_at IS NULL OR workflow_jobs.lease_expires_at < '${new Date(now.getTime() - RECLAIM_GRACE_SECONDS * 1000).toISOString()}')))`))
     /*
      * Command jobs only, and this is a rule rather than an optimisation.
      *
@@ -146,7 +157,6 @@ async function candidates(runner: RunnerFacts, limit = 50): Promise<any[]> {
   if (runner.scopeType === 'organization' && runner.scopeId !== null)
     query = query.where('repositories.owner_id', '=', runner.scopeId)
 
-  const now = new Date()
   return query
     /*
      * Priority first, then the default branch, then age.
@@ -279,6 +289,31 @@ function factsOf(row: any): JobFacts {
   }
 }
 
+export interface ClaimOptions {
+  /**
+   * Which of these runners' machines the cloud took back. Tests pass their own
+   * rather than asking AWS, as they do for the sweep.
+   */
+  reclaimed?: (runnerIds: string[]) => Promise<Set<string>>
+}
+
+/**
+ * Whether the machine that held a lapsed lease was taken back by the cloud.
+ *
+ * Imported when it is needed rather than at the top: only a takeover asks, and
+ * the answer reaches for the cloud driver, which an ordinary poll has no use
+ * for. Fails towards counting the loss, as the sweep does.
+ */
+async function reclaimedMachine(runnerId: string, reclaimed?: ClaimOptions['reclaimed']): Promise<boolean> {
+  try {
+    const ask = reclaimed ?? (await import('./Autoscale/reclaimed')).reclaimedByCloud
+    return (await ask([runnerId])).has(runnerId)
+  }
+  catch {
+    return false
+  }
+}
+
 /**
  * Take the first job this runner may have, or null.
  *
@@ -289,10 +324,11 @@ function factsOf(row: any): JobFacts {
 export async function claimNextJob(
   runner: RunnerFacts,
   now: Date = new Date(),
+  options: ClaimOptions = {},
 ): Promise<ClaimedJob | null> {
   // Most polls have no work. Check local eligibility before reading the
   // pool or counting up to 5,000 running jobs across the entire instance.
-  const eligible = (await candidates(runner)).flatMap((row) => {
+  const eligible = (await candidates(runner, now)).flatMap((row) => {
     const facts = factsOf(row)
     return mayClaim(runner, facts, now).ok ? [{ row, facts, repository_id: facts.repositoryId }] : []
   })
@@ -338,6 +374,27 @@ export async function claimNextJob(
     const held = facts.runnerId !== null
     const queueDuration = queueElapsed(row, now)
 
+    /*
+     * Taking over a lapsed lease is a lost runner, and it counts exactly as the
+     * sweep counts one.
+     *
+     * It used to count as nothing. The attempt stayed where it was, so the new
+     * machine's log chunks - numbered from 1 again - landed on sequences the
+     * dead one had already written and were dropped as repeats; and the lost
+     * counter stayed where it was, so a job that kills whatever runs it was
+     * handed out forever whenever a poll beat the sweep to it, which on a busy
+     * fleet is most of the time. A machine the cloud took back does not count,
+     * for the reason the sweep gives. At the ceiling the job is left for the
+     * sweep, which fails it and says why, rather than failed a second way here.
+     */
+    let lost = Number(row.lost_runners ?? 0) || 0
+    if (held) {
+      const tookBack = await reclaimedMachine(String(facts.runnerId), options.reclaimed)
+      lost += tookBack ? 0 : 1
+      if (!tookBack && lost >= MAX_LOST_ATTEMPTS)
+        continue
+    }
+
     const lostClaim = new Error('The job candidate changed before claim')
     const claimed = await db.transaction(async (handle) => {
       const tx = handle as unknown as typeof db
@@ -375,6 +432,7 @@ export async function claimNextJob(
           // Minted per claim, so recovering a lapsed lease invalidates the dead
           // runner's token in the same write that hands the work on.
           job_token_hash: hashToken(token),
+          ...(held ? { attempt: Number(row.attempt ?? 1) + 1, lost_runners: lost } : {}),
         })
         .where('id', '=', facts.id)
         .where('attempt', '=', Number(row.attempt ?? 1))

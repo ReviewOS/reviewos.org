@@ -5,6 +5,36 @@ import { RATE_LIMIT_HEADERS, REPOSITORY_ERRORS } from '../../Api/documented'
 import { notifyProgramsOnly } from '../../Notifications/emit'
 import { authorizeRepository } from '../Repo/authorize'
 import { webUrl } from '../Support/links'
+import { dbTimestamp } from '../Support/sql'
+import { isUniqueViolation } from '../Support/unique'
+import { WORKFLOW_PROVIDER } from './provider'
+
+/**
+ * The most a `text` column holds on MySQL, in bytes. Postgres would take more,
+ * and a report that only works on one engine is a report that fails on the
+ * other the day an instance moves.
+ */
+const TEXT_BYTES = 65_535
+
+/** The longest annotation path kept: PATH_MAX, which no file in a commit exceeds. */
+const MAX_PATH_LENGTH = 4096
+
+/**
+ * How long each reported field may be, in characters for the `varchar`
+ * columns and in bytes for the `text` ones - each the width of the column it
+ * lands in.
+ */
+const LIMITS = {
+  name: 255,
+  context: 255,
+  description: 500,
+  output_title: 255,
+  provider: 100,
+  external_id: 255,
+  idempotency_key: 255,
+} as const
+
+const TEXT_FIELDS = new Set(['summary', 'output_text', 'details_url', 'target_url'])
 
 /**
  * What a CI system posts when it has something to say about a commit.
@@ -47,6 +77,13 @@ export default new Action({
     repository: { rule: schema.string() },
     sha: { rule: schema.string().required() },
     kind: { rule: schema.enum(['status', 'check_run']) },
+    name: { rule: schema.string().max(LIMITS.name) },
+    context: { rule: schema.string().max(LIMITS.context) },
+    description: { rule: schema.string().max(LIMITS.description) },
+    output_title: { rule: schema.string().max(LIMITS.output_title) },
+    provider: { rule: schema.string().max(LIMITS.provider) },
+    external_id: { rule: schema.string().max(LIMITS.external_id) },
+    idempotency_key: { rule: schema.string().max(LIMITS.idempotency_key) },
   },
 
   responses: {
@@ -78,7 +115,8 @@ export default new Action({
       },
     },
     ...REPOSITORY_ERRORS,
-    422: { description: 'A malformed sha, an unknown state, or a completed run with no conclusion.' },
+    409: { description: 'The idempotency key is already in use by a check run in another repository. Keys are the reporter\'s own, so choose one that names the repository.' },
+    422: { description: 'A malformed sha, an unknown state, a completed run with no conclusion, or a field longer than this instance stores.' },
   },
 
   responseHeaders: RATE_LIMIT_HEADERS,
@@ -148,6 +186,15 @@ async function reportStatus(request: any, about: About, sha: string, creatorId: 
   if (!isEnumInput(state, ['pending', 'success', 'failure', 'error']))
     return response.json({ error: 'state must be pending, success, failure or error.' }, 422)
 
+  const overlong = firstOverlong({
+    context,
+    description: request.get('description'),
+    target_url: request.get('target_url'),
+  })
+
+  if (overlong)
+    return response.json({ error: overlong }, 422)
+
   const created = await db
     .insertInto('commit_statuses')
     .values({
@@ -208,12 +255,38 @@ async function reportCheckRun(request: any, about: About, sha: string, reporterI
 
   const idempotencyKey = String(request.get('idempotency_key') ?? '').trim() || null
   const id = Number(request.get('id') ?? 0)
+  const provider = String(request.get('provider') ?? '') || null
 
-  const existing: any = id
-    ? await db.selectFrom('check_runs').selectAll().where('id', '=', id).where('repository_id', '=', repositoryId).executeTakeFirst()
-    : idempotencyKey
-      ? await db.selectFrom('check_runs').selectAll().where('idempotency_key', '=', idempotencyKey).executeTakeFirst()
-      : null
+  /*
+   * Measured against the columns before anything is written.
+   *
+   * A 300-character name used to reach the insert and come back as a 500, which
+   * a reporter reads as this instance being down and retries - forever, since
+   * the next attempt is just as long. Refused rather than shortened: the name
+   * is what a branch rule requires by, and a truncated one would be a check
+   * that never satisfies the rule naming it.
+   */
+  const overlong = firstOverlong({
+    name,
+    provider,
+    external_id: request.get('external_id'),
+    idempotency_key: idempotencyKey,
+    output_title: request.get('output_title'),
+    summary: request.get('summary'),
+    output_text: request.get('output_text'),
+    details_url: request.get('details_url'),
+  })
+
+  if (overlong)
+    return response.json({ error: overlong }, 422)
+
+  /*
+   * `workflow` is this instance's own runner, and a job may write to checks
+   * that carry it. A reporter claiming it would be handing every job on the
+   * commit its check to rewrite.
+   */
+  if (provider === WORKFLOW_PROVIDER)
+    return response.json({ error: `provider \`${WORKFLOW_PROVIDER}\` is reserved for this instance's own workflows.` }, 422)
 
   const fields = {
     repository_id: repositoryId,
@@ -225,34 +298,102 @@ async function reportCheckRun(request: any, about: About, sha: string, reporterI
     summary: String(request.get('summary') ?? '') || null,
     output_title: String(request.get('output_title') ?? '') || null,
     output_text: String(request.get('output_text') ?? '') || null,
-    provider: String(request.get('provider') ?? '') || null,
+    provider,
     external_id: String(request.get('external_id') ?? '') || null,
     reporter_id: reporterId,
     attempt: Number(request.get('attempt')) || 1,
     completed_at: status === 'completed' ? new Date().toISOString() : null,
+    // When this report was recorded, which is what orders it against a
+    // commit status of the same name in the rollup.
+    updated_at: dbTimestamp(),
   }
 
-  if (!existing) {
-    const created = await db
+  const run: CheckRunReport = { request, about, sha, name, status, conclusion, fields }
+
+  /*
+   * The key is looked up within this repository, never across the table.
+   *
+   * The column is unique instance-wide, so a lookup without the repository
+   * found any repository's run that used the same key - and a token allowed to
+   * report on one repository could send another's key and rewrite that run's
+   * repository, commit, name and verdict.
+   */
+  const existing: any = id
+    ? await db.selectFrom('check_runs').selectAll().where('id', '=', id).where('repository_id', '=', repositoryId).executeTakeFirst()
+    : idempotencyKey
+      ? await keyedRun(repositoryId, idempotencyKey)
+      : null
+
+  if (existing)
+    return await applyToExisting(run, existing)
+
+  let created: any
+
+  try {
+    created = await db
       .insertInto('check_runs')
       .values({ ...fields, idempotency_key: idempotencyKey, started_at: new Date().toISOString() })
       .returning(['id'])
       .executeTakeFirst()
-
-    await writeAnnotations(request, Number(created?.id), repositoryId)
-
-    await announce(about, 'check:reported', {
-      name,
-      sha,
-      status,
-      conclusion,
-      attempt: Number(fields.attempt) || 1,
-      details_url: webUrl(fields.details_url),
-      summary: String(fields.summary ?? ''),
-    })
-
-    return response.json({ id: Number(created?.id), name, status, conclusion }, 201)
   }
+  catch (error) {
+    if (!idempotencyKey || !isUniqueViolation(error))
+      throw error
+
+    /*
+     * Two retries of one create at once, and the other got there first. Both
+     * found nothing; the constraint let one in. This one is now an update of
+     * the run its twin created, under the same transition rules as any other.
+     */
+    const winner = await keyedRun(repositoryId, idempotencyKey)
+
+    if (winner)
+      return await applyToExisting(run, winner)
+
+    // Held by a run in a repository this caller does not report on. Said
+    // without naming it, since whose key it is is not this caller's business.
+    return response.json({ error: 'That idempotency key is already in use. Use one that names this repository.' }, 409)
+  }
+
+  await writeAnnotations(request, Number(created?.id), repositoryId)
+
+  await announce(about, 'check:reported', {
+    name,
+    sha,
+    status,
+    conclusion,
+    attempt: Number(fields.attempt) || 1,
+    details_url: webUrl(fields.details_url),
+    summary: String(fields.summary ?? ''),
+  })
+
+  return response.json({ id: Number(created?.id), name, status, conclusion }, 201)
+}
+
+/** A run in this repository under the reporter's own key. */
+async function keyedRun(repositoryId: number, key: string): Promise<any> {
+  return await db
+    .selectFrom('check_runs')
+    .selectAll()
+    .where('repository_id', '=', repositoryId)
+    .where('idempotency_key', '=', key)
+    .executeTakeFirst()
+}
+
+/** One check run report, read and measured, before it touches a row. */
+interface CheckRunReport {
+  request: any
+  about: About
+  sha: string
+  name: string
+  status: string
+  conclusion: string | null
+  fields: Record<string, unknown>
+}
+
+/** A report about a run that already exists: applied forward, or answered as it stands. */
+async function applyToExisting(run: CheckRunReport, existing: any): Promise<Response> {
+  const { request, about, sha, name, status, conclusion, fields } = run
 
   /*
    * The transition, compared before it is applied.
@@ -274,7 +415,7 @@ async function reportCheckRun(request: any, about: About, sha: string, reporterI
   }
 
   await db.updateTable('check_runs').set(fields as any).where('id', '=', Number(existing.id)).execute()
-  await writeAnnotations(request, Number(existing.id), repositoryId)
+  await writeAnnotations(request, Number(existing.id), about.repositoryId)
 
   await announce(about, 'check:reported', {
     name,
@@ -321,7 +462,9 @@ async function writeAnnotations(request: any, checkRunId: number, repositoryId: 
     const path = String(annotation?.path ?? '').trim()
     const startLine = Number(annotation?.start_line ?? annotation?.line ?? 0)
 
-    if (!path || !Number.isInteger(startLine) || startLine < 1)
+    // A path longer than any filesystem allows is not a file in this commit,
+    // and the column that holds it has a ceiling of its own.
+    if (!path || path.length > MAX_PATH_LENGTH || !Number.isInteger(startLine) || startLine < 1)
       continue
 
     await db.insertInto('check_annotations').values({
@@ -337,11 +480,44 @@ async function writeAnnotations(request: any, checkRunId: number, repositoryId: 
       end_line: Number(annotation?.end_line ?? startLine) || startLine,
       side: String(annotation?.side ?? 'right') === 'left' ? 'left' : 'right',
       level: ['notice', 'warning', 'failure'].includes(String(annotation?.level)) ? String(annotation.level) : 'warning',
-      title: String(annotation?.title ?? '') || null,
-      message: String(annotation?.message ?? '') || 'Reported by a check',
-      raw_details: String(annotation?.raw_details ?? '') || null,
+      // Shortened rather than refused: one annotation's long title is not a
+      // reason to drop the other four hundred, and a title is a label.
+      title: String(annotation?.title ?? '').slice(0, LIMITS.output_title) || null,
+      message: withinBytes(String(annotation?.message ?? ''), TEXT_BYTES) || 'Reported by a check',
+      raw_details: withinBytes(String(annotation?.raw_details ?? ''), TEXT_BYTES) || null,
     } as any).execute()
   }
+}
+
+/** The first field that would not fit its column, as a sentence, or null. */
+function firstOverlong(values: Record<string, unknown>): string | null {
+  for (const [field, value] of Object.entries(values)) {
+    if (value === undefined || value === null)
+      continue
+
+    const text = String(value)
+
+    if (TEXT_FIELDS.has(field)) {
+      if (Buffer.byteLength(text, 'utf8') > TEXT_BYTES)
+        return `${field} may be at most ${TEXT_BYTES} bytes.`
+      continue
+    }
+
+    const limit = (LIMITS as Record<string, number>)[field]
+    if (limit !== undefined && text.length > limit)
+      return `${field} may be at most ${limit} characters.`
+  }
+
+  return null
+}
+
+/** Text cut to fit a byte budget without splitting a character. */
+function withinBytes(text: string, limit: number): string {
+  if (Buffer.byteLength(text, 'utf8') <= limit)
+    return text
+
+  const cut = new TextDecoder().decode(new TextEncoder().encode(text).subarray(0, limit))
+  return cut.replace(/\uFFFD+$/, '')
 }
 
 /** Who and what a report is about, carried from the authorized request. */

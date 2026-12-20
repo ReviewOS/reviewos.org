@@ -17,6 +17,8 @@ const created = {
   checksToken: '',
   readToken: '',
   pullNumber: 0,
+  otherRepositoryId: 0,
+  otherName: '',
 }
 
 let available = false
@@ -141,6 +143,24 @@ beforeAll(async () => {
       .executeTakeFirst()
 
     created.pullNumber = Number(pull?.number)
+
+    // A second repository of the same owner, which the same token reaches:
+    // the case where one repository's report must not touch the other's runs.
+    created.otherName = unique('checksother')
+    const other: any = await db
+      .insertInto('repositories')
+      .values({
+        owner_type: 'user',
+        owner_id: created.ownerId,
+        name: created.otherName,
+        visibility: 'public',
+        default_branch: 'main',
+        disk_path: `${created.ownerHandle}/${created.otherName}.git`,
+      })
+      .returning(['id'])
+      .executeTakeFirst()
+    created.otherRepositoryId = Number(other?.id)
+
     available = true
   }
   catch (error) {
@@ -154,6 +174,11 @@ afterAll(async () => {
   const db = (globalThis as any).db
 
   try {
+    if (db && created.otherRepositoryId) {
+      await db.deleteFrom('check_runs').where('repository_id', '=', created.otherRepositoryId).execute()
+      await db.deleteFrom('repositories').where('id', '=', created.otherRepositoryId).execute()
+    }
+
     if (db && created.repositoryId) {
       const runs: any[] = await db.selectFrom('check_runs').select(['id']).where('repository_id', '=', created.repositoryId).execute()
 
@@ -347,6 +372,82 @@ describe('check runs', () => {
     const answer = await report({ name: 'lint', status: 'queued', sha: 'main' })
 
     expect(answer.status).toBe(422)
+  }, 30_000)
+})
+
+describe('a check run stays in its own repository', () => {
+  test('another repository\'s idempotency key cannot reach its run', async () => {
+    if (!available)
+      return
+
+    /*
+     * The key is unique across the whole table, and the lookup used to be
+     * too: a token allowed to report on one repository could send another
+     * repository's key and rewrite that run - its repository, commit, name
+     * and verdict.
+     */
+    const key = unique('shared-key-')
+    const theirs = await report({ repository: created.otherName, name: 'deploy', status: 'completed', conclusion: 'failure', idempotency_key: key })
+    expect(theirs.status).toBe(201)
+
+    const hijack = await report({ name: 'deploy', status: 'completed', conclusion: 'success', idempotency_key: key })
+    expect(hijack.status).toBe(409)
+
+    const row: any = await (globalThis as any).db
+      .selectFrom('check_runs')
+      .select(['repository_id', 'conclusion'])
+      .where('id', '=', Number(theirs.body.id))
+      .executeTakeFirst()
+
+    expect(Number(row.repository_id)).toBe(created.otherRepositoryId)
+    expect(String(row.conclusion)).toBe('failure')
+  }, 30_000)
+
+  test('two retries of one create at once make one run, and neither fails', async () => {
+    if (!available)
+      return
+
+    const key = unique('race-')
+    const answers = await Promise.all([
+      report({ name: 'race', status: 'queued', idempotency_key: key }),
+      report({ name: 'race', status: 'queued', idempotency_key: key }),
+      report({ name: 'race', status: 'queued', idempotency_key: key }),
+    ])
+
+    for (const answer of answers)
+      expect([200, 201]).toContain(answer.status)
+
+    expect(new Set(answers.map(answer => Number(answer.body.id))).size).toBe(1)
+  }, 30_000)
+})
+
+describe('what fits', () => {
+  test('a name longer than the column is refused, not a 500', async () => {
+    if (!available)
+      return
+
+    const answer = await report({ name: 'n'.repeat(300), status: 'queued' })
+
+    expect(answer.status).toBe(422)
+    expect(JSON.stringify(answer.body)).toContain('name')
+  }, 30_000)
+
+  test('and so is a context, a provider, or a summary past what a text column holds', async () => {
+    if (!available)
+      return
+
+    expect((await report({ kind: 'status', context: 'c'.repeat(256), state: 'success' })).status).toBe(422)
+    expect((await report({ name: 'sized', status: 'queued', provider: 'p'.repeat(101) })).status).toBe(422)
+    expect((await report({ name: 'sized', status: 'queued', summary: 's'.repeat(70_000) })).status).toBe(422)
+  }, 30_000)
+
+  test('a reporter cannot claim to be this instance\'s own workflows', async () => {
+    if (!available)
+      return
+
+    // A job may write to a check carrying that provider, so a reporter that
+    // could claim it would be handing every job its check to rewrite.
+    expect((await report({ name: 'claimed', status: 'queued', provider: 'workflow' })).status).toBe(422)
   }, 30_000)
 })
 

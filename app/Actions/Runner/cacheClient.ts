@@ -48,6 +48,16 @@ function uploadLimitOf(answer: Response): number | undefined {
   return Number.isSafeInteger(value) && value > 0 ? value : undefined
 }
 
+/** The sha-256 of a file on disk, read in chunks rather than whole. */
+export async function fileDigest(path: string): Promise<string> {
+  const hasher = new Bun.CryptoHasher('sha256')
+
+  for await (const chunk of Bun.file(path).stream())
+    hasher.update(chunk)
+
+  return hasher.digest('hex')
+}
+
 /**
  * Fetch the snapshot this run may restore for a key, and unpack it.
  *
@@ -84,6 +94,17 @@ export async function restoreCache(input: {
       return { restored: false, exact: false, reason: `the instance answered ${answer.status}`, maxBytes }
 
     await Bun.write(archive, answer)
+
+    /*
+     * Checked against the digest the instance addressed it by, before a byte
+     * of it is unpacked. The instance now refuses a save whose bytes do not
+     * match, but a blob written before it did - or a store somebody else can
+     * write to - is still whatever was put there, and unpacking it is running
+     * its contents' install hooks in this workspace.
+     */
+    const expected = String(answer.headers.get('x-cache-digest') ?? '').toLowerCase()
+    if (expected && await fileDigest(archive) !== expected)
+      return { restored: false, exact: false, reason: 'the snapshot did not match its digest', maxBytes }
 
     const unpacked = await unpackSnapshot(archive, input.workspace)
 

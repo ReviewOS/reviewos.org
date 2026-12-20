@@ -3,7 +3,8 @@ import { db } from '@stacksjs/database'
 import { schema } from '@stacksjs/validation'
 import { RATE_LIMIT_HEADERS, REPOSITORY_ERRORS } from '../../Api/documented'
 import { authorizeRepository } from '../Repo/authorize'
-import { ingestTestRun } from './ingest'
+import { isFullSha } from '../Git/git'
+import { ingestTestRun, MAX_EXECUTIONS, resultOf } from './ingest'
 import { parseJunit } from './junit'
 import { rescue } from '@stacksjs/error-handling'
 
@@ -67,7 +68,8 @@ export default new Action({
         },
       },
     },
-    422: { description: 'The report could not be read. `reason` says what was wrong with it.' },
+    413: { description: 'The report carries more results than one report may. Split it by suite or by shard.' },
+    422: { description: 'The report could not be read - a result that is not passed, failed or skipped, or a sha that is not a full commit. `reason` says what was wrong with it.' },
     ...REPOSITORY_ERRORS,
   },
 
@@ -86,10 +88,15 @@ export default new Action({
 
     const { repository } = auth.context
 
-    const sha = String(request.get('sha') ?? '').trim()
+    const sha = String(request.get('sha') ?? '').trim().toLowerCase()
 
     if (!sha)
       return response.json({ error: 'Which commit did these tests run against?' }, 422)
+
+    // A full commit, as a check report needs. A branch name here would be a
+    // test history keyed to whatever the branch becomes.
+    if (!isFullSha(sha))
+      return response.json({ error: 'A full 40-character commit sha is required.' }, 422)
 
     const format = String(request.get('format') ?? 'junit').trim() === 'json' ? 'json' : 'junit'
     const report = request.get('report')
@@ -115,12 +122,26 @@ export default new Action({
       if (!Array.isArray(body?.tests))
         return response.json({ error: 'This report could not be read', reason: 'a JSON report is `{ "tests": [ ... ] }`' }, 422)
 
-      executions = body.tests
-        .filter((one: Record<string, unknown>) => one && typeof one === 'object' && one.name)
+      // Counted before anything is read out of it, as the JUnit reader cuts
+      // its own at the same number.
+      if (body.tests.length > MAX_EXECUTIONS)
+        return response.json({ error: 'This report could not be read', reason: `a report may carry at most ${MAX_EXECUTIONS} results; split it by suite or shard` }, 413)
+
+      const named = body.tests.filter((one: Record<string, unknown>) => one && typeof one === 'object' && one.name)
+      const unreadable = named.find((one: Record<string, unknown>) => resultOf(one.result) === null)
+
+      if (unreadable) {
+        return response.json({
+          error: 'This report could not be read',
+          reason: `\`${String(unreadable.name).slice(0, 200)}\` has result \`${String(unreadable.result ?? '').slice(0, 50)}\`; a result is passed, failed or skipped`,
+        }, 422)
+      }
+
+      executions = named
         .map((one: Record<string, unknown>) => ({
           scope: String(one.scope ?? one.file ?? ''),
           name: String(one.name),
-          result: ['passed', 'failed', 'skipped'].includes(String(one.result)) ? String(one.result) : 'passed',
+          result: resultOf(one.result)!,
           durationMs: Number(one.duration_ms ?? one.durationMs ?? 0) || 0,
           retries: Number(one.retries ?? 0) || 0,
           failureMessage: one.failure_message ?? one.failureMessage ?? null,
@@ -175,7 +196,10 @@ async function pullRequestFor(repositoryId: number, branch: string): Promise<num
     .selectFrom('pull_requests')
     .select(['id'])
     .where('repository_id', '=', repositoryId)
-    .where('head_ref', '=', branch)
+    // `head_branch`: the column was named after the API field, which no
+    // longer matched it, and the failure was swallowed - so no run was ever
+    // linked to its pull request.
+    .where('head_branch', '=', branch)
     .where('state', '=', 'open')
     .orderBy('id', 'desc')
     .executeTakeFirst(), null)

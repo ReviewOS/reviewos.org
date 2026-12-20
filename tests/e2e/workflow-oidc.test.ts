@@ -17,6 +17,7 @@ const created = {
   jobId: 0,
   jobToken: '',
   forkJobToken: '',
+  workflow: null as any,
 }
 
 let available = false
@@ -144,7 +145,7 @@ beforeAll(async () => {
 
     created.runnerId = Number(runner?.id)
 
-    const workflow: any = await db.insertInto('workflows').values({
+    const workflow: any = created.workflow = await db.insertInto('workflows').values({
       owner_type: 'user',
       owner_id: created.ownerId,
       repository_id: created.repositoryId,
@@ -215,7 +216,10 @@ describe('a token a cloud can verify', () => {
     expect(String(discovery.issuer)).toBe(claims.iss)
     expect(String(discovery.jwks_uri)).toContain('/.well-known/jwks.json')
 
-    const jwks = await (await fetch(String(discovery.jwks_uri))).json() as any
+    // The path from the document, the host from this test. The issuer is the
+    // configured public address, which is not where this test's server is
+    // listening.
+    const jwks = await (await fetch(`http://127.0.0.1:${port}${new URL(String(discovery.jwks_uri)).pathname}`)).json() as any
     const key = (jwks.keys ?? []).find((one: any) => one.kid === header.kid)
 
     expect(key).toBeTruthy()
@@ -301,6 +305,79 @@ describe('a fork', () => {
 
     expect(status).toBe(403)
     expect(String(body.error)).toContain('untrusted')
+  }, 180_000)
+})
+
+describe('what the job\'s permissions say', () => {
+  /** A trusted job on a version of its own, with these permissions written. */
+  async function jobWith(workflowPermissions: unknown, jobPermissions?: unknown): Promise<string> {
+    const version: any = await db.insertInto('workflow_versions').values({
+      workflow_id: Number(created.workflow.id),
+      source_sha: 'a'.repeat(40),
+      source_path: '.github/workflows/deploy.yml',
+      content_digest: unique('d').padEnd(64, '0').slice(0, 64),
+      on_push: true,
+      permissions: workflowPermissions === undefined ? null : JSON.stringify(workflowPermissions),
+    }).returning(['id']).executeTakeFirst()
+
+    if (jobPermissions !== undefined)
+      await db.insertInto('workflow_version_jobs').values({ workflow_version_id: Number(version.id), job_id: 'deploy', permissions: JSON.stringify(jobPermissions) }).execute()
+
+    const run: any = await db.insertInto('workflow_runs').values({
+      workflow_version_id: Number(version.id),
+      repository_id: created.repositoryId,
+      number: 10,
+      state: 'running',
+      event: 'push',
+      event_ref: 'refs/heads/main',
+      head_sha: unique('c').padEnd(40, '0').slice(0, 40),
+      definition_sha: 'c'.repeat(40),
+      trusted: true,
+      actor_id: created.ownerId,
+    }).returning(['id']).executeTakeFirst()
+
+    const { hashToken } = await import('../../app/Actions/Runner/authenticate')
+    const token = `job_${unique('t')}`
+    await db.insertInto('workflow_jobs').values({
+      workflow_run_id: Number(run.id),
+      job_id: 'deploy',
+      name: 'Deploy',
+      position: 0,
+      state: 'running',
+      runs_on: 'ubuntu-latest',
+      job_token_hash: hashToken(token),
+      runner_id: String(created.runnerId),
+      lease_expires_at: new Date(Date.now() + 600_000).toISOString(),
+    }).execute()
+
+    return token
+  }
+
+  test('a block without id-token: write gets no token', async () => {
+    if (!available)
+      return
+
+    // It said what its token may do, and an identity token was not on the list.
+    const { status, body } = await ask(await jobWith({ contents: 'read' }))
+
+    expect(status).toBe(403)
+    expect(String(body.error)).toContain('id-token: write')
+  }, 180_000)
+
+  test('a job\'s block replaces the workflow\'s, both ways', async () => {
+    if (!available)
+      return
+
+    expect((await ask(await jobWith({ 'id-token': 'write' }, { contents: 'read' }))).status).toBe(403)
+    expect((await ask(await jobWith({ contents: 'read' }, { 'id-token': 'write' }))).status).toBe(200)
+  }, 180_000)
+
+  test('id-token: write, or write-all, is a token', async () => {
+    if (!available)
+      return
+
+    expect((await ask(await jobWith({ 'id-token': 'write', 'contents': 'read' }))).status).toBe(200)
+    expect((await ask(await jobWith('write-all'))).status).toBe(200)
   }, 180_000)
 })
 

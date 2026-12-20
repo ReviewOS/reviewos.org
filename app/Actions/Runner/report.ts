@@ -163,6 +163,33 @@ function tryParse(text: string): unknown {
   }
 }
 
+/** The states a runner may report a step in. Anything else is not a result. */
+const STEP_STATES: ReadonlyArray<NonNullable<StepReport['state']>> = ['succeeded', 'failed', 'skipped', 'cancelled']
+
+/**
+ * What a step report says the step came to, or null when it says nothing this
+ * instance can record.
+ *
+ * A report without a state used to be written as `succeeded` whatever else it
+ * said, so a step that exited 1 showed a green tick; and any string at all was
+ * accepted as a state, so a runner that sent `error` or `passed` wrote a value
+ * no screen knows how to draw. A missing state is read from the exit code - a
+ * non-zero one failed - and an unknown one is not recorded rather than guessed
+ * at. A present state is believed over the exit code, because the runner
+ * reports a step that may fail (`continue-on-error`) as succeeded with the code
+ * it really exited with.
+ */
+export function stepStateOf(step: Pick<StepReport, 'state' | 'exitCode'>): NonNullable<StepReport['state']> | null {
+  const stated = step.state === undefined || step.state === null ? '' : String(step.state).trim()
+
+  if (!stated) {
+    const code = step.exitCode === null || step.exitCode === undefined ? 0 : Number(step.exitCode)
+    return Number.isFinite(code) && code !== 0 ? 'failed' : 'succeeded'
+  }
+
+  return (STEP_STATES as readonly string[]).includes(stated) ? stated as NonNullable<StepReport['state']> : null
+}
+
 /** A runner can send a hundred thousand steps; a job has at most a few dozen. */
 const MAX_STEPS_REPORTED = 200
 
@@ -212,6 +239,11 @@ export async function recordSteps(jobId: number, steps: StepReport[] | null | un
     if (!Number.isInteger(position) || position < 0)
       continue
 
+    const state = stepStateOf(step)
+
+    if (!state)
+      continue
+
     const values: Record<string, string> = {}
 
     for (const [name, value] of Object.entries(step.outputs ?? {}).slice(0, 32)) {
@@ -231,7 +263,7 @@ export async function recordSteps(jobId: number, steps: StepReport[] | null | un
     const result = await rescue(() => db
       .updateTable('workflow_steps')
       .set({
-        state: step.state ?? 'succeeded',
+        state,
         exit_code: Number.isFinite(Number(step.exitCode)) ? Number(step.exitCode) : null,
         started_at: step.startedAt ? String(step.startedAt).slice(0, 40) : null,
         finished_at: step.finishedAt ? String(step.finishedAt).slice(0, 40) : now.toISOString(),
@@ -305,7 +337,9 @@ async function recordStepAttempt(
     .where('attempt', '=', attempt)
     .executeTakeFirst(), null)
 
-  const reportedState = String(step.state ?? 'succeeded')
+  // Read the way the step row was, so a try with no stated result and a
+  // non-zero exit is a failed try here too.
+  const reportedState = String(stepStateOf(step) ?? 'succeeded')
   const state: ReportInput['state'] = reportedState === 'succeeded' || reportedState === 'failed' || reportedState === 'cancelled'
     ? reportedState
     : 'succeeded'

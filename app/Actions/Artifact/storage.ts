@@ -48,6 +48,25 @@ export const MAX_ARTIFACT_BYTES = 500 * 1024 * 1024
 export const MAX_RUN_ARTIFACT_BYTES = 2 * 1024 * 1024 * 1024
 
 /**
+ * The most one request body may carry to this instance.
+ *
+ * Bun's default `maxRequestBodySize`, which the Stacks server does not raise:
+ * a larger body is refused with a bare 413 before any action reads a byte. The
+ * cache's snapshot ceiling is bound by the same number, and reads it from here.
+ */
+export const MAX_REQUEST_BODY_BYTES = 128 * 1024 * 1024
+
+/**
+ * The largest artifact a runner can actually upload here.
+ *
+ * `MAX_ARTIFACT_BYTES` is what the store will hold and what a download is
+ * bounded by; this is what gets through the front door. Advertising the first
+ * as the upload limit promised 500 MB to a runner whose upload was refused at
+ * 128 MB by a server that never said why.
+ */
+export const MAX_UPLOAD_ARTIFACT_BYTES = Math.min(MAX_ARTIFACT_BYTES, MAX_REQUEST_BODY_BYTES)
+
+/**
  * How long an artifact lives when nobody says otherwise.
  *
  * Ninety days is the same figure the large forges settled on, and the reason is
@@ -208,8 +227,8 @@ export function withinCeilings(bytes: number, runTotal: number): CeilingVerdict 
   if (!Number.isFinite(bytes) || bytes <= 0)
     return { ok: false, reason: 'An artifact needs a body' }
 
-  if (bytes > MAX_ARTIFACT_BYTES)
-    return { ok: false, reason: `An artifact may be at most ${megabytes(MAX_ARTIFACT_BYTES)}; this one is ${megabytes(bytes)}` }
+  if (bytes > MAX_UPLOAD_ARTIFACT_BYTES)
+    return { ok: false, reason: `An artifact may be at most ${megabytes(MAX_UPLOAD_ARTIFACT_BYTES)}; this one is ${megabytes(bytes)}` }
 
   if (runTotal + bytes > MAX_RUN_ARTIFACT_BYTES)
     return { ok: false, reason: `A run may hold at most ${megabytes(MAX_RUN_ARTIFACT_BYTES)} of artifacts; this one already holds ${megabytes(runTotal)}` }

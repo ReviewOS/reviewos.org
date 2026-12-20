@@ -147,3 +147,49 @@ describe('required checks', () => {
     expect(requiredSatisfied([], []).ok).toBe(true)
   })
 })
+
+describe('statuses and check runs on one timeline', () => {
+  test('a check run reported after a status of the same name is the newer one', () => {
+    /*
+     * Statuses were ordered by where they sat in the list and check runs by
+     * their attempt, so the third status under a name outranked a failing
+     * first-attempt check run whenever the status had been sent.
+     */
+    const statuses = [
+      fromStatus({ context: 'ci/build', state: 'pending', created_at: '2026-12-01 10:00:00' }),
+      fromStatus({ context: 'ci/build', state: 'pending', created_at: '2026-12-01 10:01:00' }),
+      fromStatus({ context: 'ci/build', state: 'success', created_at: '2026-12-01 10:02:00' }),
+    ]
+    const run = fromCheckRun({ name: 'ci/build', status: 'completed', conclusion: 'failure', attempt: 1, created_at: '2026-12-01 10:05:00' })
+
+    expect(rollup([...statuses, run]).state).toBe('failure')
+  })
+
+  test('and a status sent after the check run is the newer one', () => {
+    const run = fromCheckRun({ name: 'ci/build', status: 'completed', conclusion: 'failure', attempt: 3, created_at: '2026-12-01 10:00:00' })
+    const status = fromStatus({ context: 'ci/build', state: 'success', created_at: '2026-12-01 10:05:00' })
+
+    expect(rollup([status, run]).state).toBe('success')
+  })
+
+  test('a check run that was updated later counts from its update', () => {
+    const run = fromCheckRun({ name: 'ci/build', status: 'completed', conclusion: 'success', attempt: 1, created_at: '2026-12-01 10:00:00', updated_at: '2026-12-01 10:10:00' })
+    const status = fromStatus({ context: 'ci/build', state: 'failure', created_at: '2026-12-01 10:05:00' })
+
+    expect(rollup([status, run]).state).toBe('success')
+  })
+
+  test('between two check runs the attempt decides, whenever each was last updated', () => {
+    const rerun = fromCheckRun({ name: 'ci/build', status: 'completed', conclusion: 'success', attempt: 2, created_at: '2026-12-01 10:00:00' })
+    const late = fromCheckRun({ name: 'ci/build', status: 'completed', conclusion: 'failure', attempt: 1, created_at: '2026-12-01 09:00:00', updated_at: '2026-12-01 11:00:00' })
+
+    expect(rollup([rerun, late]).state).toBe('success')
+  })
+
+  test('a driver that answers with a Date reads the same as one that answers with text', () => {
+    const asText = fromStatus({ context: 'x', state: 'success', created_at: '2026-12-01 10:00:00' })
+    const asDate = fromStatus({ context: 'x', state: 'success', created_at: new Date('2026-12-01T10:00:00Z') })
+
+    expect(asText.order).toBe(asDate.order)
+  })
+})

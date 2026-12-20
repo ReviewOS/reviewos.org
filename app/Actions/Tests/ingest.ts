@@ -29,6 +29,7 @@
 import { db } from '@stacksjs/database'
 import { notifyProgramsOnly } from '../../Notifications/emit'
 import { isTrue } from '../Support/sql'
+import { isUniqueViolation } from '../Support/unique'
 
 export interface IngestInput {
   repositoryId: number
@@ -84,12 +85,48 @@ export interface IngestOutcome {
  */
 export const FLAKE_WINDOW = 20
 
+/**
+ * The most results one report may carry, whichever format it arrived in.
+ *
+ * A JUnit report is cut here as it is read; a JSON one used to have no ceiling
+ * at all, and every result is a row written inside one transaction.
+ */
+export const MAX_EXECUTIONS = 50_000
+
+/**
+ * What a reporter's word for an outcome means here, or null for a word that
+ * means nothing.
+ *
+ * Runners disagree about the vocabulary - `fail`, `failure`, `error`, `broken`
+ * all mean the test did not pass - and anything not recognised used to be
+ * stored as `passed`. A crashed test reported as `error` was a green row in its
+ * history, which is the one direction this must never be wrong in. An unknown
+ * word, or none, is refused rather than guessed at.
+ */
+export function resultOf(value: unknown): IngestExecution['result'] | null {
+  const word = String(value ?? '').trim().toLowerCase()
+
+  if (['passed', 'pass', 'success', 'succeeded', 'ok'].includes(word))
+    return 'passed'
+
+  if (['failed', 'fail', 'failure', 'error', 'errored', 'broken', 'crashed', 'timedout', 'timed_out', 'timeout'].includes(word))
+    return 'failed'
+
+  if (['skipped', 'skip', 'pending', 'todo', 'ignored', 'disabled'].includes(word))
+    return 'skipped'
+
+  return null
+}
+
 export async function ingestTestRun(input: IngestInput): Promise<IngestOutcome> {
   if (!input.headSha)
     return { ok: false, reason: 'a test run needs the commit it ran against' }
 
   if (input.executions.length === 0)
     return { ok: false, reason: 'this report contains no test results' }
+
+  if (input.executions.length > MAX_EXECUTIONS)
+    return { ok: false, reason: `a report may carry at most ${MAX_EXECUTIONS} results; split it by suite or shard` }
 
   const suite = await suiteFor(input.repositoryId, input.suite)
   // The slug the suite was stored under, which is what the read API takes and
@@ -104,98 +141,120 @@ export async function ingestTestRun(input: IngestInput): Promise<IngestOutcome> 
    * and a repeat returns the run that already exists.
    */
   if (input.key) {
-    const existing = await db
-      .selectFrom('test_runs')
-      .select(['id', 'passed', 'failed', 'skipped', 'muted_failures'])
-      .where('test_suite_id', '=', suite)
-      .where('external_key', '=', input.key)
-      .executeTakeFirst()
+    const existing = await recorded(suite, input.key)
 
-    if (existing) {
-      return {
-        ok: true,
-        reason: 'this run was already recorded',
-        runId: Number(existing.id),
-        duplicate: true,
-        verdict: Number(existing.failed) > 0 ? 'failed' : 'passed',
-        counts: {
-          passed: Number(existing.passed),
-          failed: Number(existing.failed),
-          skipped: Number(existing.skipped),
-          mutedFailures: Number(existing.muted_failures),
-        },
-      }
-    }
+    if (existing)
+      return existing
   }
 
   const counts = { passed: 0, failed: 0, skipped: 0, mutedFailures: 0 }
   let duration = 0
-
-  const run = await db
-    .insertInto('test_runs')
-    .values({
-      test_suite_id: suite,
-      repository_id: input.repositoryId,
-      head_sha: input.headSha,
-      branch: input.branch ?? null,
-      pull_request_id: input.pullRequestId ?? null,
-      workflow_run_id: input.workflowRunId ?? null,
-      external_key: input.key ?? null,
-      source: input.source,
-    })
-    .returning(['id'])
-    .executeTakeFirst()
-
-  const runId = Number(run?.id)
+  let runId = 0
   const touched: number[] = []
 
-  for (const execution of input.executions) {
-    const test = await testFor(suite, input.repositoryId, execution.scope, execution.name)
+  /*
+   * The run, its results and its totals, as one unit.
+   *
+   * They used to be three separate writes - the run with zero counts, then each
+   * result, then the counts - so a report that failed halfway left a run row
+   * holding a key and no totals. The collector's retry then found the key and
+   * was told "already recorded, passed, nothing ran", which is a red build
+   * reported as a green one. Now a failure leaves nothing, and the retry is
+   * recorded as if it were the first.
+   */
+  try {
+    await db.transaction(async (handle: unknown) => {
+      const tx = handle as typeof db
 
-    touched.push(test.id)
+      const run = await tx
+        .insertInto('test_runs')
+        .values({
+          test_suite_id: suite,
+          repository_id: input.repositoryId,
+          head_sha: input.headSha,
+          branch: input.branch ?? null,
+          pull_request_id: input.pullRequestId ?? null,
+          workflow_run_id: input.workflowRunId ?? null,
+          external_key: input.key ?? null,
+          source: input.source,
+        })
+        .returning(['id'])
+        .executeTakeFirst()
 
-    /*
-     * A muted failure is recorded as the failure it was. Storing it as
-     * anything else would lose the only thing that tells somebody the mute is
-     * still needed - and the day the test starts passing again.
-     */
-    if (execution.result === 'failed')
-      test.state === 'muted' ? counts.mutedFailures++ : counts.failed++
-    else if (execution.result === 'skipped')
-      counts.skipped++
-    else
-      counts.passed++
+      runId = Number(run?.id)
+      let batch: Record<string, unknown>[] = []
 
-    duration += Number(execution.durationMs ?? 0)
+      for (const execution of input.executions) {
+        const test = await testFor(suite, input.repositoryId, execution.scope, execution.name, tx)
 
-    await db
-      .insertInto('test_executions')
-      .values({
-        test_run_id: runId,
-        repository_id: input.repositoryId,
-        managed_test_id: test.id,
-        result: execution.result,
-        duration_ms: Math.max(0, Math.round(Number(execution.durationMs ?? 0))),
-        retries: Math.max(0, Math.round(Number(execution.retries ?? 0))),
-        failure_message: execution.failureMessage ? String(execution.failureMessage).slice(0, 4000) : null,
-        failure_stack: execution.failureStack ? String(execution.failureStack).slice(0, 20_000) : null,
-        workflow_job_id: execution.workflowJobId ?? null,
-        tags: (execution.tags ?? []).filter(tag => tag.includes('=')).join('\n') || null,
-      })
-      .execute()
-  }
+        touched.push(test.id)
 
-  await db
-    .updateTable('test_runs')
-    .set({
-      passed: counts.passed,
-      failed: counts.failed,
-      skipped: counts.skipped,
-      muted_failures: counts.mutedFailures,
-      duration_ms: duration,
+        /*
+         * A muted failure is recorded as the failure it was. Storing it as
+         * anything else would lose the only thing that tells somebody the mute
+         * is still needed - and the day the test starts passing again.
+         */
+        if (execution.result === 'failed')
+          test.state === 'muted' ? counts.mutedFailures++ : counts.failed++
+        else if (execution.result === 'skipped')
+          counts.skipped++
+        else
+          counts.passed++
+
+        duration += Number(execution.durationMs ?? 0)
+
+        batch.push({
+          test_run_id: runId,
+          repository_id: input.repositoryId,
+          managed_test_id: test.id,
+          result: execution.result,
+          duration_ms: Math.max(0, Math.round(Number(execution.durationMs ?? 0))),
+          retries: Math.max(0, Math.round(Number(execution.retries ?? 0))),
+          failure_message: execution.failureMessage ? String(execution.failureMessage).slice(0, 4000) : null,
+          failure_stack: execution.failureStack ? String(execution.failureStack).slice(0, 20_000) : null,
+          workflow_job_id: execution.workflowJobId ?? null,
+          tags: (execution.tags ?? []).filter(tag => tag.includes('=')).join('\n') || null,
+        })
+
+        // A statement per few hundred results rather than one per result: a
+        // fifty-thousand-test suite was fifty thousand round trips.
+        if (batch.length >= EXECUTION_BATCH) {
+          await tx.insertInto('test_executions').values(batch as any).execute()
+          batch = []
+        }
+      }
+
+      if (batch.length > 0)
+        await tx.insertInto('test_executions').values(batch as any).execute()
+
+      await tx
+        .updateTable('test_runs')
+        .set({
+          passed: counts.passed,
+          failed: counts.failed,
+          skipped: counts.skipped,
+          muted_failures: counts.mutedFailures,
+          duration_ms: duration,
+        })
+        .where('id', '=', runId)
+        .execute()
     })
-    .where('id', '=', runId)
-    .execute()
+  }
+  catch (error) {
+    /*
+     * The same key, recorded by a retry that was running at the same time. The
+     * constraint let one in and this one waited for it to commit, so the run
+     * it collided with is whole.
+     */
+    if (input.key && isUniqueViolation(error)) {
+      const existing = await recorded(suite, input.key)
+
+      if (existing)
+        return existing
+    }
+
+    throw error
+  }
 
   const newlyFlaky = await detectFlakes(touched, { repositoryId: input.repositoryId, headSha: input.headSha })
 
@@ -345,7 +404,36 @@ export async function detectFlakes(testIds: readonly number[], announce?: { repo
   return newly
 }
 
-/** The suite by slug, created on first sight. */
+/** Results inserted per statement. */
+const EXECUTION_BATCH = 500
+
+/** A run already recorded under this key, answered as the duplicate it is. */
+async function recorded(suite: number, key: string): Promise<IngestOutcome | null> {
+  const existing = await db
+    .selectFrom('test_runs')
+    .select(['id', 'passed', 'failed', 'skipped', 'muted_failures'])
+    .where('test_suite_id', '=', suite)
+    .where('external_key', '=', key)
+    .executeTakeFirst()
+
+  if (!existing)
+    return null
+
+  return {
+    ok: true,
+    reason: 'this run was already recorded',
+    runId: Number(existing.id),
+    duplicate: true,
+    verdict: Number(existing.failed) > 0 ? 'failed' : 'passed',
+    counts: {
+      passed: Number(existing.passed),
+      failed: Number(existing.failed),
+      skipped: Number(existing.skipped),
+      mutedFailures: Number(existing.muted_failures),
+    },
+  }
+}
+
 /** The slug a suite name becomes, in one place so the row and the webhook agree. */
 function slugOfSuite(name: string): string {
   const trimmed = String(name ?? '').trim() || 'default'
@@ -384,11 +472,11 @@ async function suiteFor(repositoryId: number, slug: string): Promise<number> {
  * still exists - which is the history somebody is about to make a decision
  * from.
  */
-async function testFor(suiteId: number, repositoryId: number, scope: string, name: string): Promise<{ id: number, state: string }> {
+async function testFor(suiteId: number, repositoryId: number, scope: string, name: string, client: typeof db = db): Promise<{ id: number, state: string }> {
   const cleanScope = String(scope ?? '').slice(0, 500)
   const cleanName = String(name ?? '').slice(0, 500) || 'a test'
 
-  const existing = await db
+  const existing = await client
     .selectFrom('managed_tests')
     .select(['id', 'state'])
     .where('test_suite_id', '=', suiteId)
@@ -399,7 +487,7 @@ async function testFor(suiteId: number, repositoryId: number, scope: string, nam
   if (existing)
     return { id: Number(existing.id), state: String(existing.state) }
 
-  const created = await db
+  const created = await client
     .insertInto('managed_tests')
     .values({ test_suite_id: suiteId, repository_id: repositoryId, scope: cleanScope, name: cleanName, state: 'enabled' })
     .returning(['id'])

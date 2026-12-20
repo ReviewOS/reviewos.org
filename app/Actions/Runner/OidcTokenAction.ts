@@ -5,6 +5,8 @@ import { claimsFor, mintOidcToken, TOKEN_TTL_SECONDS } from '../Workflow/oidc'
 import { authenticateJob, refuseJobCredential } from './authenticate'
 import { protocolOf, refuseProtocol, runnerJson } from './gate'
 import { isNotFalse } from '../Support/sql'
+import { idTokenGrant } from './idToken'
+import { oidcIssuer } from '../Api/issuer'
 
 /**
  * A short-lived token a job can present to a cloud instead of a stored key.
@@ -47,7 +49,7 @@ export default new Action({
         },
       },
     },
-    403: { description: 'An untrusted run - a fork\'s pull request - gets no identity token.' },
+    403: { description: 'An untrusted run - a fork\'s pull request - gets no identity token, and neither does a job whose permissions are declared without `id-token: write`.' },
     426: { description: 'This runner speaks a protocol version the server does not.' },
     401: { description: 'No job credential, or one this instance does not recognise.' },
   },
@@ -65,7 +67,7 @@ export default new Action({
 
     const job = await db
       .selectFrom('workflow_jobs')
-      .select(['id', 'workflow_run_id', 'settings'])
+      .select(['id', 'workflow_run_id', 'job_id', 'settings'])
       .where('id', '=', held.jobId)
       .executeTakeFirst()
 
@@ -92,6 +94,8 @@ export default new Action({
         'repositories.owner_id as owner_id',
         'workflows.name as workflow',
         'workflows.path as workflow_path',
+        'workflow_runs.workflow_version_id as workflow_version_id',
+        'workflow_versions.permissions as permissions',
       ])
       .where('workflow_runs.id', '=', Number(job.workflow_run_id))
       .executeTakeFirst()
@@ -102,6 +106,27 @@ export default new Action({
     if (!isNotFalse(run.trusted)) {
       return runnerJson({
         error: 'An untrusted run gets no identity token. A fork\'s pull request stays untrusted until somebody with write access approves the exact commit.',
+      }, 403)
+    }
+
+    /*
+     * `id-token: write`, when the job's permissions say anything at all.
+     *
+     * The same two blocks the job's API token is minted from at claim - the
+     * job's own, else the workflow's - so one file cannot mean two things to
+     * two credentials. See `idTokenGrant` for why a workflow that declares no
+     * permissions is still answered.
+     */
+    const definition: any = await db
+      .selectFrom('workflow_version_jobs')
+      .select(['permissions'])
+      .where('workflow_version_id', '=', Number(run.workflow_version_id))
+      .where('job_id', '=', String(job.job_id ?? ''))
+      .executeTakeFirst()
+
+    if (idTokenGrant(run.permissions, definition?.permissions ?? null) === 'refused') {
+      return runnerJson({
+        error: 'This job\'s permissions do not include id-token: write. Add it to the job\'s permissions, or the workflow\'s, to ask for an identity token.',
       }, 403)
     }
 
@@ -122,11 +147,11 @@ export default new Action({
        * Taken from the request rather than a setting, so an instance behind a
        * proxy issues tokens naming the address the world actually uses.
        */
-      issuer: issuerOf(request),
+      issuer: oidcIssuer(),
       // The value the other side insists on. `sts.amazonaws.com` for AWS,
       // and the instance's own URL when nobody said - a token with no audience
       // is one any service could be persuaded to accept.
-      audience: String(request.get('audience') ?? '').trim() || issuerOf(request),
+      audience: String(request.get('audience') ?? '').trim() || oidcIssuer(),
       repository,
       owner: String(owner?.handle ?? 'unknown'),
       visibility: String(run.visibility ?? 'private'),
@@ -154,20 +179,6 @@ export default new Action({
     })
   },
 })
-
-/** Where this instance is, as the caller reached it. */
-function issuerOf(request: RequestInstance): string {
-  const url = String(request?.url ?? '')
-
-  try {
-    const parsed = new URL(url)
-
-    return `${parsed.protocol}//${parsed.host}`
-  }
-  catch {
-    return 'http://localhost:3000'
-  }
-}
 
 /** The environment a job named, which makes the subject more specific. */
 function environmentOf(settings: unknown): string | null {

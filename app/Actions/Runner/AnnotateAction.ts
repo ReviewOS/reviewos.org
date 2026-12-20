@@ -3,6 +3,7 @@ import { db } from '@stacksjs/database'
 import { schema } from '@stacksjs/validation'
 import { authenticateJob, refuseJobCredential } from './authenticate'
 import { protocolOf, refuseProtocol, runnerJson } from './gate'
+import { WORKFLOW_PROVIDER } from '../Checks/provider'
 
 /**
  * What a job's steps said about the code, on the lines they said it about.
@@ -46,7 +47,8 @@ export default new Action({
       },
     },
     401: { description: 'The job token is not one this instance issued, or the job is not running.' },
-    409: { description: 'The runner speaks a protocol version this server does not.' },
+    409: { description: 'Another reporter owns a check under that context on this commit. A job annotates only the checks its workflows made.' },
+    426: { description: 'The runner speaks a protocol version this server does not.' },
   },
 
   async handle(request: RequestInstance) {
@@ -106,13 +108,34 @@ export default new Action({
     const context = String(request.get('context') ?? '').trim().slice(0, 200)
     const name = context || String(job.name ?? job.job_id ?? 'job')
 
-    const existing = await db
+    /*
+     * Only a check this instance's own workflows made, never one somebody
+     * else reported.
+     *
+     * The name is the job's to choose, and it used to find whatever check on
+     * the commit carried it: a job could name an external system's check - a
+     * required one, a security scan - and replace its summary and annotations
+     * with its own. A check another reporter owns is refused rather than
+     * shadowed with a second row of the same name, because the newest report
+     * under a name is the one a merge reads.
+     */
+    const named: any[] = await db
       .selectFrom('check_runs')
-      .select(['id'])
+      .select(['id', 'provider'])
       .where('repository_id', '=', Number(run.repository_id))
       .where('head_sha', '=', String(run.head_sha))
       .where('name', '=', name)
-      .executeTakeFirst()
+      .orderBy('id', 'asc')
+      .execute()
+
+    if (named.some(row => String(row.provider ?? '') !== WORKFLOW_PROVIDER)) {
+      return runnerJson({
+        error: `Another reporter already owns the ${name} check on this commit`,
+        fix: 'Annotate under a context of your own, for example the name of the tool that found these.',
+      }, 409)
+    }
+
+    const existing = named[0]
 
     const checkRunId = existing
       ? Number(existing.id)
@@ -192,7 +215,7 @@ async function createCheck(repositoryId: number, headSha: string, name: string, 
       summary: summary || null,
       // The workflow that produced it, so a reader can tell a check reported by
       // this instance's own runner from one an external system pushed.
-      provider: 'workflow',
+      provider: WORKFLOW_PROVIDER,
     })
     .returning(['id'])
     .executeTakeFirst()

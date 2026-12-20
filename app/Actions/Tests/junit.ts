@@ -28,6 +28,7 @@
  */
 
 import type { IngestExecution } from './ingest'
+import { MAX_EXECUTIONS } from './ingest'
 
 export interface JunitReport {
   ok: boolean
@@ -38,8 +39,6 @@ export interface JunitReport {
 /** A ceiling on how much of somebody else's file this will read. */
 const MAX_LENGTH = 20_000_000
 
-/** And on how many results one report may carry. */
-const MAX_EXECUTIONS = 50_000
 
 export function parseJunit(source: string): JunitReport {
   const text = String(source ?? '')

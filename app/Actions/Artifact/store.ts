@@ -27,6 +27,7 @@ import {
   withinCeilings,
 } from './storage'
 import { rescue } from '@stacksjs/error-handling'
+import { isUniqueViolation } from '../Support/unique'
 
 export interface StoreInput {
   runId: number
@@ -56,8 +57,8 @@ export type StoreOutcome =
   | { ok: false, reason: string, status: number }
 
 /** Everything one run already holds, which the per-run ceiling is measured against. */
-export async function runArtifactBytes(runId: number): Promise<number> {
-  const rows = await db
+export async function runArtifactBytes(runId: number, client: any = db): Promise<number> {
+  const rows: Array<{ size_bytes: unknown }> = await client
     .selectFrom('workflow_artifacts')
     .select(['size_bytes'])
     .where('workflow_run_id', '=', runId)
@@ -70,6 +71,8 @@ export async function storeArtifact(input: StoreInput): Promise<StoreOutcome> {
   const name = artifactName(input.name)
   const size = input.bytes.byteLength
 
+  // A first look, so an upload that cannot fit is refused before it is scanned
+  // and written. The decision that counts is made again under the run's lock.
   const held = await runArtifactBytes(input.runId)
   const room = withinCeilings(size, held)
 
@@ -87,31 +90,10 @@ export async function storeArtifact(input: StoreInput): Promise<StoreOutcome> {
    * already hold means two people have different files with one name and no way
    * to tell.
    */
-  const existing = await db
-    .selectFrom('workflow_artifacts')
-    .select(['id', 'digest', 'size_bytes', 'expires_at'])
-    .where('workflow_run_id', '=', input.runId)
-    .where('name', '=', name)
-    .executeTakeFirst()
+  const existing = await namedArtifact(input.runId, name)
 
-  if (existing) {
-    if (String(existing.digest) === digest) {
-      return {
-        ok: true,
-        id: Number(existing.id),
-        digest,
-        size: Number(existing.size_bytes) || size,
-        expiresAt: String(existing.expires_at ?? ''),
-        duplicate: true,
-      }
-    }
-
-    return {
-      ok: false,
-      reason: `This run already has an artifact called ${name}, with different content. Upload it under another name.`,
-      status: 409,
-    }
-  }
+  if (existing)
+    return sameNameAnswer(existing, name, digest, size)
 
   const repositoryId = input.repositoryId ?? (Number((await db
     .selectFrom('workflow_runs')
@@ -144,22 +126,69 @@ export async function storeArtifact(input: StoreInput): Promise<StoreOutcome> {
 
   const retention = expiresAt({ requestedDays: input.retentionDays ?? null, now: input.now })
 
-  const created = await db
-    .insertInto('workflow_artifacts')
-    .values({
-      workflow_run_id: input.runId,
-      repository_id: repositoryId,
-      workflow_job_id: input.jobId ?? null,
-      name,
-      digest,
-      blob_key: written.key,
-      size_bytes: size,
-      content_type: String(input.contentType ?? '').slice(0, 150) || 'application/octet-stream',
-      expires_at: retention.at,
-      runner_id: input.runnerId ? String(input.runnerId).slice(0, 100) : null,
+  /*
+   * The run's total, measured and added to as one step.
+   *
+   * The check above is a read, and a matrix uploading in parallel had every
+   * job read the same total, find room, and insert - so a run could end well
+   * past its ceiling. Locking the run row first makes the uploads take turns
+   * at this one statement: the second reads the total the first just wrote.
+   * A no-op update is the lock, since it takes a row lock on both engines
+   * without `FOR UPDATE`.
+   */
+  const refused = new Error('the run is over its artifact ceiling')
+  let ceiling = ''
+  let created: any
+
+  try {
+    created = await db.transaction(async (handle: unknown) => {
+      const tx: any = handle
+
+      await tx.updateTable('workflow_runs').set({ id: input.runId }).where('id', '=', input.runId).execute()
+
+      const room = withinCeilings(size, await runArtifactBytes(input.runId, tx))
+      if (!room.ok) {
+        ceiling = room.reason
+        throw refused
+      }
+
+      return await tx
+        .insertInto('workflow_artifacts')
+        .values({
+          workflow_run_id: input.runId,
+          repository_id: repositoryId,
+          workflow_job_id: input.jobId ?? null,
+          name,
+          digest,
+          blob_key: written.key,
+          size_bytes: size,
+          content_type: String(input.contentType ?? '').slice(0, 150) || 'application/octet-stream',
+          expires_at: retention.at,
+          runner_id: input.runnerId ? String(input.runnerId).slice(0, 100) : null,
+        })
+        .returning(['id'])
+        .executeTakeFirst()
     })
-    .returning(['id'])
-    .executeTakeFirst()
+  }
+  catch (error) {
+    if (error === refused)
+      return { ok: false, reason: ceiling, status: 413 }
+
+    /*
+     * Two uploads of one name at once: both found the name free, and the
+     * unique index let one in. This one gets the answer it would have had a
+     * moment later - a duplicate if the bytes match, a conflict if they do not
+     * - rather than a 500.
+     */
+    if (!isUniqueViolation(error))
+      throw error
+
+    const winner = await namedArtifact(input.runId, name)
+    if (!winner)
+      throw error
+
+    return sameNameAnswer(winner, name, digest, size)
+  }
 
   return {
     ok: true,
@@ -168,6 +197,36 @@ export async function storeArtifact(input: StoreInput): Promise<StoreOutcome> {
     size,
     expiresAt: retention.at,
     duplicate: false,
+  }
+}
+
+/** The artifact this run already holds under a name, if any. */
+async function namedArtifact(runId: number, name: string): Promise<any> {
+  return await db
+    .selectFrom('workflow_artifacts')
+    .select(['id', 'digest', 'size_bytes', 'expires_at'])
+    .where('workflow_run_id', '=', runId)
+    .where('name', '=', name)
+    .executeTakeFirst()
+}
+
+/** What an upload under a name already taken is told: the same file, or a conflict. */
+function sameNameAnswer(existing: any, name: string, digest: string, size: number): StoreOutcome {
+  if (String(existing.digest) === digest) {
+    return {
+      ok: true,
+      id: Number(existing.id),
+      digest,
+      size: Number(existing.size_bytes) || size,
+      expiresAt: String(existing.expires_at ?? ''),
+      duplicate: true,
+    }
+  }
+
+  return {
+    ok: false,
+    reason: `This run already has an artifact called ${name}, with different content. Upload it under another name.`,
+    status: 409,
   }
 }
 
