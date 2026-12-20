@@ -1,10 +1,9 @@
 import type { GitRepositoryRow } from '../Git/access'
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
-import { canOnRepository } from '../../Permissions'
-import { permissionOn } from '../Git/access'
 import { authorizeRepository } from '../Repo/authorize'
 import { mayRequestReview, requestReview } from './review-requests'
+import { userMayReadRepository } from './reviewerAccess'
 
 /**
  * Ask a user or a team for a review.
@@ -188,23 +187,5 @@ async function reviewerCanRead(
       && Number(team.organization_id) === Number(repository.owner_id)
   }
 
-  // Checked before the permission call, because a public repository is readable
-  // by anyone and would otherwise say yes to a user id that does not exist.
-  const reviewer = await db
-    .selectFrom('users')
-    .select(['id'])
-    .where('id', '=', reviewerId)
-    .executeTakeFirst()
-
-  if (!reviewer)
-    return false
-
-  const grants = await permissionOn(repository, reviewerId)
-
-  return canOnRepository({
-    userId: reviewerId,
-    visibility: repository.visibility,
-    ownerUserId: repository.owner_type === 'user' ? repository.owner_id : null,
-    ...grants,
-  }, 'repository:read')
+  return await userMayReadRepository(reviewerId, repository)
 }

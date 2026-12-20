@@ -18,6 +18,7 @@
  */
 
 import { portable } from '../Support/sql'
+import { readableRepositoryIds } from './reviewerAccess'
 
 /** One pull request in somebody's queue. */
 export interface QueueEntry {
@@ -185,20 +186,27 @@ export async function outstandingRequestCount(userId: number): Promise<number> {
   if (!Number.isInteger(userId) || userId <= 0)
     return 0
 
+  // Counted per repository, so the ones this person can no longer read can be
+  // left out: the badge must agree with the list, which leaves them out too.
   const rows = await db.unsafe(
-    portable(`SELECT COUNT(DISTINCT "p"."id") AS "waiting"
+    portable(`SELECT "p"."repository_id" AS "repository_id", COUNT(DISTINCT "p"."id") AS "waiting"
     FROM "pull_request_reviewers" "r"
     JOIN "pull_requests" "p" ON "p"."id" = "r"."pull_request_id"
     WHERE "r"."reviewer_type" = 'user'
       AND "r"."reviewer_id" = $1
       AND "r"."responded_at" IS NULL
       AND "p"."state" = 'open'
-      AND NOT "p"."draft"`),
+      AND NOT "p"."draft"
+    GROUP BY "p"."repository_id"`),
     [userId],
   ).execute()
 
-  const first = Array.isArray(rows) ? rows[0] : undefined
-  return Number(first?.waiting ?? 0)
+  const counted = Array.isArray(rows) ? rows : []
+  const readable = await readableRepositoryIds(userId, counted.map((row: any) => Number(row.repository_id)))
+
+  return counted
+    .filter((row: any) => readable.has(Number(row.repository_id)))
+    .reduce((total: number, row: any) => total + Number(row.waiting ?? 0), 0)
 }
 
 /**
@@ -262,6 +270,7 @@ async function queueRows(scope: { reviewerId?: number, authorId?: number }): Pro
       "p"."number" AS "number",
       "p"."title" AS "title",
       "p"."draft" AS "draft",
+      "p"."repository_id" AS "repository_id",
       MIN("r"."created_at") AS "waiting_since",
       "repo"."name" AS "repository",
       COALESCE("owner"."handle", "org"."handle") AS "owner",
@@ -279,12 +288,23 @@ async function queueRows(scope: { reviewerId?: number, authorId?: number }): Pro
     WHERE ${predicate}
       AND "r"."responded_at" IS NULL
       AND "p"."state" = 'open'
-    GROUP BY "p"."id", "p"."number", "p"."title", "p"."draft", "repo"."name", "owner"."handle", "org"."handle", "author"."handle"
+    GROUP BY "p"."id", "p"."number", "p"."title", "p"."draft", "p"."repository_id", "repo"."name", "owner"."handle", "org"."handle", "author"."handle"
     ORDER BY MIN("r"."created_at") ASC`),
     [id],
   ).execute()
 
-  return (Array.isArray(rows) ? rows : []).map((row: any): QueueEntry => ({
+  /*
+   * Only pull requests in repositories this person can still read.
+   *
+   * A request outlives the access it was made under: nothing deletes it when a
+   * collaborator is removed or a repository goes private. The queue listed them
+   * anyway, so somebody removed from a private repository kept seeing the title
+   * of every pull request they had been asked to review there.
+   */
+  const listed = Array.isArray(rows) ? rows : []
+  const readable = await readableRepositoryIds(id, listed.map((row: any) => Number(row.repository_id)))
+
+  return listed.filter((row: any) => readable.has(Number(row.repository_id))).map((row: any): QueueEntry => ({
     pullRequestId: Number(row.pull_request_id),
     number: Number(row.number),
     title: String(row.title ?? ''),

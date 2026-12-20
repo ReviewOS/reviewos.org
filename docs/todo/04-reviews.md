@@ -1003,3 +1003,4 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] A merge refuses when the head branch has moved past the pull request, and deletes the head branch only if it still points at what was merged
 - [x] A late or retried push job cannot move a pull request back to an older head
 - [x] A review thread on the base side stays on its base line when the branch moves, and thread tracking reads at most 16 MB of diff per older head
+- [x] CODEOWNERS asks only people who can read the repository, and the review queue and its badge leave out repositories the person can no longer read

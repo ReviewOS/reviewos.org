@@ -353,4 +353,27 @@ describe('CODEOWNERS on open', () => {
     expect(id).toBeGreaterThan(0)
     expect(asked).toEqual([])
   })
+  /*
+   * `CODEOWNERS` keeps naming people after they lose access. Asking them put
+   * the pull request's title in their review queue and notifications for a
+   * repository they can no longer open.
+   */
+  test('an owner who cannot read the repository is not asked', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    await git(created.diskPath, 'branch', 'touch-docs-private', 'touch-docs')
+    await db.updateTable('repositories').set({ visibility: 'private' }).where('id', '=', created.repositoryId).execute()
+
+    try {
+      const { id, asked } = await open('touch-docs-private', 'Revise the guide, privately')
+
+      expect(id).toBeGreaterThan(0)
+      expect(asked).toEqual([])
+    }
+    finally {
+      await db.updateTable('repositories').set({ visibility: 'public' }).where('id', '=', created.repositoryId).execute()
+    }
+  })
 })

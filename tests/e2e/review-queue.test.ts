@@ -265,4 +265,32 @@ describe('the review queue', () => {
 
     expect(queue.waitingOnOthers).toEqual([])
   })
+
+  /*
+   * A request outlives the access it was made under. When the repository went
+   * private the queue kept listing its pull requests, title and all, to a
+   * reviewer who could no longer open them; the badge kept counting them.
+   */
+  test('a repository the reviewer can no longer read drops out of the queue and the count', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    const { outstandingRequestCount, reviewQueue } = await import('../../app/Actions/Pull/queue')
+
+    expect(await outstandingRequestCount(created.reviewerId)).toBeGreaterThan(0)
+
+    await db.updateTable('repositories').set({ visibility: 'private' }).where('id', '=', created.repositoryId).execute()
+    try {
+      const queue = await reviewQueue(created.reviewerId, Date.now())
+      expect(queue.waitingOnYou).toEqual([])
+      expect(await outstandingRequestCount(created.reviewerId)).toBe(0)
+
+      // The author owns the repository, so their half still shows it.
+      expect((await reviewQueue(created.authorId, Date.now())).waitingOnOthers.length).toBeGreaterThan(0)
+    }
+    finally {
+      await db.updateTable('repositories').set({ visibility: 'public' }).where('id', '=', created.repositoryId).execute()
+    }
+  })
 })

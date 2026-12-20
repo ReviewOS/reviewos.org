@@ -22,6 +22,7 @@ import { allocateNumber } from '../Repo/authorize'
 import { codeownersFor, ownersForPaths, resolveOwners } from './codeowners'
 import { rescue } from '@stacksjs/error-handling'
 import { mentionedUserIds } from '../../Notifications/mentions'
+import { userMayReadRepository } from './reviewerAccess'
 import { BODY_TOO_LONG, bodyTooLong } from '../Markdown/limits'
 
 export interface OpenPullRequestInput {
@@ -295,9 +296,24 @@ async function requestCodeOwners(options: {
 
     const people = await resolveOwners(named)
 
+    /*
+     * Only people who can read the repository. `CODEOWNERS` is a file, and it
+     * keeps naming somebody after they lose access - removed as a collaborator,
+     * left the organization. Asking them anyway put every new pull request's
+     * title in their review queue and their notifications.
+     */
+    const readable = new Set<number>()
+    const repository = await db.selectFrom('repositories').selectAll().where('id', '=', options.repositoryId).executeTakeFirst()
+    if (repository) {
+      for (const person of people) {
+        if (await userMayReadRepository(person.id, repository as any))
+          readable.add(person.id)
+      }
+    }
+
     const asked: string[] = []
     for (const person of people) {
-      if (person.id === options.authorId)
+      if (person.id === options.authorId || !readable.has(person.id))
         continue
 
       await db.insertInto('pull_request_reviewers').values({
