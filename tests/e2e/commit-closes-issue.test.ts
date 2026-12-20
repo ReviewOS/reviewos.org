@@ -105,8 +105,13 @@ async function pushCommit(message: string, file: string): Promise<void> {
   // and reports success having done nothing. Which is exactly what this test
   // did before, while appearing to pass on a close the repository's real
   // post-receive hook had raced it to.
+  await runPushJob(`${before} ${after} refs/heads/main`)
+}
+
+/** Run the job post-receive dispatches, for one `<before> <after> <ref>` line. */
+async function runPushJob(line: string): Promise<void> {
   const { parseRefUpdates } = await import('../../app/Actions/Git/push')
-  const updates = parseRefUpdates(`${before} ${after} refs/heads/main`)
+  const updates = parseRefUpdates(line)
 
   const { default: ProcessPushJob } = await import('../../app/Jobs/ProcessPushJob')
   const result: any = await ProcessPushJob.handle({ gitDir: created.diskPath, updates })
@@ -174,6 +179,7 @@ beforeAll(async () => {
     issues.cross = await openIssue(106, 'named by another repository')
     issues.multi1 = await openIssue(107, 'first of two in one message')
     issues.multi2 = await openIssue(108, 'second of two in one message')
+    await openIssue(109, 'fixed on a branch before it is merged')
 
     available = true
   }
@@ -282,5 +288,30 @@ describe('and a commit that does not say so leaves the issue alone', () => {
     // push should be able to do quietly.
     await pushCommit('closes other-owner/other-repo#106', 'g.txt')
     expect(await stateOf(106)).toBe('open')
+  })
+
+})
+
+describe('a closing keyword pushed to another branch', () => {
+  test('closes nothing until the commit reaches the default branch', async () => {
+    if (!available)
+      return
+
+    // A work-in-progress commit saying `fixes #109` is a proposal. Closing the
+    // issue when it was pushed, before review or merge, is what this did.
+    const work = join(created.temp, 'work')
+    const mainBefore = await git(work, 'rev-parse', 'HEAD')
+    writeFileSync(join(work, 'h.txt'), 'the fix\n')
+    await git(work, 'add', '.')
+    await git(work, 'commit', '-m', 'fixes #109')
+    const commit = await git(work, 'rev-parse', 'HEAD')
+
+    await git(work, 'push', created.diskPath, 'HEAD:refs/heads/feature-109')
+    await runPushJob(`${'0'.repeat(40)} ${commit} refs/heads/feature-109`)
+    expect(await stateOf(109)).toBe('open')
+
+    await git(work, 'push', created.diskPath, 'main')
+    await runPushJob(`${mainBefore} ${commit} refs/heads/main`)
+    expect(await stateOf(109)).toBe('closed')
   })
 })

@@ -70,7 +70,11 @@ export default new Job({
       branches.filter(update => update.change !== 'deleted').map(update => update.name),
     )
     const commits = await collectCommits(gitDir, branches)
-    const closed = owner ? await actOnCommitMessages(repository, owner, commits) : []
+    // Closing keywords count only once a commit reaches the default branch.
+    // `fixes #12` on a work-in-progress branch used to close issue 12 before
+    // anybody had reviewed or merged anything.
+    const landed = new Set((await collectCommits(gitDir, branches.filter(update => update.name === defaultBranch))).map(commit => commit.sha))
+    const closed = owner ? await actOnCommitMessages(repository, owner, commits, landed) : []
 
     // Emitted last, so a listener that reads the repository sees it as this
     // push left it rather than as it was halfway through. A listener that
@@ -519,8 +523,9 @@ export function parseLog(stdout: string): Array<[string, string]> {
  * job existing:
  *
  * - **Closing keywords.** `fixes #12` in a pushed commit closes issue 12, on
- *   the same terms a merged pull request closes one: this repository only, and
- *   issues only.
+ *   the same terms a merged pull request closes one: this repository only,
+ *   issues only, and only for a commit that reached the default branch (in
+ *   `landed`). A commit on any other branch is a proposal, not a fix.
  * - **Cross references.** `#12` in a commit message records an entry on issue
  *   12, so somebody reading it can see the commit that was about it.
  *
@@ -530,10 +535,11 @@ export function parseLog(stdout: string): Array<[string, string]> {
  * words in somebody's mouth. The entry is recorded with no actor, which reads
  * as the repository having done it - which is what happened.
  */
-async function actOnCommitMessages(
+export async function actOnCommitMessages(
   repository: any,
   owner: string,
   commits: PushedCommit[],
+  landed: ReadonlySet<string>,
 ): Promise<number[]> {
   if (commits.length === 0)
     return []
@@ -546,6 +552,9 @@ async function actOnCommitMessages(
       continue
 
     await recordCommitReferences(Number(repository.id), commit.sha, commit.message)
+
+    if (!landed.has(commit.sha))
+      continue
 
     for (const target of closingTargets(commit.message, scope)) {
       const done = await closeIssue(Number(repository.id), target.number, commit.sha)
