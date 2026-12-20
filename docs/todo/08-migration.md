@@ -300,3 +300,4 @@ step in a migration.
 Fixes from the second whole-codebase audit, each with a test that failed before it.
 
 - [x] `buddy import:git` refuses a destination that already exists on disk, rather than deleting it when the clone fails
+- [x] A private repository imports its history: the import's token reaches git as an `Authorization` header through git's environment, never in the URL or on the command line, and the clone is built beside its destination and renamed into place so an interrupted one is never taken for complete

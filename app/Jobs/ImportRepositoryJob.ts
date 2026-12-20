@@ -1,5 +1,6 @@
 import { Job } from '@stacksjs/queue'
-import { mkdir, rm } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, rename, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import process from 'node:process'
 import type { ExternalAuthor, LocalAccount } from '../Actions/Import/attribution'
@@ -8,9 +9,11 @@ import type { ForgeKind, ImportSource } from '../Actions/Import/forges'
 import { cloneUrl, FORGES, importToken, pullNumber } from '../Actions/Import/forges'
 import type { ImportProgress, ImportStage } from '../Actions/Import/plan'
 import { describeProgress, emptyProgress, isFinished, nextStage, noteProblem, record, summarize } from '../Actions/Import/plan'
-import { mirrorClone, runGit } from '../Actions/Git/git'
+import { initBare, MIRROR_CLONE_TIMEOUT_MS, runGit } from '../Actions/Git/git'
+import { connectSharedHooks } from '../Actions/Git/sharedHooks'
 import { repositoryPath } from '../Actions/Git/storage'
 import { buildThreads, mapIssue, mapLabel, mapPull, mapReviewComment, onlyIssues } from '../Actions/Mirror/github'
+import { credentialedRemote } from '../Actions/Mirror/credentials'
 import { GitHubClient } from '../Actions/Mirror/github-client'
 import { issueRow, pullNumberOf, pullRow, reviewCommentRow, threadRow } from '../Actions/Mirror/metadata'
 import { advanceIssueCounter, recountComments, recountOpenIssues } from '../Actions/Repo/counters'
@@ -102,7 +105,7 @@ export default new Job({
     await report(operationId, progress)
 
     try {
-      await runStage(progress, { client, owner, name, repositoryId, claims, forge, source: payload?.source, baseUrl: String(payload?.baseUrl ?? '') || undefined })
+      await runStage(progress, { client, owner, name, repositoryId, claims, forge, token, source: payload?.source, baseUrl: String(payload?.baseUrl ?? '') || undefined })
     }
     catch (error) {
       /*
@@ -143,6 +146,12 @@ interface StageContext {
   repositoryId: number
   claims: Map<string, string>
   forge: ForgeKind
+  /**
+   * The import's token, for git as well as the API. A private repository's
+   * history is behind the same credential as its issues, and a clone without
+   * it fails on the first request.
+   */
+  token?: string | null
   source: string
   /** The forge's API base, as the command resolved it; the clone host is derived from it. */
   baseUrl?: string
@@ -189,14 +198,22 @@ async function skip(): Promise<void> {}
 /**
  * The repository itself, before anything else.
  *
- * `--mirror` rather than `--bare`: it brings every ref, including tags and the
- * remote's own branches, which is what makes the result a copy rather than a
- * snapshot of the default branch. It also sets the remote as a mirror, so the
- * `origin` config is removed afterwards - an imported repository is *ours* now,
- * and leaving a remote pointing at GitHub is how somebody later pushes a local
- * change back to a repository they thought they had left.
+ * Every ref, including tags and the remote's own branches, which is what makes
+ * the result a copy rather than a snapshot of the default branch - what
+ * `clone --mirror` brings, fetched into a fresh bare repository by URL so that
+ * no `origin` is ever configured. An imported repository is *ours* now, and a
+ * remote pointing at GitHub is how somebody later pushes a local change back to
+ * a repository they thought they had left.
+ *
+ * Not `clone --mirror` itself, because the clone has to authenticate. It was a
+ * bare URL with prompts disabled, so a private repository - the reason most
+ * people migrate at all - failed with "could not read Username" while the
+ * import's token sat in the API client. `runGit` takes an environment, which is
+ * how the token reaches git here without being on its command line, and a
+ * clone cannot go through `runGit` (it prepends `--git-dir`, which a clone
+ * reads as its destination).
  */
-async function importGit(progress: ImportProgress, context: StageContext): Promise<void> {
+export async function importGit(progress: ImportProgress, context: StageContext): Promise<void> {
   const row = await db
     .selectFrom('repositories')
     .select(['disk_path', 'name', 'owner_type', 'owner_id'])
@@ -213,6 +230,7 @@ async function importGit(progress: ImportProgress, context: StageContext): Promi
     throw new Error('the repository name does not resolve to a safe path')
 
   const path = resolved.path!
+  const label = `${handle}/${String(row.name)}`
 
   // Already cloned. The stage is re-entrant because a resumed import re-runs
   // whichever stage it was in, and re-cloning would throw away anything pushed
@@ -220,6 +238,9 @@ async function importGit(progress: ImportProgress, context: StageContext): Promi
   const existing = await runGit(path, ['rev-parse', '--git-dir'])
 
   if (existing.ok) {
+    // Connected here too: an import that cloned before this step existed, or
+    // was interrupted between the two, is repaired by being resumed.
+    await connectSharedHooks(path, label)
     record(progress, 'git', 0)
 
     return
@@ -229,24 +250,71 @@ async function importGit(progress: ImportProgress, context: StageContext): Promi
 
   // From the forge's own host. This was github.com for every forge, so a GitLab
   // import cloned github.com's same-named repository under GitLab's issues.
-  const remote = cloneUrl(context.forge, context.baseUrl, context.owner, context.name, process.env)
+  // The token goes in the environment and the URL stays bare; GitLab is the one
+  // forge that cares what the user name beside a token is.
+  const remote = credentialedRemote(
+    cloneUrl(context.forge, context.baseUrl, context.owner, context.name, process.env),
+    context.token,
+    context.forge === 'gitlab' ? 'oauth2' : 'x-access-token',
+  )
 
-  // `mirrorClone`, never `runGit`: `runGit` prepends `--git-dir`, which a clone
-  // reads as its destination, and its 30 second timeout would SIGKILL any
-  // non-trivial import mid-transfer.
-  const clone = await mirrorClone(remote, path)
+  /*
+   * Built beside its destination and renamed into place only once complete.
+   *
+   * The re-entrancy check above treats any repository at `path` as finished,
+   * and an init followed by a fetch is a window of minutes in which an
+   * interrupted worker would leave an empty repository there - which the
+   * resumed import would then accept as the clone. A rename is atomic, so
+   * `path` holds either nothing or the whole history. It also refuses to land
+   * on a directory that is already there, so nothing found at `path` is ever
+   * overwritten.
+   */
+  const staging = `${path}.importing-${randomUUID()}`
 
-  if (!clone.ok) {
-    // A half-written directory would make the re-entrancy check above think the
-    // clone succeeded, so it goes before the failure is reported.
-    await rm(path, { recursive: true, force: true }).catch(() => undefined)
+  try {
+    const init = await initBare(staging)
 
-    throw new Error(`git clone failed: ${clone.stderr.slice(0, 300)}`)
+    if (!init.ok)
+      throw new Error(`git init failed: ${init.stderr.slice(0, 300)}`)
+
+    // The remote's default branch, which `clone --mirror` would have read for
+    // us. First, because it is the cheap request: a credential that is wrong
+    // fails here rather than after a fetch has started.
+    const head = await runGit(staging, ['ls-remote', '--symref', remote.url, 'HEAD'], {
+      env: remote.env,
+      timeoutMs: 120_000,
+      priority: 'background',
+    })
+
+    if (!head.ok)
+      throw new Error(`git ls-remote failed: ${head.stderr.slice(0, 300)}`)
+
+    // Its 30 second default would SIGKILL any non-trivial import mid-transfer,
+    // so the budget is the one a mirror clone has.
+    const fetched = await runGit(staging, ['fetch', '--force', remote.url, '+refs/*:refs/*'], {
+      env: remote.env,
+      timeoutMs: MIRROR_CLONE_TIMEOUT_MS,
+      priority: 'background',
+    })
+
+    if (!fetched.ok)
+      throw new Error(`git clone failed: ${fetched.stderr.slice(0, 300)}`)
+
+    const symbolic = /^ref: (refs\/heads\/\S+)\tHEAD$/m.exec(head.stdout)
+
+    if (symbolic)
+      await runGit(staging, ['symbolic-ref', 'HEAD', symbolic[1]!])
+
+    await rename(staging, path)
+  }
+  catch (error) {
+    // Only the directory this run made, by the name it made it with.
+    await rm(staging, { recursive: true, force: true }).catch(() => undefined)
+
+    throw error
   }
 
-  // The remote goes. An imported repository is this instance's, and a remote
-  // pointing at GitHub is how somebody later pushes here and finds it upstream.
-  await runGit(path, ['remote', 'remove', 'origin'])
+  await connectSharedHooks(path, label)
 
   record(progress, 'git')
 }

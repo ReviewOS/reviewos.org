@@ -6,6 +6,7 @@
  */
 
 import { runGit } from '../Git/git'
+import { credentialedRemote } from './credentials'
 import { parseRefSnapshot, type RefSnapshot } from './sync'
 
 export interface FetchOutcome {
@@ -62,8 +63,12 @@ export function proposalRefspec(provider: string | null | undefined): string | n
  * because a mirror whose pull requests have no diff is a mirror of the half
  * this product does not exist for.
  *
- * The credential is passed by URL rather than written to disk: a token in a
- * config file is a token in every backup.
+ * The credential is never written to disk - a token in a config file is a
+ * token in every backup - and never put on git's command line either, where
+ * `ps` shows it to every account on the machine for the length of the fetch.
+ * A caller hands over the URL `authenticatedUrl` built; the credential is
+ * lifted out of it here and given to git through its environment. See
+ * `credentialedRemote`.
  */
 export async function fetchMirror(
   repositoryPath: string,
@@ -73,6 +78,7 @@ export async function fetchMirror(
   const before = await snapshotRefs(repositoryPath)
 
   const proposals = proposalRefspec(options.provider)
+  const remote = credentialedRemote(remoteUrl)
 
   const result = await runGit(
     repositoryPath,
@@ -81,7 +87,7 @@ export async function fetchMirror(
       '--prune',
       '--tags',
       '--force',
-      remoteUrl,
+      remote.url,
       '+refs/heads/*:refs/heads/*',
       '+refs/tags/*:refs/tags/*',
       ...(proposals ? [proposals] : []),
@@ -90,7 +96,7 @@ export async function fetchMirror(
     // so the ceiling is generous rather than tuned to the common case.
     // `background`: a fetch is a job, and the queue holds what the class
     // will not run yet.
-    { timeoutMs: options.timeoutMs ?? 15 * 60 * 1000, priority: 'background' },
+    { timeoutMs: options.timeoutMs ?? 15 * 60 * 1000, priority: 'background', env: remote.env },
   )
 
   if (!result.ok) {

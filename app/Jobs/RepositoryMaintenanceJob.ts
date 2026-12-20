@@ -1,10 +1,13 @@
 import { Job } from '@stacksjs/queue'
 import { log } from '@stacksjs/logging'
 import { readdir, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { runGit } from '../Actions/Git/git'
 import { repositoryPath } from '../Actions/Git/storage'
+import { blobStore } from '../Actions/Git/blobs'
+import type { BlobStore } from '../Actions/Git/blobs'
 import { ownerHandleFor } from '../Actions/Repo/owner'
+import { purgeRepositoryBlobs, readRetiredMarker, sweepRetiredLfs } from '../Actions/Repo/retiredData'
 import { DELETED_DIRECTORY } from '../Actions/Repo/settings'
 import { changedPathArguments, expiredRetirements, needsPacking, packArguments, RETENTION_DAYS } from '../Actions/Repo/retention'
 import { measure, recordSize } from '../Actions/Repo/size'
@@ -48,9 +51,14 @@ export default new Job({
     const dryRun = Boolean(payload?.dryRun)
 
     const packed = await packRepositories(dryRun)
-    const swept = await sweepDeletions(retentionDays, dryRun)
+    const store = await blobStore()
+    const swept = await sweepDeletions(retentionDays, dryRun, store)
+    // The large files of the same deletions, on the same window: they were
+    // moved to `lfs-deleted/` beside the bare repository and nothing removed
+    // them, so every deleted repository's LFS objects were kept for ever.
+    const lfs = await sweepRetiredLfs(store, { retentionDays, dryRun })
 
-    return { ok: true, ...packed, ...swept, retentionDays, dryRun }
+    return { ok: true, ...packed, ...swept, ...lfs, retentionDays, dryRun }
   },
 })
 
@@ -137,7 +145,7 @@ async function packRepositories(dryRun: boolean): Promise<{ examined: number, pa
  * bytes in here are the last copy of somebody's work, so anything unexpected is
  * a reason for a person to look rather than a reason to delete.
  */
-async function sweepDeletions(retentionDays: number, dryRun: boolean): Promise<{ removed: number, kept: number }> {
+async function sweepDeletions(retentionDays: number, dryRun: boolean, store: BlobStore): Promise<{ removed: number, kept: number }> {
   let removed = 0
   let kept = 0
 
@@ -147,29 +155,67 @@ async function sweepDeletions(retentionDays: number, dryRun: boolean): Promise<{
     if (!owner.isDirectory())
       continue
 
-    const ownerDirectory = join(DELETED_DIRECTORY, owner.name)
-    const entries = await readdir(ownerDirectory).catch(() => [])
-    const expired = expiredRetirements(entries, Date.now(), retentionDays)
-    const expiring = new Set(expired.map(entry => entry.directory))
-
-    kept += entries.length - expiring.size
-
-    for (const entry of expired) {
-      if (dryRun) {
-        removed += 1
-        continue
-      }
-
-      try {
-        await rm(join(ownerDirectory, entry.directory), { recursive: true, force: true })
-        removed += 1
-        log.info(`[maintenance] removed ${owner.name}/${entry.name}, deleted ${retentionDays}+ days ago`)
-      }
-      catch (error) {
-        log.warn(`[maintenance] could not remove ${entry.directory}: ${error}`)
-      }
-    }
+    const swept = await sweepRetiredOwner(join(DELETED_DIRECTORY, owner.name), { retentionDays, dryRun, store })
+    removed += swept.removed
+    kept += swept.kept
   }
 
   return { removed, kept }
+}
+
+/**
+ * One owner's retired repositories: the directory and what it kept elsewhere.
+ *
+ * Per owner, and exported, so the whole of what a retirement leaves behind can
+ * be exercised against one owner's directory without sweeping everybody's.
+ *
+ * The blobs go first and the directory second, and the order is the design.
+ * The marker that says which id the blobs are under lives in the directory, so
+ * removing the directory first and then failing on the blobs would orphan them
+ * with nothing left that names them. A blob that cannot be removed keeps the
+ * directory for another night instead.
+ */
+export async function sweepRetiredOwner(
+  ownerDirectory: string,
+  options: { retentionDays: number, dryRun?: boolean, store: BlobStore, nowMs?: number },
+): Promise<{ removed: number, kept: number, blobsRemoved: number }> {
+  let removed = 0
+  let blobsRemoved = 0
+
+  const entries = await readdir(ownerDirectory).catch(() => [])
+  const expired = expiredRetirements(entries, options.nowMs ?? Date.now(), options.retentionDays)
+  let kept = entries.length - expired.length
+
+  for (const entry of expired) {
+    if (options.dryRun) {
+      removed += 1
+      continue
+    }
+
+    const directory = join(ownerDirectory, entry.directory)
+
+    try {
+      const marker = await readRetiredMarker(directory)
+
+      if (marker) {
+        const purged = await purgeRepositoryBlobs(options.store, marker.repositoryId)
+        blobsRemoved += purged.removed
+
+        if (purged.failed > 0) {
+          kept += 1
+          log.warn(`[maintenance] kept ${entry.directory} for another night: ${purged.failed} of its stored objects could not be removed`)
+          continue
+        }
+      }
+
+      await rm(directory, { recursive: true, force: true })
+      removed += 1
+      log.info(`[maintenance] removed ${basename(ownerDirectory)}/${entry.name}, deleted ${options.retentionDays}+ days ago`)
+    }
+    catch (error) {
+      log.warn(`[maintenance] could not remove ${entry.directory}: ${error}`)
+    }
+  }
+
+  return { removed, kept, blobsRemoved }
 }

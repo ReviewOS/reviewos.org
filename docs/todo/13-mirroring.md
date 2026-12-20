@@ -413,6 +413,9 @@ the idempotence the checklist asks for rather than an assertion about it.
   other kind is skipped and reported rather than duplicated.
 - [x] **A mirror failure stored the upstream credential in its error.** It is redacted once, and
   that copy is what every consumer sees.
+- [x] **A mirror's token was on `git fetch`'s command line**, readable in `ps` by every account on
+  the machine for the length of the fetch. It is lifted out of the URL and given to git through its
+  environment (`credentialedRemote`).
 - [x] **Mirror sync told upstream #501 from a local #501 by number alone.** `issues` and
   `pull_requests` carry `external_id`, written by imports and mirrors from GitHub, GitLab and Gitea.
   The same id updates, a different one is a conflict, and a row from before the column is adopted

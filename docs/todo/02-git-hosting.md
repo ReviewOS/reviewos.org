@@ -993,3 +993,6 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] Custom Pages domains cannot claim the forge's own host or the Pages domain
 - [x] Pages can be enabled and published on MySQL: timestamps go through `dbTimestamp()`
 - [x] Changing a user or organization handle moves its repositories and LFS objects on disk, all or none, rather than leaving every repository unreachable
+- [x] Every way a repository arrives on disk points it at the shared hooks, through one helper (`app/Actions/Git/sharedHooks.ts`): imports, `buddy mirror:add`, profile pages and repositories a node rebuilds from the blob store ran no protection, no secret scan and no post-receive until the next deploy
+- [x] A fork carries its parent's LFS objects, copied into its own prefix, so the pointers it inherits no longer answer 404
+- [x] A deleted repository's blobs leave with it: retired LFS objects (`lfs-deleted/`) are swept on the repository retention window, and the pack cache, archive cache, write-ahead log and checkpoints under its id are removed when its retired directory is, from an id the delete writes beside the retired repository

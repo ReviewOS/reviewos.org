@@ -8,7 +8,7 @@ import { DEFAULT_LABELS } from '../Issue/labels'
 import { currentUser, organizationRoleOf, resolveOwner } from '../Identity/lookup'
 import { log } from '@stacksjs/logging'
 import { initBare } from '../Git/git'
-import { installHooks, useSharedHooks } from '../Git/hooks'
+import { connectSharedHooks } from '../Git/sharedHooks'
 import { repositoryPath } from '../Git/storage'
 import { writeInitialCommit } from './initialCommit'
 import { scaffoldFiles } from './scaffold'
@@ -176,9 +176,7 @@ export default new Action({
       // accepts pushes without it, and what is lost is the timeline entry
       // rather than the commits. A repository that exists with no history
       // recording beats no repository at all, and `buddy git:hooks` repairs it.
-      await installHooks()
-      if (!(await useSharedHooks(resolved.path!)))
-        log.warn(`[repo] could not point ${resolved.relative} at the shared hooks; pushes will not be recorded until this is repaired`)
+      await connectSharedHooks(resolved.path!, resolved.relative)
     }
     catch (error) {
       await db.deleteFrom('repositories').where('id', '=', repositoryId).execute()

@@ -23,6 +23,7 @@
 
 import { db } from '@stacksjs/database'
 import { initBare, runGit } from '../Git/git'
+import { connectSharedHooks } from '../Git/sharedHooks'
 import { repositoryPath } from '../Git/storage'
 import type { CommitAuthor } from '../Git/write'
 import { authorEnvironment } from '../Git/write'
@@ -77,6 +78,11 @@ export async function seedProfile(request: SeedRequest): Promise<SeedOutcome> {
     if (!created.ok)
       return { done: 'failed', repository: label, reason: created.stderr || 'git init --bare failed' }
   }
+
+  // Whether or not this run made it: the page is the first commit, and every
+  // edit after it is a push that the hooks have to see. On every deploy, so a
+  // profile made before this line existed is repaired by the next one.
+  await connectSharedHooks(diskPath, label)
 
   const repositoryId = await upsertRepository(resolved, name, diskPath)
 

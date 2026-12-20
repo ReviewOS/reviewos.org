@@ -14,15 +14,17 @@
  * repository is empty" rather than as "the credential never reached git". One
  * resolver here, used by both, is what stops the two drifting again.
  *
- * ## A token in a URL is a token in the error message
+ * ## A token in a URL is a token in the error message, and in `ps`
  *
- * git is handed the credential in the remote URL, because the alternative is
- * writing it into a config file where it lives in every backup. The cost is
- * that git prints that URL back in its own errors - and the mirror row stores
- * the last error, and the interface shows it. So `redact` exists and every path
- * that records a git failure goes through it. This is not hypothetical: the
- * usual first failure of a private mirror is a 403, and the message quoting it
- * would put a live token on a page.
+ * git was handed the credential in the remote URL, because the alternative
+ * looked like writing it into a config file where it lives in every backup.
+ * That put it in the process list for every account on the machine, and git
+ * printed the URL back in its own errors. `credentialedRemote` now moves it into
+ * git's environment instead, as a header, so neither the argument list nor the
+ * URL git quotes carries it. `redact` stays, and every path that records a git
+ * failure still goes through it, because the mirror row stores the last error
+ * and the interface shows it: a credential that reaches git's output by any
+ * route must not reach a page.
  */
 
 import process from 'node:process'
@@ -94,6 +96,82 @@ export function authenticatedUrl(remoteUrl: string, token: string | null): strin
   }
   catch {
     return url
+  }
+}
+
+/**
+ * A remote and the environment that authenticates git to it, with the
+ * credential in the environment and nowhere else.
+ *
+ * `authenticatedUrl` builds the URL a person would paste, and that URL used to
+ * go to git as an argument - where every account on the machine can read it in
+ * `ps`, for as long as a fetch of a large repository takes. An import did not
+ * even get that far: it cloned with the bare URL and prompts disabled, so every
+ * private repository failed with "could not read Username" while its token sat
+ * unused in the API client.
+ *
+ * So the credential is taken out of the URL (or taken from `token` when the URL
+ * has none) and handed to git as an `Authorization` header through
+ * `GIT_CONFIG_COUNT`, which git reads as command-line config without it being
+ * on any command line. The process environment is readable by its owner and
+ * root only, which is the same boundary the token already has in this
+ * process's own environment. Nothing is written to disk, so there is no file to
+ * clean up and none left behind by a crash.
+ *
+ * The header is scoped to the remote's origin (`http.<origin>/.extraHeader`),
+ * so it is not offered to a host the fetch is redirected to.
+ *
+ * Basic rather than Bearer, because Basic is the form every forge's git
+ * endpoint accepts a token in: GitHub and Gitea read the password and ignore
+ * the name, and GitLab wants `oauth2` as the name for a token. `ssh://` and
+ * local paths are returned unchanged with no environment: they do not speak
+ * HTTP, and a key authenticates them.
+ */
+export function credentialedRemote(
+  remoteUrl: string,
+  token?: string | null,
+  username: string = 'x-access-token',
+): { url: string, env: Record<string, string> } {
+  const url = String(remoteUrl ?? '')
+
+  if (!/^https?:\/\//i.test(url))
+    return { url, env: {} }
+
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  }
+  catch {
+    return { url, env: {} }
+  }
+
+  // Credentials somebody wrote into the URL win over the token, for the reason
+  // `authenticatedUrl` leaves them alone: whoever put them there knew which
+  // account this remote needs.
+  let user = decodeURIComponent(parsed.username)
+  let password = decodeURIComponent(parsed.password)
+
+  if (!user && !password) {
+    const secret = String(token ?? '').trim()
+    if (!secret)
+      return { url, env: {} }
+
+    user = username
+    password = secret
+  }
+
+  parsed.username = ''
+  parsed.password = ''
+
+  const basic = Buffer.from(`${user}:${password}`).toString('base64')
+
+  return {
+    url: parsed.toString(),
+    env: {
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: `http.${parsed.origin}/.extraHeader`,
+      GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
+    },
   }
 }
 

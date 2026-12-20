@@ -9,6 +9,7 @@ import { assetPathsOf, removeAssetBlobs } from '../Release/assets'
 import { repositoryPath } from '../Git/storage'
 import { authorizeRepository } from './authorize'
 import { recountForks } from './counters'
+import { markRetired } from './retiredData'
 import { sweepPolymorphic } from './polymorphic'
 import { retiredPath } from './settings'
 import { refuse, succeed } from '../Support/forge'
@@ -132,6 +133,7 @@ export default new Action({
       await recountForks(parentId)
 
     const to = resolve(retired)
+    let onDisk = true
 
     try {
       await mkdir(dirname(to), { recursive: true })
@@ -150,7 +152,21 @@ export default new Action({
           warning: `The repository was deleted, but its files could not be moved aside: ${error}`,
         }, 'Repository deleted')
       }
+      onDisk = false
     }
+
+    // Which id this was, written where the retention sweep will find it. Its
+    // caches and its write-ahead log are keyed by that id in the blob store,
+    // and once the row is gone nothing else can say which keys were its. Not
+    // fatal: a retired directory without it is swept as before, and only its
+    // blobs are left behind.
+    await markRetired(to, {
+      repositoryId: Number(repository.id),
+      owner,
+      name: repository.name,
+      deletedAt: new Date(retiredAt).toISOString(),
+      onDisk,
+    }).catch(() => undefined)
 
     // The large files are moved aside with it, beside nothing that serves
     // them. Left under `lfs/{owner}/{name}` they were never deleted at all, and

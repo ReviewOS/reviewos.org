@@ -6,6 +6,7 @@ import process from 'node:process'
 // a buddy command does not run through the preloader that injects those.
 import { db } from '@stacksjs/database'
 import { initBare } from '../Actions/Git/git'
+import { connectSharedHooks } from '../Actions/Git/sharedHooks'
 import { repositoryPath } from '../Actions/Git/storage'
 
 /**
@@ -116,6 +117,13 @@ export async function addMirror(options: MirrorOptions): Promise<void> {
   // here means `mirror:add` is the only step needed to go from nothing to a
   // mirror the sweep will pick up.
   await initBare(diskPath)
+
+  // A mirror is fetched into rather than pushed to, but it is still served,
+  // and anything that does push to it - a write-through, an administrator by
+  // hand - has to meet the same gate as every other repository. Every run,
+  // not only the first, so re-running the command repairs one that was made
+  // before this line existed.
+  await connectSharedHooks(diskPath, `${owner.handle}/${localName}`)
 
   const visibility = options.private
     ? 'private'

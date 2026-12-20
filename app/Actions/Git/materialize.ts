@@ -30,6 +30,7 @@ import { blobStore } from './blobs'
 import { latestCheckpoint } from './checkpoint'
 import { initBare, runGit } from './git'
 import { ledgerFor, writeLedgerToDisk } from './refs'
+import { connectSharedHooks } from './sharedHooks'
 import { entriesFor } from './wal'
 import { rescue } from '@stacksjs/error-handling'
 
@@ -78,6 +79,12 @@ export async function materialize(
     }
 
     outcome.created = true
+
+    // A node that rebuilt a repository serves pushes to it, and a repository
+    // with no hooks takes those pushes without protection, without a secret
+    // scan and without telling anything it happened. The config is not in a
+    // bundle, so it is not carried with the objects: it is set here or never.
+    await connectSharedHooks(repositoryPath)
   }
 
   const store = await blobStore()

@@ -5,7 +5,8 @@ import { mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { canInOrganization } from '../../Permissions'
 import { cloneBare, runGit } from '../Git/git'
-import { installHooks, useSharedHooks } from '../Git/hooks'
+import { copyLfsObjects, lfsPrefix } from '../Git/lfs'
+import { connectSharedHooks } from '../Git/sharedHooks'
 import { repositoryPath } from '../Git/storage'
 import { currentUser, organizationRoleOf, resolveOwner } from '../Identity/lookup'
 import { DEFAULT_LABELS } from '../Issue/labels'
@@ -141,13 +142,25 @@ export default new Action({
       // that a fetch might one day follow.
       await runGit(to.path!, ['remote', 'remove', 'origin'])
 
-      await installHooks()
-      if (!(await useSharedHooks(to.path!)))
-        log.warn(`[repo] could not point ${to.relative} at the shared hooks; pushes will not be recorded until this is repaired`)
+      await connectSharedHooks(to.path!, to.relative)
     }
     catch (error) {
       await db.deleteFrom('repositories').where('id', '=', repositoryId).execute()
       throw error
+    }
+
+    // The large files, which the clone above does not carry: they are keyed by
+    // owner and name in the blob store, so without a copy every LFS pointer the
+    // fork inherited answers 404. After the clone and outside its rollback,
+    // because a fork whose large files are partly missing is still a fork, and
+    // undoing the whole thing for one object would be the worse outcome.
+    try {
+      const lfs = await copyLfsObjects(lfsPrefix(sourceOwner, source.name), lfsPrefix(target.handle, name))
+      if (lfs.failed > 0)
+        log.warn(`[repo] ${lfs.failed} of the large files of ${sourceOwner}/${source.name} could not be copied to its fork ${target.handle}/${name}`)
+    }
+    catch (error) {
+      log.warn(`[repo] the large files of ${sourceOwner}/${source.name} could not be copied to its fork ${target.handle}/${name}: ${error}`)
     }
 
     await db

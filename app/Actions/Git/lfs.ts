@@ -237,6 +237,81 @@ export async function relocateLfsObjects(fromPrefix: string, toPrefix: string): 
   return { moved, failed }
 }
 
+/**
+ * Copy every LFS object under one prefix to another, leaving the source.
+ *
+ * For a fork. The bare repository is cloned, so every pointer file in the
+ * parent's history is in the fork's - and the objects those pointers name are
+ * keyed by the *parent's* owner and name, so the fork's LFS endpoint answered
+ * each of them with a 404 and `git lfs pull` in a fresh clone of the fork
+ * failed on the first large file.
+ *
+ * Copied rather than looked up in the parent on a miss. A fallback would make
+ * the fork depend on a repository it is independent of: deleting the parent
+ * moves its objects aside, and every fork would lose its large files with it.
+ * It would also answer the fork's readers with objects the parent gained after
+ * the fork was taken, which a fork of a private repository has no business
+ * serving to a collaborator the parent never had. A copy is what the git half
+ * of a fork already is: the parent as it was, owned by the fork from then on.
+ *
+ * Content-addressed, so an object already at the destination is the same bytes
+ * and is skipped. Streamed rather than read, because an LFS object is by
+ * definition one too large to want in memory. One object that cannot be copied
+ * does not stop the rest; the count comes back for the caller to report.
+ */
+export async function copyLfsObjects(fromPrefix: string, toPrefix: string): Promise<{ copied: number, failed: number }> {
+  if (fromPrefix === toPrefix)
+    return { copied: 0, failed: 0 }
+
+  const store = await blobStore()
+  const listed = await store.list(fromPrefix)
+  let copied = 0
+  let failed = 0
+
+  for (const { key } of listed) {
+    if (!key.startsWith(`${fromPrefix}/`))
+      continue
+
+    const target = `${toPrefix}${key.slice(fromPrefix.length)}`
+
+    try {
+      if (await store.stat(target))
+        continue
+
+      const body = await store.get(key)
+      if (!body)
+        continue
+
+      await store.put(target, body)
+      copied += 1
+    }
+    catch {
+      failed += 1
+    }
+  }
+
+  return { copied, failed }
+}
+
+/**
+ * When a retired LFS prefix was retired, read back from its last segment.
+ *
+ * `retiredLfsPrefix` writes `lfs-deleted/{owner}/{name}.{epoch ms}`, and the
+ * name is the record for the same reason a retired bare repository's is: there
+ * is no row left to ask. A segment that does not end in a plausible timestamp
+ * is not ours and answers null, never zero - zero is 1970, which every
+ * retention window has long passed, so it would be deleted on sight.
+ */
+export function retiredLfsDeletedAt(segment: string): number | null {
+  const match = /^.+\.(\d{12,})$/.exec(String(segment ?? ''))
+  if (!match)
+    return null
+
+  const at = Number(match[1])
+
+  return Number.isSafeInteger(at) && at > 0 ? at : null
+}
+
 /** `repo.git` and `repo` name the same repository over the wire. */
 export function stripGitSuffix(name: string): string {
   return name.endsWith('.git') ? name.slice(0, -'.git'.length) : name
