@@ -58,6 +58,79 @@ export function parseLcov(text: string): Map<string, { covered: number[], uncove
 }
 
 /**
+ * Line numbers as runs, the way they are stored.
+ *
+ * A JSON list where a run of consecutive lines is a `[first, last]` pair and a
+ * line on its own stays a number: `[[1,200],305,[310,312]]`. A plain list of
+ * numbers - the format rows were written in before - is therefore already a
+ * valid value, and reads back unchanged.
+ *
+ * Stored as runs because a list of every line overflowed MySQL's 64 KB `text`
+ * column for any file past about ten thousand measured lines, and such an
+ * upload was refused. Coverage is runs by nature - a function is covered or it
+ * is not - so this is the same data in a fraction of the bytes, with no change
+ * to the column.
+ */
+export function encodeLineRanges(lines: Iterable<number>): string {
+  const sorted = [...new Set([...lines].filter(Number.isInteger))].sort((left, right) => left - right)
+  const runs: Array<number | [number, number]> = []
+
+  for (let index = 0; index < sorted.length;) {
+    const first = sorted[index]!
+    let last = first
+
+    while (index + 1 < sorted.length && sorted[index + 1] === last + 1)
+      last = sorted[++index]!
+
+    runs.push(last === first ? first : [first, last])
+    index++
+  }
+
+  return JSON.stringify(runs)
+}
+
+/**
+ * The most lines one stored value may expand to.
+ *
+ * A run is two numbers whatever its length, so a row written by hand, or by a
+ * future bug, could ask for a billion-line set. A real file is nowhere near
+ * this; a value past it is treated as unreadable, which renders as no data.
+ */
+export const MAX_DECODED_LINES = 2_000_000
+
+/** The lines a stored value names, in either format, or null when it is not one. */
+export function decodeLineRanges(stored: unknown): Set<number> | null {
+  let parsed: unknown
+
+  try {
+    parsed = JSON.parse(String(stored ?? '[]'))
+  }
+  catch {
+    return null
+  }
+
+  if (!Array.isArray(parsed))
+    return null
+
+  const lines = new Set<number>()
+
+  for (const entry of parsed) {
+    const [first, last] = Array.isArray(entry) ? [Number(entry[0]), Number(entry[1])] : [Number(entry), Number(entry)]
+
+    if (!Number.isInteger(first) || !Number.isInteger(last) || last < first)
+      return null
+
+    if (lines.size + (last - first + 1) > MAX_DECODED_LINES)
+      return null
+
+    for (let line = first; line <= last; line++)
+      lines.add(line)
+  }
+
+  return lines
+}
+
+/**
  * The uncovered lines for every file of one commit, from storage.
  *
  * Keyed by commit rather than by pull request, so one report serves every
@@ -79,14 +152,10 @@ export async function loadCoverage(repositoryId: number, commitSha: string): Pro
       .execute()
 
     for (const row of rows) {
-      try {
-        const parsed = JSON.parse(String(row.uncovered_lines ?? '[]'))
-        if (Array.isArray(parsed))
-          uncoveredByPath.set(String(row.path), new Set(parsed.map(Number).filter(Number.isInteger)))
-      }
-      catch {
-        // A corrupt row is no data, not "covered".
-      }
+      // A corrupt row is no data, not "covered".
+      const uncovered = decodeLineRanges(row.uncovered_lines)
+      if (uncovered)
+        uncoveredByPath.set(String(row.path), uncovered)
     }
   }
   catch {

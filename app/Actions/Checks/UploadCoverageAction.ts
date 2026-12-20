@@ -2,7 +2,7 @@ import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
 import { authorizeRepository } from '../Repo/authorize'
 import { isUniqueViolation } from '../Support/unique'
-import { parseLcov } from './coverage'
+import { encodeLineRanges, parseLcov } from './coverage'
 
 /**
  * CI uploads a coverage report, keyed to the commit it measured.
@@ -94,15 +94,17 @@ export default new Action({
         repository_id: Number(repository.id),
         commit_sha: sha,
         path,
-        uncovered_lines: JSON.stringify(lines.uncovered),
-        covered_lines: JSON.stringify(lines.covered),
+        // As runs, which is what lets a long file fit the column at all.
+        uncovered_lines: encodeLineRanges(lines.uncovered),
+        covered_lines: encodeLineRanges(lines.covered),
       }))
 
     /*
      * Each file's line lists live in a `text` column, which MySQL caps at 64 KB.
-     * A file with tens of thousands of measured lines does not fit, and the
-     * insert failed as a 500 a CI system retries forever. Said instead, with
-     * the file, before anything is replaced.
+     * Stored as runs, a real file fits easily; one that still does not - tens
+     * of thousands of lines alternating covered and not - used to fail the
+     * insert as a 500 a CI system retries forever. Said instead, with the
+     * file, before anything is replaced.
      */
     const oversized = rows.find(row => Buffer.byteLength(row.covered_lines) > LINES_BYTES || Buffer.byteLength(row.uncovered_lines) > LINES_BYTES)
     if (oversized)

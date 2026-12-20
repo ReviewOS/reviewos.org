@@ -3,7 +3,7 @@
 // "covered" is the diff lying about the one thing this exists to say.
 
 import { describe, expect, test } from 'bun:test'
-import { parseLcov } from '../../app/Actions/Checks/coverage'
+import { decodeLineRanges, encodeLineRanges, MAX_DECODED_LINES, parseLcov } from '../../app/Actions/Checks/coverage'
 import { parseDiff } from '../../app/Actions/Pull/diff'
 import { renderDiffRows } from '../../app/Actions/Pull/rows'
 
@@ -99,5 +99,38 @@ describe('the marker in the diff', () => {
 
     expect(flagged.length).toBe(1)
     expect(flagged[0]).toContain('data-side="new"')
+  })
+})
+
+describe('line runs, as stored', () => {
+  test('collapse consecutive lines and leave lone ones as numbers', () => {
+    expect(encodeLineRanges([5, 1, 2, 3, 9, 10, 3])).toBe('[[1,3],5,[9,10]]')
+    expect(encodeLineRanges([])).toBe('[]')
+  })
+
+  test('read back to the same lines', () => {
+    const lines = [1, 2, 3, 7, 8, 40, 41, 42, 43, 100]
+    expect([...decodeLineRanges(encodeLineRanges(lines))!].sort((a, b) => a - b)).toEqual(lines)
+  })
+
+  test('a list of every line, the format before runs, reads unchanged', () => {
+    expect([...decodeLineRanges('[3,4,9]')!]).toEqual([3, 4, 9])
+  })
+
+  test('a long covered file is a few bytes, where a list of lines overflowed the column', () => {
+    const lines = Array.from({ length: 30_000 }, (_, index) => index + 1)
+    expect(encodeLineRanges(lines)).toBe('[[1,30000]]')
+    expect(JSON.stringify(lines).length).toBeGreaterThan(65_535)
+  })
+
+  test('anything else is no data, never "covered"', () => {
+    expect(decodeLineRanges('not json')).toBeNull()
+    expect(decodeLineRanges('{"a":1}')).toBeNull()
+    expect(decodeLineRanges('[[5,2]]')).toBeNull()
+    expect(decodeLineRanges('["x"]')).toBeNull()
+  })
+
+  test('and a run too long to be a real file is refused rather than expanded', () => {
+    expect(decodeLineRanges(`[[1,${MAX_DECODED_LINES + 1}]]`)).toBeNull()
   })
 })

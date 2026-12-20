@@ -290,4 +290,37 @@ describe('coverage in the diff', () => {
 
     expect(status).toBe(422)
   }, 30_000)
+  test('a file with thirty thousand measured lines is stored, not refused', async () => {
+    if (!available)
+      return
+
+    // Every line listed was about 190 KB for this file, three times what the
+    // column holds, so the upload answered 413. As runs it is a few bytes.
+    const lines = Array.from({ length: 30_000 }, (_, index) => `DA:${index + 1},${index < 20_000 ? 1 : 0}`)
+    const { status } = await upload(['TN:', 'SF:src/generated.ts', ...lines, 'end_of_record'].join('\n'))
+    expect(status).toBeLessThan(300)
+
+    const { loadCoverage } = await import('../../app/Actions/Checks/coverage')
+    const uncovered = (await loadCoverage(created.repositoryId, created.headSha)).get('src/generated.ts')
+    expect(uncovered?.size).toBe(10_000)
+    expect(uncovered?.has(20_001)).toBe(true)
+    expect(uncovered?.has(20_000)).toBe(false)
+  }, 60_000)
+
+  test('and a row stored before runs, as a list of every line, still reads', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    await db.updateTable('coverage_files')
+      .set({ uncovered_lines: '[3,4,9]' })
+      .where('repository_id', '=', created.repositoryId)
+      .where('commit_sha', '=', created.headSha)
+      .where('path', '=', 'src/generated.ts')
+      .execute()
+
+    const { loadCoverage } = await import('../../app/Actions/Checks/coverage')
+    const uncovered = (await loadCoverage(created.repositoryId, created.headSha)).get('src/generated.ts')
+    expect([...(uncovered ?? [])].sort((a, b) => a - b)).toEqual([3, 4, 9])
+  }, 30_000)
 })

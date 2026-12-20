@@ -2544,3 +2544,4 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] Check and coverage inputs are bounded to their column widths, and coverage replacement is one transaction
 - [x] Test reports reject unknown results instead of storing them as passed, write in one transaction, and link to their pull request (`head_branch`, not `head_ref`)
 - [x] The check run idempotency index is unique per repository, so two repositories may use the same key
+- [x] Coverage line lists are stored as runs, so a file of tens of thousands of lines fits its column, and rows in the old format still read

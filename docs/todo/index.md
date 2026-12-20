@@ -23,7 +23,7 @@ grows, so a phase getting *longer* while it is worked on is normal and honest.
 | [06 - Search and explore](./06-search-explore.md) | Indexing, search, discovery | Complete (26/26) |
 | [07 - Marketing and docs](./07-marketing-docs.md) | Landing page, documentation, self-hosting guide | Complete (85/85) |
 | [08 - Migration](./08-migration.md) | Importing from GitHub and other forges | Done (20/20) |
-| [09 - Checks and CI](./09-checks-ci.md) | Checks, durable execution, runner providers, deployments | Started (157/158) |
+| [09 - Checks and CI](./09-checks-ci.md) | Checks, durable execution, runner providers, deployments | Started (158/159) |
 | [10 - Federation](./10-federation.md) | AT Protocol identity: resolution, linking and OAuth sign-in | Complete (20/20) |
 | [11 - Self-hosting and operations](./11-self-hosting-deploy.md) | Deployment, backups, upgrades, ops | Done (69/69) |
 | [12 - The API and agents](./12-api-and-agents.md) | API parity, machine accounts, MCP, the CLI | Complete (39/39) |
