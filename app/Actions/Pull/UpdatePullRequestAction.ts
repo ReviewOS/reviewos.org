@@ -106,6 +106,30 @@ export default new Action({
       // A pull request cannot be stacked on itself, which is reachable by
       // retargeting onto a branch that is its own head elsewhere in the table.
       changes.stack_parent_id = parentId === Number(pullRequest.id) ? null : parentId
+
+      /*
+       * Nor on anything stacked on top of it.
+       *
+       * Refusing only the self-parent left the two-step version open: B sits on
+       * A, then A is retargeted onto B's head. Each became the other's parent,
+       * each was blocked by "must be merged first" forever, and nothing in the
+       * interface could untangle it. Walk up from the proposed parent; reaching
+       * this pull request means the retarget would close a loop.
+       */
+      let ancestor = changes.stack_parent_id as number | null
+      const seen = new Set<number>()
+      while (ancestor !== null && !seen.has(ancestor) && seen.size < 64) {
+        if (ancestor === Number(pullRequest.id))
+          return refuse(request, 'That base is stacked on this pull request, so retargeting onto it would make a loop', 422)
+
+        seen.add(ancestor)
+        const up = await db
+          .selectFrom('pull_requests')
+          .select(['stack_parent_id'])
+          .where('id', '=', ancestor)
+          .executeTakeFirst()
+        ancestor = up?.stack_parent_id ? Number(up.stack_parent_id) : null
+      }
     }
 
     if (Object.keys(changes).length > 0) {

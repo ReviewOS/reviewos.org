@@ -130,20 +130,25 @@ export default new Action({
     // A team request reaches nobody yet - resolving one to its members is
     // phase 1's model - so it is not addressed rather than addressed at a team
     // id that means nothing to `users`.
+    //
+    // Asking the same person again while they are still asked changes nothing,
+    // and notifying on it let an author ping a reviewer as often as they liked.
     const { notify } = await import('../../Notifications/emit')
-    await notify('review:requested', {
-      actorId: user.id,
-      actorHandle: user.handle,
-      repositoryId: repository.id,
-      owner: String(request.get('owner') ?? '').trim().toLowerCase(),
-      repository: repository.name,
-      subjectType: 'pull_request',
-      subjectId: Number(pullRequest.id),
-      number,
-      title: String(pullRequest.title ?? ''),
-      addressed: reviewerType === 'user' ? [reviewerId] : [],
-      subscribeActor: 'participating',
-    })
+    if (result.action !== 'unchanged') {
+      await notify('review:requested', {
+        actorId: user.id,
+        actorHandle: user.handle,
+        repositoryId: repository.id,
+        owner: String(request.get('owner') ?? '').trim().toLowerCase(),
+        repository: repository.name,
+        subjectType: 'pull_request',
+        subjectId: Number(pullRequest.id),
+        number,
+        title: String(pullRequest.title ?? ''),
+        addressed: reviewerType === 'user' ? [reviewerId] : [],
+        subscribeActor: 'participating',
+      })
+    }
 
     return response.json({
       number,

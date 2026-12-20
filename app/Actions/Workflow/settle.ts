@@ -944,12 +944,10 @@ async function checksStateOf(repositoryId: number, headSha: string, ref: string)
    */
   const branch = ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref
 
-  const protection = await rescue(() => db
-    .selectFrom('protected_branches')
-    .select(['required_checks'])
-    .where('repository_id', '=', repositoryId)
-    .where('pattern', '=', branch)
-    .executeTakeFirst(), null)
+  // Globs included, through the same fold the merge uses, so `release/*`
+  // holds a deploy exactly when it holds a merge.
+  const { protectionFor } = await import('../Pull/branchProtection')
+  const protection = await rescue(() => protectionFor(repositoryId, branch), undefined)
 
   let required: string[] = []
 

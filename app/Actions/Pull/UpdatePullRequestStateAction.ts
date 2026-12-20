@@ -61,7 +61,7 @@ export default new Action({
     const pullRequest = await db
       .selectFrom('pull_requests')
       // `title` among them: the notification below reads it.
-      .select(['id', 'state', 'draft', 'author_id', 'head_branch', 'title'])
+      .select(['id', 'state', 'draft', 'author_id', 'head_branch', 'head_sha', 'title'])
       .where('repository_id', '=', repository.id)
       .where('number', '=', number)
       .executeTakeFirst()
@@ -76,9 +76,10 @@ export default new Action({
     // Only reopening needs to know whether the branch survived, and asking git
     // costs a process, so it is asked for only when the answer can change the
     // outcome.
-    const headExists = transition === 'reopen'
-      ? await branchExists(String(request.get('owner')), repository.name, String(pullRequest.head_branch))
-      : true
+    const reopenedHead = transition === 'reopen'
+      ? await headOf(String(request.get('owner')), repository.name, String(pullRequest.head_branch))
+      : null
+    const headExists = transition === 'reopen' ? reopenedHead !== null : true
 
     const current = {
       state: pullRequest.state as 'open' | 'closed' | 'merged',
@@ -140,6 +141,18 @@ export default new Action({
           state: result.state,
           closed_at: closed ? new Date().toISOString() : null,
           closed_by_id: closed ? user.id : null,
+          /*
+           * A reopen takes the branch as it is now.
+           *
+           * Pushes are applied only to open pull requests, so everything pushed
+           * while this one was closed never reached `head_sha`. Reopening kept
+           * the old head, and merging it then landed the old commits and
+           * silently left the new ones behind - under approvals, and a diff,
+           * that were both about a commit the branch had moved past.
+           */
+          ...(!closed && reopenedHead && reopenedHead !== String(pullRequest.head_sha ?? '')
+            ? { head_sha: reopenedHead, mergeable_state: 'unknown' }
+            : {}),
         })
         .where('id', '=', Number(pullRequest.id))
         .execute()
@@ -158,7 +171,9 @@ export default new Action({
     // A close, not a reopen, and not a draft toggle. See the note in
     // `UpdateIssueStateAction`: a notification for every state flip teaches a
     // thread's watchers that the product is noisy.
-    if (result.state === 'closed') {
+    // Only a close that happened: closing an already closed pull request told
+    // every watcher again.
+    if (result.changed && result.state === 'closed') {
       const { notify } = await import('../../Notifications/emit')
       await notify('pr:closed', {
         actorId: user.id,
@@ -178,13 +193,14 @@ export default new Action({
   },
 })
 
-/** Whether a branch still points at a commit. */
-async function branchExists(owner: string, repositoryName: string, branch: string): Promise<boolean> {
+/** The commit a branch points at, or null when it no longer exists. */
+async function headOf(owner: string, repositoryName: string, branch: string): Promise<string | null> {
   const resolved = repositoryPath(owner, repositoryName)
   if (!resolved.ok)
-    return false
+    return null
 
   const result = await runGit(resolved.path!, ['rev-parse', '--verify', `refs/heads/${branch}`])
+  const sha = result.ok ? result.stdout.trim() : ''
 
-  return result.ok && result.stdout.trim().length > 0
+  return sha.length > 0 ? sha : null
 }

@@ -79,6 +79,12 @@ export interface MergeCandidate {
   stackParent: { state: 'open' | 'closed' | 'merged' } | null
 }
 
+/** Who a branch takes writes from, once a rule's column has been read. */
+export interface Restriction {
+  users: readonly string[]
+  teams: readonly string[]
+}
+
 export interface MergeRules {
   requiredApprovals: number
   requireThreadsResolved: boolean
@@ -113,7 +119,7 @@ export interface MergeRules {
    * base branch exactly as a push does - and a restriction with a merge button
    * beside it is not a restriction.
    */
-  restrictedTo?: { users: readonly string[], teams: readonly string[] } | null
+  restrictedTo?: Restriction | readonly Restriction[] | null
   /**
    * Whether the rules above also bind somebody who administers the repository.
    *
@@ -218,11 +224,18 @@ export function mergeBlockers(
    * one more approval, when in fact no merge of theirs can land on this branch,
    * sends them off to collect a review that will not help.
    */
-  if (bound && rules.restrictedTo) {
-    const permitted = restrictionPermits(
-      { users: [...rules.restrictedTo.users], teams: [...rules.restrictedTo.teams] },
+  // Several rules can cover one branch, each with its own list, and the push
+  // gate admits a writer only when every one of them does. The merge has to
+  // agree, or the narrower list is the one a merge button walks around.
+  const restrictions: readonly Restriction[] = !rules.restrictedTo
+    ? []
+    : Array.isArray(rules.restrictedTo) ? rules.restrictedTo : [rules.restrictedTo as Restriction]
+
+  if (bound && restrictions.length > 0) {
+    const permitted = restrictions.every(restriction => restrictionPermits(
+      { users: [...restriction.users], teams: [...restriction.teams] },
       readiness.actor ?? null,
-    )
+    ))
 
     if (!permitted) {
       blockers.push(

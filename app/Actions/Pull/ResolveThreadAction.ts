@@ -1,7 +1,7 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
 import { authorizeRepository } from '../Repo/authorize'
-import { coerced } from '../inputs'
+import { coerced, readFlag } from '../inputs'
 
 /**
  * Resolve or unresolve a review thread.
@@ -24,7 +24,8 @@ export default new Action({
   validations: {
     owner: { rule: schema.string() },
     repo: { rule: schema.string() },
-    resolved: { rule: schema.string() },
+    // A form sends the string, an API client the boolean; both are flags.
+    resolved: { rule: coerced },
     thread_id: { rule: coerced },
   },
 
@@ -67,7 +68,9 @@ export default new Action({
     if (!isReviewer && !isPullAuthor && !can('pull:merge'))
       return response.json({ error: 'Forbidden' }, 403)
 
-    const resolved = request.get('resolved') === undefined ? true : Boolean(request.get('resolved'))
+    // `Boolean('false')` is true, so the Unresolve button resolved the thread.
+    // Read as a flag, absent meaning resolve, as the endpoint always did.
+    const resolved = readFlag(request.get('resolved')) ?? true
 
     await db
       .updateTable('review_threads')

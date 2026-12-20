@@ -4,6 +4,7 @@ import { schema, isEnumInput } from '@stacksjs/validation'
 import { RATE_LIMIT_HEADERS, REPOSITORY_ERRORS } from '../../Api/documented'
 import { notifyProgramsOnly } from '../../Notifications/emit'
 import { authorizeRepository } from '../Repo/authorize'
+import { webUrl } from '../Support/links'
 
 /**
  * What a CI system posts when it has something to say about a commit.
@@ -154,7 +155,7 @@ async function reportStatus(request: any, about: About, sha: string, creatorId: 
       sha,
       context,
       state,
-      target_url: String(request.get('target_url') ?? '') || null,
+      target_url: webUrl(request.get('target_url')) || null,
       description: String(request.get('description') ?? '') || null,
       creator_id: creatorId,
     })
@@ -170,7 +171,7 @@ async function reportStatus(request: any, about: About, sha: string, creatorId: 
     status: state === 'pending' ? 'in_progress' : 'completed',
     conclusion: state === 'pending' ? null : state === 'success' ? 'success' : 'failure',
     attempt: 1,
-    details_url: String(request.get('target_url') ?? ''),
+    details_url: webUrl(request.get('target_url')),
     summary: String(request.get('description') ?? ''),
   })
 
@@ -220,7 +221,7 @@ async function reportCheckRun(request: any, about: About, sha: string, reporterI
     name,
     status,
     conclusion,
-    details_url: String(request.get('details_url') ?? '') || null,
+    details_url: webUrl(request.get('details_url')) || null,
     summary: String(request.get('summary') ?? '') || null,
     output_title: String(request.get('output_title') ?? '') || null,
     output_text: String(request.get('output_text') ?? '') || null,
@@ -246,7 +247,7 @@ async function reportCheckRun(request: any, about: About, sha: string, reporterI
       status,
       conclusion,
       attempt: Number(fields.attempt) || 1,
-      details_url: String(fields.details_url ?? ''),
+      details_url: webUrl(fields.details_url),
       summary: String(fields.summary ?? ''),
     })
 
@@ -281,7 +282,7 @@ async function reportCheckRun(request: any, about: About, sha: string, reporterI
     status,
     conclusion,
     attempt: Number(fields.attempt) || 1,
-    details_url: String(fields.details_url ?? ''),
+    details_url: webUrl(fields.details_url),
     summary: String(fields.summary ?? ''),
   })
 

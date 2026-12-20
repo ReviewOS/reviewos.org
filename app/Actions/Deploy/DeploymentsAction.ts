@@ -11,6 +11,8 @@ import type { Health } from './stages'
 import { decideStage, stagesFrom } from './stages'
 import { isTrue } from '../Support/sql'
 import { rescue } from '@stacksjs/error-handling'
+// Deploy tokens write these, and the pull request page renders them as links.
+import { webUrl } from '../Support/links'
 
 /**
  * Recording what was put where.
@@ -324,7 +326,7 @@ export default new Action({
         .set({
           state,
           ...(reason ? { reason } : {}),
-          ...(request.get('url') === undefined ? {} : { url: String(request.get('url') ?? '').slice(0, 500) }),
+          ...(request.get('url') === undefined ? {} : { url: webUrl(request.get('url')).slice(0, 500) }),
           // Stamped when it stops being current, so a listing can say "until
           // Friday" rather than leaving a reader to infer it from the next row.
           ...(state === 'inactive' || state === 'failed' ? { finished_at: new Date().toISOString() } : {}),
@@ -344,7 +346,7 @@ export default new Action({
         repositoryId,
         state,
         description: String(request.get('description') ?? reason ?? ''),
-        url: request.get('url') === undefined ? null : String(request.get('url') ?? ''),
+        url: request.get('url') === undefined ? null : webUrl(request.get('url')),
         actorId: auth.context.user?.id ?? null,
       })
 
@@ -399,7 +401,7 @@ export default new Action({
         ref: String(request.get('ref') ?? '').slice(0, 255),
         pull_request_id: pullRequest,
         workflow_run_id: Number(request.get('run')) || null,
-        url: String(request.get('url') ?? '').slice(0, 500),
+        url: webUrl(request.get('url')).slice(0, 500),
         state,
         created_by_id: auth.context.user?.id ?? null,
         /*
@@ -417,7 +419,7 @@ export default new Action({
       repositoryId,
       state,
       description: String(request.get('description') ?? ''),
-      url: String(request.get('url') ?? ''),
+      url: webUrl(request.get('url')),
       actorId: auth.context.user?.id ?? null,
     })
 

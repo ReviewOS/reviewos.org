@@ -6,12 +6,13 @@ import { authorizeRepository } from '../Repo/authorize'
 import { approvalsSatisfied, machineAccountsAmong } from './anchoring'
 import { performMerge } from './apply'
 import type { PushActor } from '../Git/protection'
-import { isMergeStrategy, mergeBlockers, mergeCommitMessage, retargetStack } from './merge'
+import { allowedStrategies, defaultStrategy, isMergeStrategy, mergeBlockers, mergeCommitMessage, retargetStack } from './merge'
 import { isBehindBase } from './mergeability'
-import { parseRestrictions } from '../Repo/branchRules'
+import { protectionFor } from './branchProtection'
+import { reviewersWithAuthority } from './reviewAuthority'
 import { pushActorFor } from '../Git/access'
 import { isNotFalse } from '../Support/sql'
-import { buildStack, landablePrefix } from './stack'
+import { buildStack, landablePrefix, loadStackRows } from './stack'
 
 /**
  * Merge a whole stack, bottom first, in one action.
@@ -53,16 +54,34 @@ export default new Action({
     if (!user)
       return response.json({ error: 'Unauthenticated' }, 401)
 
-    const strategy = String(request.get('strategy') ?? 'merge')
+    // The repository's own default, as the single merge has it. A literal
+    // `'merge'` here landed merge commits on a repository that allows only
+    // squashes whenever a client left the field out.
+    const strategy = String(request.get('strategy') ?? defaultStrategy(repository as any))
     if (!isMergeStrategy(strategy))
       return response.json({ error: 'Unknown merge strategy' }, 422)
 
     const number = Number(request.get('number'))
 
+    // Only the pull requests connected to this one. Reading every pull request
+    // in the repository, bodies and all, to find a stack of three is the cost
+    // `loadStackRows` exists to avoid.
+    const start = await db
+      .selectFrom('pull_requests')
+      .selectAll()
+      .where('repository_id', '=', repository.id)
+      .where('number', '=', number)
+      .executeTakeFirst()
+
+    if (!start)
+      return response.json({ error: 'No such pull request' }, 404)
+
+    const connected = await loadStackRows(db, Number(repository.id), start)
     const rows = await db
       .selectFrom('pull_requests')
       .selectAll()
       .where('repository_id', '=', repository.id)
+      .where('id', 'in', connected.map(row => Number(row.id)))
       .execute()
 
     const members = rows.map((row) => ({
@@ -105,10 +124,21 @@ export default new Action({
 
     // Every member's blockers, so the run that can land is decided on the same
     // rules a single merge would apply.
+    /*
+     * Judged against the branch everything lands on, not each member's own base.
+     *
+     * Above the bottom, a member's base is its parent's feature branch, which is
+     * almost never protected. Each one is retargeted onto the stack's base as
+     * the one below it lands, so asking the feature branch's rules let a stack
+     * of three carry two unapproved pull requests onto a protected main behind
+     * one approved one.
+     */
+    const landingBranch = String(stack.find(member => member.state === 'open')?.baseBranch ?? target.baseBranch)
+
     const readiness = []
     for (const member of stack) {
       const row = rows.find((candidate: any) => Number(candidate.id) === member.id)
-      readiness.push({ id: member.id, blockers: await blockersFor(repository, row, resolved.path!, stackActor) })
+      readiness.push({ id: member.id, blockers: await blockersFor(repository, row, resolved.path!, stackActor, strategy, { rulesBranch: landingBranch }) })
     }
 
     const landable = landablePrefix(stack, readiness)
@@ -135,6 +165,16 @@ export default new Action({
 
       if (!current || current.state !== 'open')
         break
+
+      // And again now, on the row as it is after the member below landed and
+      // this one was retargeted. The up-front pass decided which run looked
+      // ready; this is the one that decides what is written to the branch. The
+      // merge itself refuses a conflict, so a mergeability the retarget has
+      // just cleared does not count against it here.
+      const stillBlocked = await blockersFor(repository, current, resolved.path!, stackActor, strategy, { assumeMergeable: true })
+      if (stillBlocked.length > 0)
+        break
+
 
       const baseSha = await headOf(resolved.path!, String(current.base_branch))
       if (!baseSha)
@@ -228,17 +268,26 @@ export default new Action({
   },
 })
 
-/** The blockers for one pull request, on the same rules a single merge uses. */
-async function blockersFor(repository: any, row: any, path: string, actor: PushActor | null): Promise<string[]> {
+/**
+ * The blockers for one pull request, on the same rules a single merge uses.
+ *
+ * `rulesBranch` names the branch whose rules apply when that is not the row's
+ * own base yet - a stack member that will be retargeted onto it. The strategy
+ * is the one actually being used, so a repository that allows only squashes is
+ * refused a merge commit here as it is everywhere else.
+ */
+async function blockersFor(
+  repository: any,
+  row: any,
+  path: string,
+  actor: PushActor | null,
+  strategy: string,
+  options: { rulesBranch?: string, assumeMergeable?: boolean } = {},
+): Promise<string[]> {
   if (!row)
     return ['This pull request could not be read']
 
-  const protection = await db
-    .selectFrom('protected_branches')
-    .selectAll()
-    .where('repository_id', '=', repository.id)
-    .where('pattern', '=', row.base_branch)
-    .executeTakeFirst()
+  const protection = await protectionFor(Number(repository.id), options.rulesBranch ?? String(row.base_branch))
 
   let requiredChecks: string[] = []
   try {
@@ -263,6 +312,7 @@ async function blockersFor(repository: any, row: any, path: string, actor: PushA
   ])
 
   const machineReviewers = machineAccounts
+  const authoritative = await reviewersWithAuthority(repository, reviews.map(review => Number(review.reviewer_id)))
 
   const approval = approvalsSatisfied({
     reviews: reviews.map((review) => ({
@@ -270,6 +320,7 @@ async function blockersFor(repository: any, row: any, path: string, actor: PushA
       state: String(review.state),
       commitSha: review.commit_sha as string | null,
       machine: machineReviewers.has(Number(review.reviewer_id)),
+      binding: authoritative.has(Number(review.reviewer_id)),
     })),
     headSha: row.head_sha as string | null,
     requiredApprovals: Number(protection?.required_approvals ?? 0),
@@ -333,18 +384,18 @@ async function blockersFor(repository: any, row: any, path: string, actor: PushA
     {
       state: row.state,
       draft: Boolean(row.draft),
-      mergeable: row.mergeable_state === 'clean' ? true : (row.mergeable_state === 'dirty' ? false : null),
+      mergeable: options.assumeMergeable ? true : row.mergeable_state === 'clean' ? true : (row.mergeable_state === 'dirty' ? false : null),
       stackParent: null,
     },
     {
       requiredApprovals: Number(protection?.required_approvals ?? 0),
       requireThreadsResolved: Boolean(protection?.require_conversation_resolution),
       requireLinearHistory: Boolean(protection?.require_linear_history),
-      allowedStrategies: ['merge', 'squash', 'rebase'],
+      allowedStrategies: allowedStrategies(repository),
       requiredChecks,
       requireHumanApprovalForAgents: Boolean(protection?.require_human_approval_for_agents),
       requireUpToDate: Boolean(protection?.require_up_to_date),
-      restrictedTo: parseRestrictions(protection?.push_restrictions),
+      restrictedTo: protection?.restrictions ?? [],
       // Absent reads as bound. See the note in `MergePullRequestAction`: a
       // `Boolean` here would read a row written before the column existed as
       // an admin exemption.
@@ -361,7 +412,7 @@ async function blockersFor(repository: any, row: any, path: string, actor: PushA
       behindBase,
       actor,
     },
-    'merge',
+    strategy as any,
   )
 }
 

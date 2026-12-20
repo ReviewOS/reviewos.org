@@ -12,7 +12,8 @@ import { approvalsSatisfied, machineAccountsAmong } from './anchoring'
 import { allowedStrategies, defaultStrategy, isMergeStrategy, mayDeleteHeadBranch, mergeBlockers, mergeCommitMessage, retargetStack } from './merge'
 import { requirementsSatisfied, statusAsRun } from '../Checks/status'
 import { isBehindBase } from './mergeability'
-import { parseRestrictions } from '../Repo/branchRules'
+import { protectionFor } from './branchProtection'
+import { reviewersWithAuthority } from './reviewAuthority'
 import { pushActorFor } from '../Git/access'
 import { auditEvent } from '../../Audit/events'
 import { auditFrom } from '../Git/audit'
@@ -84,12 +85,10 @@ export default new Action({
     if (!pullRequest)
       return refuse(request, 'No such pull request', 404)
 
-    const protection = await db
-      .selectFrom('protected_branches')
-      .selectAll()
-      .where('repository_id', '=', repository.id)
-      .where('pattern', '=', pullRequest.base_branch)
-      .executeTakeFirst()
+    // Every rule whose pattern covers the base, globs included, folded most
+    // restrictive first. An exact-name lookup let `release/*` guard pushes and
+    // nothing else.
+    const protection = await protectionFor(Number(repository.id), String(pullRequest.base_branch))
 
     // `required_checks` is stored as a JSON array of names. A malformed value
     // must not be read as "no checks required" — that would turn a corrupt
@@ -119,7 +118,7 @@ export default new Action({
       requiredChecks,
       requireHumanApprovalForAgents: Boolean(protection?.require_human_approval_for_agents),
       requireUpToDate: Boolean(protection?.require_up_to_date),
-      restrictedTo: parseRestrictions(protection?.push_restrictions),
+      restrictedTo: protection?.restrictions ?? [],
       /*
        * Absent reads as bound, never as exempt.
        *
@@ -157,11 +156,15 @@ export default new Action({
 
     const machineReviewers = machineAccounts
 
+    // Only verdicts from people who could land this themselves move the gate.
+    const authoritative = await reviewersWithAuthority(repository as any, reviews.map(review => Number(review.reviewer_id)))
+
     const readinessReviews = reviews.map((review) => ({
       reviewerId: Number(review.reviewer_id),
       state: String(review.state),
       commitSha: review.commit_sha as string | null,
       machine: machineReviewers.has(Number(review.reviewer_id)),
+      binding: authoritative.has(Number(review.reviewer_id)),
     }))
 
     const approval = approvalsSatisfied({
@@ -242,7 +245,7 @@ export default new Action({
      * queries, and a branch with neither a restriction nor an admin exemption
      * has no use for the answer.
      */
-    const mergeActor = protection && (protection.push_restrictions || !isNotFalse(protection.enforce_admins))
+    const mergeActor = protection && (protection.restrictions.length > 0 || !isNotFalse(protection.enforce_admins))
       ? await pushActorFor(repository as any, Number(user.id))
       : null
 
@@ -322,7 +325,7 @@ export default new Action({
           ...await auditFrom(request),
           ...scope,
           detail: {
-            pattern: String(protection?.pattern ?? ''),
+            pattern: (protection?.patterns ?? []).join(', '),
             branch: String(pullRequest.base_branch),
             pull_request: number,
             would_have_refused: waived,
@@ -331,7 +334,21 @@ export default new Action({
       }
     }
 
-    const commits = await subjectsOnBranch(resolved.path!, String(pullRequest.base_sha), String(pullRequest.head_sha))
+    /*
+     * The base as it is now, not as the row remembers it.
+     *
+     * The stored `base_sha` is only as fresh as the last push job, and merging
+     * from it either rebuilt the merge on an old tip or tripped the ref guard
+     * below with "the base branch moved" on a branch nobody was pushing to. The
+     * stack merge already read the live tip; this is the same rule.
+     */
+    const liveBase = await runGit(resolved.path!, ['rev-parse', '--verify', `refs/heads/${String(pullRequest.base_branch)}`])
+    if (!liveBase.ok)
+      return refuse(request, 'The base branch no longer exists', 409)
+
+    const baseSha = liveBase.stdout.trim()
+
+    const commits = await subjectsOnBranch(resolved.path!, baseSha, String(pullRequest.head_sha))
     const message = mergeCommitMessage(strategy, {
       number,
       title: String(pullRequest.title),
@@ -353,7 +370,7 @@ export default new Action({
       strategy,
       base: String(pullRequest.base_branch),
       headSha: String(pullRequest.head_sha),
-      baseSha: String(pullRequest.base_sha),
+      baseSha,
       subject: givenSubject || message.subject,
       body: givenBody === undefined ? message.body : String(givenBody),
       authorName: user.handle,

@@ -3,6 +3,9 @@ import { refusal, spendFor } from '../../Api/token-limits'
 import { schema } from '@stacksjs/validation'
 import { authorizeRepository } from '../Repo/authorize'
 import { suggestionIn } from './suggestions'
+import { conversationLocked } from './locked'
+import { DRAFT_LIMIT } from './reviewState'
+import { mayComment } from '../Issue/state'
 
 /**
  * Start a review thread on a line, or reply to one.
@@ -46,7 +49,7 @@ export default new Action({
     if (!auth.ok)
       return response.json({ error: auth.error }, auth.status)
 
-    const { repository, user } = auth.context
+    const { repository, user, can } = auth.context
     if (!user)
       return response.json({ error: 'Unauthenticated' }, 401)
 
@@ -60,6 +63,11 @@ export default new Action({
     if (!body)
       return response.json({ error: 'A comment needs a body' }, 422)
 
+    // The bound an unsent draft already had. A posted comment had none, so one
+    // request could store, render and mail a body of any size.
+    if (body.length > DRAFT_LIMIT)
+      return response.json({ error: `A comment can be at most ${DRAFT_LIMIT} characters` }, 422)
+
     const number = Number(request.get('number'))
     const pullRequest = await db
       .selectFrom('pull_requests')
@@ -70,6 +78,9 @@ export default new Action({
 
     if (!pullRequest)
       return response.json({ error: 'No such pull request' }, 404)
+
+    if (!mayComment({ locked: await conversationLocked(Number(repository.id), number), isMaintainer: can('issue:close') }))
+      return response.json({ error: 'This conversation is locked' }, 423)
 
     const replyTo = request.get('thread_id') ? Number(request.get('thread_id')) : null
 
@@ -115,7 +126,9 @@ export default new Action({
       return response.json({ error: 'Side must be left or right' }, 422)
 
     const startLine = request.get('start_line') ? Number(request.get('start_line')) : null
-    if (startLine !== null && (!Number.isInteger(startLine) || startLine > line))
+    // `< 1` too: a negative start was accepted and stored, and no diff has a
+    // line minus three to hang the thread from.
+    if (startLine !== null && (!Number.isInteger(startLine) || startLine < 1 || startLine > line))
       return response.json({ error: 'A multi-line comment must start above the line it ends on' }, 422)
 
     const thread = await db

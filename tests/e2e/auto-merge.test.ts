@@ -146,6 +146,15 @@ beforeAll(async () => {
 
     created.repositoryId = Number(repository?.id)
 
+    // A colleague with write access, so their approval is one the branch rule
+    // counts. A reader's approval on a public repository is a review, not a
+    // vote - see `Pull/reviewAuthority.ts`.
+    await (globalThis as any).db.insertInto('repo_collaborators').values({
+      repository_id: created.repositoryId,
+      user_id: created.reviewerId,
+      permission: 'write',
+    }).execute()
+
     // One approval required on main. The rule auto-merge will wait behind.
     await (globalThis as any).db
       .insertInto('protected_branches')
@@ -208,6 +217,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   try {
+    if (created.repositoryId)
+      await (globalThis as any).db.deleteFrom('repo_collaborators').where('repository_id', '=', created.repositoryId).execute()
     if (created.repositoryId)
       await (globalThis as any).db.deleteFrom('repositories').where('id', '=', created.repositoryId).execute()
 

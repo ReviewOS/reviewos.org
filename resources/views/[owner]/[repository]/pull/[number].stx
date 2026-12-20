@@ -10,11 +10,11 @@
  * Server-rendered on purpose. A hundred-file diff assembled in the browser is
  * where forges get slow, and it is slowest exactly when the review matters.
  */
-import { parseRestrictions, repositoryForView, repositoryPath } from '../../../../functions/repo'
+import { repositoryForView, repositoryPath } from '../../../../functions/repo'
 import { cookieJarFromHeader } from '../../../../functions/identity'
 import { startsCollapsed } from '../../../../../app/Actions/Pull/manifest'
 import { loadStackRows } from '../../../../../app/Actions/Pull/stack'
-import { approvalsSatisfied, machineAccountsAmong, commitDiff, commitsOnBranch, crossFileMoves, diffTotals, isBehindBase, loadCoverage, moveNotes, isGenerated, mergeBlockers, parseDiff, previewsFor, pullRequestDiff, pushActorFor, refreshMergeability, renderDiffFile, highlightDiffFile, loadReviewThreads, anchorThreads, threadSlotFor, branchExists, checksPanel, annotationsByLine, annotationsForLine, renderAnnotations, SSR_DIFF_BYTE_LIMIT } from '../../../../functions/review'
+import { approvalsSatisfied, machineAccountsAmong, protectionFor, reviewersWithAuthority, commitDiff, commitsOnBranch, crossFileMoves, diffTotals, isBehindBase, loadCoverage, moveNotes, isGenerated, mergeBlockers, parseDiff, previewsFor, pullRequestDiff, pushActorFor, refreshMergeability, renderDiffFile, highlightDiffFile, loadReviewThreads, anchorThreads, threadSlotFor, branchExists, checksPanel, annotationsByLine, annotationsForLine, renderAnnotations, SSR_DIFF_BYTE_LIMIT } from '../../../../functions/review'
 import { testSummaryForPull } from '../../../../functions/tests'
 // The stack helpers from the module that owns them. They used to be
 // re-exported by `review.ts` so this line could be one import; two modules
@@ -221,13 +221,10 @@ catch {
   coverageByPath = new Map()
 }
 
+// Every rule whose pattern covers the base, globs included. The page and the
+// merge action read the same answer, or the button and the refusal disagree.
 const protection = repoRow && pullRequest
-  ? await db
-      .selectFrom('protected_branches')
-      .selectAll()
-      .where('repository_id', '=', Number(repoRow.id))
-      .where('pattern', '=', pullRequest.base_branch)
-      .executeTakeFirst()
+  ? await protectionFor(Number(repoRow.id), String(pullRequest.base_branch))
   : undefined
 
 let requiredChecks: string[] = []
@@ -451,7 +448,7 @@ if (tab === 'files' && !commitMode) {
       annotationsAt: annotatedPaths.has(file.path)
         ? (line: any) => renderAnnotations(annotationsForLine(annotationIndex, file.path, line))
         : undefined,
-      threadsAt: threadSlotFor(fileThreads, file.path),
+      threadsAt: threadSlotFor(fileThreads, file.path, { owner, repository: repositoryName, number }),
     })
   }
 }
@@ -553,6 +550,10 @@ const checkResult = checks?.required
  * where somebody decides to press the button.
  */
 const machineReviewers = await machineAccountsAmong(reviews.map((review: any) => Number(review.reviewer_id)))
+// The same rule the merge action applies: a reader's verdict is a review, not a vote.
+const authoritativeReviewers = repoRow && reviews.length > 0
+  ? await reviewersWithAuthority(repoRow as any, reviews.map((review: any) => Number(review.reviewer_id)))
+  : new Set<number>()
 
 const approval = approvalsSatisfied({
   reviews: reviews.map((review: any) => ({
@@ -560,6 +561,7 @@ const approval = approvalsSatisfied({
     state: String(review.state),
     commitSha: review.commit_sha as string | null,
     machine: machineReviewers.has(Number(review.reviewer_id)),
+    binding: authoritativeReviewers.has(Number(review.reviewer_id)),
   })),
   headSha: pullRequest ? (pullRequest.head_sha as string | null) : null,
   requiredApprovals: Number(protection?.required_approvals ?? 0),
@@ -608,7 +610,7 @@ const behindBase = pullRequest && protection?.require_up_to_date
  * three queries on an answer nothing consults, and a branch with neither a
  * push restriction nor an admin exemption has no use for one.
  */
-const mergeActor = pullRequest && repoRow && access?.viewer && (protection?.push_restrictions || !isNotFalse(protection?.enforce_admins))
+const mergeActor = pullRequest && repoRow && access?.viewer && ((protection?.restrictions.length ?? 0) > 0 || !isNotFalse(protection?.enforce_admins))
   ? await pushActorFor(repoRow as any, Number(access.viewer.id))
   : null
 
@@ -629,7 +631,7 @@ const blockers = pullRequest
         allowedStrategies: ['merge', 'squash', 'rebase'],
         requiredChecks,
         requireUpToDate: Boolean(protection?.require_up_to_date),
-        restrictedTo: parseRestrictions(protection?.push_restrictions),
+        restrictedTo: protection?.restrictions ?? [],
         // Absent reads as bound, never as exempt - see the note in
         // `MergePullRequestAction`, including why this is not `!== false`.
         enforceAdmins: isNotFalse(protection?.enforce_admins),

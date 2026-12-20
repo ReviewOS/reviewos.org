@@ -36,7 +36,7 @@ export async function reviewerLoadFor(repositoryId: number): Promise<ReviewerLoa
       MIN("r"."created_at") AS "oldest"
     FROM "pull_request_reviewers" "r"
     JOIN "pull_requests" "p" ON "p"."id" = "r"."pull_request_id"
-    JOIN "users" "u" ON "u"."id" = "r"."reviewer_id"
+    JOIN "users" "u" ON "u"."id" = "r"."reviewer_id" AND "r"."reviewer_type" = 'user'
     WHERE "p"."repository_id" = $1
       AND "r"."responded_at" IS NULL
       AND "p"."state" = 'open'

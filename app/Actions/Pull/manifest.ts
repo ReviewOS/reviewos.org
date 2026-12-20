@@ -30,6 +30,7 @@ import type { LanguageRule } from '../Browse/attributes'
 import { declaredLanguage } from '../Browse/attributes'
 import { highlightDiffFile, renderDiffFile } from './rows'
 import { anchorThreadsToFile } from './loadThreads'
+import type { ThreadFormContext } from './threads'
 import { threadSlotFor } from './threads'
 
 /**
@@ -375,6 +376,8 @@ export interface ManifestOptions {
      * renderer does not know what they are.
      */
     threads?: readonly StoredThread[]
+    /** The pull request the threads' reply and resolve buttons act on. */
+    threadContext?: ThreadFormContext
     /**
      * Render every line as one plain token, for the benchmark harness.
      *
@@ -470,7 +473,7 @@ export async function* streamManifest(
       // above; anything that reaches here is rows somebody wants.
       tokens,
       threadsAt: rowOptions.threads
-        ? threadSlotFor(anchorThreadsToFile(rowOptions.threads, entry.file), entry.file.path)
+        ? threadSlotFor(anchorThreadsToFile(rowOptions.threads, entry.file), entry.file.path, rowOptions.threadContext)
         : undefined,
     })
 

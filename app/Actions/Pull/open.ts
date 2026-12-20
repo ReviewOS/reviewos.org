@@ -74,6 +74,11 @@ export async function openPullRequest(input: OpenPullRequestInput): Promise<Open
   if (!title)
     return { ok: false, status: 422, error: 'A pull request needs a title' }
 
+  // The column is 500 and an issue title is capped at 255; past either, the
+  // insert failed as a 500 rather than saying what was wrong.
+  if (title.length > 255)
+    return { ok: false, status: 422, error: 'A pull request title can be at most 255 characters' }
+
   const headSha = await revision(input.diskPath, head)
   const baseSha = await revision(input.diskPath, base)
 

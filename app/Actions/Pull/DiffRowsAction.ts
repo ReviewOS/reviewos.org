@@ -183,6 +183,7 @@ export default new Action({
         range: range ?? undefined,
         highlight,
         threads,
+        threadContext: { owner, repository: String(repository.name), number },
         openHunks: openHunks ?? undefined,
         coverage,
         languageRules,

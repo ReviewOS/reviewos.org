@@ -23,6 +23,20 @@ export interface ThreadComment {
   createdAt: string
 }
 
+/**
+ * Which pull request a thread's controls act on.
+ *
+ * The reply and resolve endpoints authorize against `owner`, `repo` and
+ * `number` like every other repository action. The form used to send only the
+ * thread id, so both buttons answered 404 for everyone - the thread is found
+ * by id, but the repository it is checked against is found from these.
+ */
+export interface ThreadFormContext {
+  owner: string
+  repository: string
+  number: number
+}
+
 export interface ReviewThreadView {
   id: number
   path: string
@@ -65,7 +79,7 @@ export function threadsForLine(
  * rebase is the failure the anchoring module exists to prevent; the interface
  * must not quietly finish the job.
  */
-export function renderThread(thread: ReviewThreadView): string {
+export function renderThread(thread: ReviewThreadView, context?: ThreadFormContext): string {
   const outdated = thread.outdated
     ? `<span class="pill pill-draft" title="The line this was written about has changed">Outdated</span>`
     : ''
@@ -82,7 +96,7 @@ export function renderThread(thread: ReviewThreadView): string {
     + `</li>`).join('')
 
   const anchor = `<span class="mono muted thread-anchor">${escapeHtml(thread.path)}:${thread.line ?? '?'}</span>`
-  const body = `<ol class="thread-comments">${comments}</ol>${renderReplyForm(thread)}`
+  const body = `<ol class="thread-comments">${comments}</ol>${renderReplyForm(thread, context)}`
 
   /**
    * A resolved thread folds down to one line.
@@ -111,8 +125,8 @@ export function renderThread(thread: ReviewThreadView): string {
 }
 
 /** Every thread under one line, in order. */
-export function renderThreads(threads: readonly ReviewThreadView[]): string {
-  return threads.map(thread => renderThread(thread)).join('')
+export function renderThreads(threads: readonly ReviewThreadView[], context?: ThreadFormContext): string {
+  return threads.map(thread => renderThread(thread, context)).join('')
 }
 
 /**
@@ -123,11 +137,17 @@ export function renderThreads(threads: readonly ReviewThreadView[]): string {
  * before any JavaScript runs is the difference between a review screen that
  * degrades and one that stops.
  */
-function renderReplyForm(thread: ReviewThreadView): string {
+function renderReplyForm(thread: ReviewThreadView, context?: ThreadFormContext): string {
   const id = thread.id
+  const target = context
+    ? `<input type="hidden" name="owner" value="${escapeHtml(context.owner)}">`
+      + `<input type="hidden" name="repo" value="${escapeHtml(context.repository)}">`
+      + `<input type="hidden" name="number" value="${escapeHtml(String(context.number))}">`
+    : ''
 
   return `<form class="thread-reply" method="post" action="/api/repos/pulls/comments">`
     + `<input type="hidden" name="thread_id" value="${id}">`
+    + target
     + `<label class="visually-hidden" for="reply-${id}">Reply to this thread</label>`
     + `<textarea id="reply-${id}" name="body" rows="2" placeholder="Reply" class="reply-input"></textarea>`
     + `<div class="thread-actions">`
@@ -147,6 +167,7 @@ function renderReplyForm(thread: ReviewThreadView): string {
 export function threadSlotFor(
   threads: readonly ReviewThreadView[],
   path: string,
+  context?: ThreadFormContext,
 ): (line: DiffLine) => string {
   if (threads.length === 0)
     return () => ''
@@ -157,5 +178,5 @@ export function threadSlotFor(
   if (own.length === 0)
     return () => ''
 
-  return line => renderThreads(threadsForLine(own, path, line))
+  return line => renderThreads(threadsForLine(own, path, line), context)
 }

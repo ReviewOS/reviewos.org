@@ -23,6 +23,9 @@ import type { StoredDraft } from './filelist'
 import { writeHeaders } from './csrf'
 import { readDraft, readViewed, writeDraft, writeViewed } from './filelist'
 
+/** A pause in typing this long saves the draft; see the draft channel below. */
+export const DRAFT_SAVE_DELAY = 400
+
 export interface ReviewStateEndpoints {
   /** GET. Answers for the signed-in reader, or says nobody is signed in. */
   state: string
@@ -102,8 +105,11 @@ export function createReviewStore(options: {
   endpoints?: ReviewStateEndpoints | null
   /** Injected in tests. Defaults to the global. */
   send?: typeof fetch
+  /** How long typing has to pause before the draft is saved to the server. */
+  draftDelay?: number
 }): ReviewStore {
   const { scope, endpoints } = options
+  const draftDelay = options.draftDelay ?? DRAFT_SAVE_DELAY
   const send = options.send ?? ((...args: Parameters<typeof fetch>) => fetch(...args))
 
   const viewed = readViewed(scope)
@@ -124,12 +130,51 @@ export function createReviewStore(options: {
    * here surfaces an error, and why the return value is discarded rather than
    * awaited by the caller.
    */
-  const tell = (url: string, form: URLSearchParams): void => {
+  const tell = (url: string, form: URLSearchParams, signal?: AbortSignal): void => {
     void send(url, {
       method: 'PUT',
       headers: writeHeaders(),
       body: form,
+      signal,
     }).catch(() => {})
+  }
+
+  /*
+   * The draft's channel, which unlike a viewed mark is written on every
+   * keystroke.
+   *
+   * It used to send one independent PUT per keystroke, and nothing ordered
+   * them. Post a comment and `closeDraft()` sends the clearing PUT - and a
+   * keystroke's PUT still in flight could land after it, putting the posted
+   * comment's text back as a draft that reopened on the next visit. So:
+   *
+   * - typing is debounced, so a sentence is one request rather than forty;
+   * - a newer save aborts the one in flight, so a stale body is not written
+   *   over a newer one when the network reorders them;
+   * - a discard is sent at once and cancels any save still waiting, so
+   *   nothing typed before the comment was posted is sent after it.
+   *
+   * Local storage is written synchronously either way, so the debounce costs
+   * a reload nothing.
+   */
+  let pendingDraftSave: ReturnType<typeof setTimeout> | null = null
+  let draftInFlight: AbortController | null = null
+
+  const draftForm = (): URLSearchParams => new URLSearchParams({
+    path: draft?.path ?? '',
+    side: draft?.side ?? 'right',
+    from_line: String(draft?.from ?? 0),
+    to_line: String(draft?.to ?? 0),
+    body: draft?.text ?? '',
+  })
+
+  const sendDraft = (url: string): void => {
+    draftInFlight?.abort()
+
+    const controller = typeof AbortController === 'undefined' ? null : new AbortController()
+    draftInFlight = controller
+
+    tell(url, draftForm(), controller?.signal)
   }
 
   return {
@@ -156,18 +201,26 @@ export function createReviewStore(options: {
       if (!endpoints)
         return
 
+      if (pendingDraftSave != null) {
+        clearTimeout(pendingDraftSave)
+        pendingDraftSave = null
+      }
+
       // An empty body is how the draft is discarded, so a sent comment and a
       // deleted one are the same request. The anchor still travels with it:
       // the server ignores it when there is no text, and sending a draft with
       // no line to a server that later stops ignoring it would be a comment
       // anchored to nothing.
-      tell(endpoints.draft, new URLSearchParams({
-        path: draft?.path ?? '',
-        side: draft?.side ?? 'right',
-        from_line: String(draft?.from ?? 0),
-        to_line: String(draft?.to ?? 0),
-        body: draft?.text ?? '',
-      }))
+      if (draft == null) {
+        sendDraft(endpoints.draft)
+        return
+      }
+
+      const url = endpoints.draft
+      pendingDraftSave = setTimeout(() => {
+        pendingDraftSave = null
+        sendDraft(url)
+      }, draftDelay)
     },
 
     subscribe(listener: (what: 'viewed' | 'draft') => void): void {

@@ -79,6 +79,21 @@ describe('threadsForLine', () => {
 })
 
 describe('renderThread', () => {
+  test('the reply form names the pull request its buttons act on', () => {
+    const html = renderThread(thread(), { owner: 'acme', repository: 'widgets', number: 12 })
+
+    // Without these the endpoints cannot find the repository to authorize
+    // against, and both buttons answered 404.
+    expect(html).toContain('name="owner" value="acme"')
+    expect(html).toContain('name="repo" value="widgets"')
+    expect(html).toContain('name="number" value="12"')
+  })
+
+  test('the toggle sends a value the endpoint reads as a flag', () => {
+    expect(renderThread(thread({ resolved: true }))).toContain('value="false"')
+    expect(renderThread(thread({ resolved: false }))).toContain('value="true"')
+  })
+
   test('carries the conversation and where it is anchored', () => {
     const html = renderThread(thread())
 

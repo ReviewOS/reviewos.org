@@ -15,6 +15,7 @@
 import { repositoryForView } from '../../../../../functions/repo'
 import { cookieJarFromHeader } from '../../../../../functions/identity'
 import { themeChoices } from '../../../../../functions/site'
+import { protectionFor } from '../../../../../functions/review'
 
 /**
  * The themes the picker offers, read from the library rather than listed here.
@@ -100,13 +101,10 @@ const reviews = pullRequest
       .execute()
   : []
 
+// Globs included, as the merge reads it: a `release/*` rule asking for two
+// approvals is a rule this panel has to count against.
 const protection = repoRow && pullRequest
-  ? await db
-      .selectFrom('protected_branches')
-      .select(['required_approvals'])
-      .where('repository_id', '=', Number(repoRow.id))
-      .where('pattern', '=', pullRequest.base_branch)
-      .executeTakeFirst()
+  ? await protectionFor(Number(repoRow.id), String(pullRequest.base_branch))
   : undefined
 
 const reviewSummaries = reviews.map((review: any) => ({

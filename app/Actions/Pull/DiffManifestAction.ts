@@ -130,7 +130,7 @@ export default new Action({
     }
 
     const records = manifestToNdjson(streamManifest(diff, {
-      rows: { layout, threads, skipCollapsed: true, highlight, coverage, languageRules },
+      rows: { layout, threads, threadContext: { owner, repository: String(repository.name), number }, skipCollapsed: true, highlight, coverage, languageRules },
     }))
 
     const body = new ReadableStream<Uint8Array>({

@@ -203,10 +203,10 @@ describe('the store, writing', () => {
   })
 
   test('sends the anchor with the draft, not just the words', async () => {
-    const store = createReviewStore({ scope: SCOPE, endpoints: ENDPOINTS, send: sender() })
+    const store = createReviewStore({ scope: SCOPE, endpoints: ENDPOINTS, send: sender(), draftDelay: 0 })
 
     store.setDraft({ path: 'src/a.ts', side: 'left', from: 4, to: 7, text: 'hello' })
-    await Promise.resolve()
+    await Bun.sleep(5)
 
     expect(sent[0]?.body).toEqual({
       path: 'src/a.ts',
@@ -227,8 +227,58 @@ describe('the store, writing', () => {
     expect(store.draft()).toBeNull()
     expect(readDraft(SCOPE)).toBeNull()
     // An empty body, not whitespace. Whether a draft of three spaces counts as
-    // a draft is decided here, once, rather than again on the server.
-    expect(sent[1]?.body.body).toBe('')
+    // a draft is decided here, once, rather than again on the server. And only
+    // the discard: the save of "words" was still waiting, so it never went.
+    expect(sent).toHaveLength(1)
+    expect(sent[0]?.body.body).toBe('')
+  })
+
+  test('typing is one request per pause, carrying the last thing typed', async () => {
+    const store = createReviewStore({ scope: SCOPE, endpoints: ENDPOINTS, send: sender(), draftDelay: 20 })
+
+    for (const text of ['h', 'he', 'hel', 'hell', 'hello'])
+      store.setDraft({ path: 'a.ts', side: 'right', from: 1, to: 1, text })
+
+    // Written locally at once, whatever the network is doing.
+    expect(readDraft(SCOPE)?.text).toBe('hello')
+    expect(sent).toHaveLength(0)
+
+    await Bun.sleep(40)
+
+    expect(sent.map(one => one.body.body)).toEqual(['hello'])
+  })
+
+  /**
+   * The bug this channel was rebuilt for. Post a comment and the draft is
+   * cleared - and a keystroke's save that was still waiting, or still in
+   * flight, used to land after the clear and bring the posted comment back as
+   * a draft on the next visit.
+   */
+  test('a discard cancels a save still waiting, so a posted comment stays posted', async () => {
+    const store = createReviewStore({ scope: SCOPE, endpoints: ENDPOINTS, send: sender(), draftDelay: 20 })
+
+    store.setDraft({ path: 'a.ts', side: 'right', from: 1, to: 1, text: 'posted words' })
+    store.setDraft(null)
+    await Bun.sleep(40)
+
+    expect(sent.map(one => one.body.body)).toEqual([''])
+  })
+
+  test('a newer save aborts the one still in flight', async () => {
+    const signals: AbortSignal[] = []
+    const hanging: any = (_url: string, init?: any) => {
+      signals.push(init?.signal)
+      return new Promise(() => {})
+    }
+    const store = createReviewStore({ scope: SCOPE, endpoints: ENDPOINTS, send: hanging, draftDelay: 0 })
+
+    store.setDraft({ path: 'a.ts', side: 'right', from: 1, to: 1, text: 'first' })
+    await Bun.sleep(5)
+    store.setDraft(null)
+
+    expect(signals).toHaveLength(2)
+    expect(signals[0]?.aborted).toBe(true)
+    expect(signals[1]?.aborted).toBe(false)
   })
 
   /**

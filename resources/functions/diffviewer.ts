@@ -2916,7 +2916,7 @@ export function mountDiffFiles(): DiffViewer | null {
       const sha = document.createElement('span')
       sha.className = 'mono'
       sha.textContent = String(body.sha).slice(0, 10)
-      target.append(sha, document.createTextNode(` ${body.summary} — ${body.author}`))
+      target.append(sha, document.createTextNode(` ${body.summary} by ${body.author}`))
 
       if (body.pullRequest) {
         target.append(document.createTextNode(' · '))

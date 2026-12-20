@@ -10,6 +10,7 @@
 
 import { db } from '@stacksjs/database'
 import { rescue } from '@stacksjs/error-handling'
+import { webUrl } from '../Support/links'
 
 /** The states a deployment is in while it still means something. */
 export const LIVE_STATES = ['in_progress', 'active'] as const
@@ -97,12 +98,16 @@ export async function previewsFor(pullRequestId: number): Promise<PreviewLink[]>
   for (const row of rows) {
     const environment = String(row.environment)
 
-    if (!String(row.url ?? '') || newest.has(environment))
+    // Only an address a browser treats as a page: the row is written by a
+    // deploy token, and a `javascript:` value would otherwise become a link on
+    // the pull request page. See `webUrl`.
+    const url = webUrl(row.url)
+    if (!url || newest.has(environment))
       continue
 
     newest.set(environment, {
       environment,
-      url: String(row.url),
+      url,
       state: String(row.state),
       sha: String(row.head_sha ?? ''),
       run: row.workflow_run_id ? Number(row.workflow_run_id) : null,

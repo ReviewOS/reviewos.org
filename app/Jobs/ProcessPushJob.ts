@@ -296,6 +296,29 @@ async function refreshPullRequests(
       refreshed += Number(result?.numUpdatedRows ?? 0)
 
       /*
+       * And every open pull request *into* this branch, whose base just moved.
+       *
+       * `base_sha` used to be written once, when the pull request was opened,
+       * and never again. Merge one of two pull requests into main and the other
+       * kept the old tip: mergeability was computed against a commit main had
+       * moved past - "clean" while it conflicted with what main is now - and the
+       * merge's ref guard, comparing against that same stale value, refused
+       * with "the base branch moved" until somebody retargeted by hand. Diffs
+       * read from the merge base, so moving this forward changes no diff.
+       * Clearing the cached state is what sends mergeability back to be asked.
+       */
+      const retargeted = await db
+        .updateTable('pull_requests')
+        .set({ base_sha: update.after, mergeable_state: 'unknown' })
+        .where('repository_id', '=', repositoryId)
+        .where('base_branch', '=', update.name)
+        .where('state', '=', 'open')
+        .executeTakeFirst()
+
+      refreshed += Number(retargeted?.numUpdatedRows ?? 0)
+
+
+      /*
        * `pr:synchronized`, the event a reviewing agent most needs.
        *
        * Emitted after the row is updated, so a receiver that immediately reads

@@ -151,6 +151,13 @@ beforeAll(async () => {
 
     created.repositoryId = Number(repository?.id)
 
+    // Write access, so the approvals below are ones the branch rule counts.
+    await (globalThis as any).db.insertInto('repo_collaborators').values({
+      repository_id: created.repositoryId,
+      user_id: created.reviewerId,
+      permission: 'write',
+    }).execute()
+
     await (globalThis as any).db
       .insertInto('protected_branches')
       .values({ repository_id: created.repositoryId, pattern: 'main', required_approvals: 1 })
@@ -239,6 +246,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   try {
+    if (created.repositoryId)
+      await (globalThis as any).db.deleteFrom('repo_collaborators').where('repository_id', '=', created.repositoryId).execute()
     if (created.repositoryId)
       await (globalThis as any).db.deleteFrom('repositories').where('id', '=', created.repositoryId).execute()
 

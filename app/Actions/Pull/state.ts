@@ -154,6 +154,9 @@ export function editPullRequest(
     if (!title)
       return { ok: false, error: 'A pull request needs a title', status: 422 }
 
+    if (title.length > 255)
+      return { ok: false, error: 'A pull request title can be at most 255 characters', status: 422 }
+
     changes.title = title
   }
 

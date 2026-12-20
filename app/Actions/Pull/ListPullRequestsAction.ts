@@ -1,6 +1,6 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
-import { decodeCursor, isAfter, pageSize, toPage } from '../../Api/cursor'
+import { decodeCursor, pageSize, toPage } from '../../Api/cursor'
 import { apiError } from '../../Api/errors'
 import { conditional, etagFrom } from '../../Api/etag'
 import { pick, readFields, withRequired } from '../../Api/fields'
@@ -92,56 +92,83 @@ export default new Action({
     ])
 
     return await conditional(request, tag, async () => {
-      let query = db
-        .selectFrom('pull_requests')
-        .selectAll()
-        .where('repository_id', '=', repository.id)
-
-      if (state !== 'all')
-        query = query.where('state', '=', state)
-
       const base = String(request.get('base') ?? '').trim()
-      if (base)
-        query = query.where('base_branch', '=', base)
-
       const author = String(request.get('author') ?? '').trim().toLowerCase()
-      if (author) {
-        const found = await db
-          .selectFrom('users')
-          .select(['id'])
-          .where('handle', '=', author)
-          .executeTakeFirst()
 
-        // An unknown handle is an empty list, not an error. A caller filtering
-        // by somebody who left should get "none" rather than a 422 it has to
-        // special-case.
-        query = query.where('author_id', '=', Number(found?.id ?? 0))
+      // An unknown handle is an empty list, not an error. A caller filtering
+      // by somebody who left should get "none" rather than a 422 it has to
+      // special-case.
+      const authorId = author
+        ? Number((await db
+            .selectFrom('users')
+            .select(['id'])
+            .where('handle', '=', author)
+            .executeTakeFirst())?.id ?? 0)
+        : null
+
+      // The columns `shape` reads and nothing else. `selectAll` carried every
+      // body on the page, and the page never shows one.
+      const scope = () => {
+        let query = db
+          .selectFrom('pull_requests')
+          .select(LIST_COLUMNS)
+          .where('repository_id', '=', repository.id)
+
+        if (state !== 'all')
+          query = query.where('state', '=', state)
+
+        if (base)
+          query = query.where('base_branch', '=', base)
+
+        if (authorId !== null)
+          query = query.where('author_id', '=', authorId)
+
+        return query
       }
 
       /*
-       * Newest first, then by id, and the second half is not decoration.
-       * `created_at` alone is not a total ordering: two pull requests opened in
-       * the same millisecond straddle a page boundary and one is never
-       * returned, which is the exact failure offset paging has and the reason
-       * this uses a cursor at all.
+       * The page boundary in SQL, as two segments.
+       *
+       * This used to read every pull request in the repository, bodies and all,
+       * then filter by cursor and slice in memory - so page forty of a mirror
+       * with fifty thousand pull requests cost fifty thousand rows, and so did
+       * page one. The boundary is `created_at < v OR (created_at = v AND id < i)`,
+       * and the builder cannot write the `OR`, so it is split along it the way
+       * the issue list does: the rest of the cursor's own timestamp first, then
+       * everything older. Newest first, then by id: `created_at` alone is not a
+       * total order, and two pull requests opened in the same millisecond would
+       * straddle a page boundary with one never returned.
        */
-      const rows: any[] = await query
-        .orderBy('created_at', 'desc')
-        .orderBy('id', 'desc')
-        .execute()
+      const want = size + 1
+      const rows: any[] = []
 
-      /*
-       * Filtered with the shared comparison rather than a second one written
-       * here. Two definitions of "after" is how a cursor comes to skip a row
-       * in one endpoint and repeat it in another, and the bug looks like a
-       * database problem rather than a disagreement between two functions.
-       */
-      const ordered = rows.filter(row =>
-        isAfter({ value: String(row.created_at ?? ''), id: Number(row.id) }, after, 'desc'),
-      )
+      if (!after) {
+        rows.push(...await scope()
+          .orderBy('created_at', 'desc')
+          .orderBy('id', 'desc')
+          .limit(want)
+          .execute())
+      }
+      else {
+        rows.push(...await scope()
+          .where('created_at', '=', after.value)
+          .where('id', '<', after.id)
+          .orderBy('id', 'desc')
+          .limit(want)
+          .execute())
 
-      const page = toPage(ordered, size, row => ({
-        value: String(row.created_at ?? ''),
+        if (rows.length < want) {
+          rows.push(...await scope()
+            .where('created_at', '<', after.value)
+            .orderBy('created_at', 'desc')
+            .orderBy('id', 'desc')
+            .limit(want - rows.length)
+            .execute())
+        }
+      }
+
+      const page = toPage(rows, size, row => ({
+        value: timestampOf(row.created_at),
         id: Number(row.id),
       }))
 
@@ -159,6 +186,40 @@ export default new Action({
     })
   },
 })
+
+/** Every column `shape` reads, and the two the cursor is built from. */
+const LIST_COLUMNS = [
+  'id',
+  'number',
+  'title',
+  'state',
+  'draft',
+  'author_id',
+  'external_author',
+  'base_branch',
+  'head_branch',
+  'head_sha',
+  'additions',
+  'deletions',
+  'changed_files',
+  'stack_parent_id',
+  'created_at',
+  'updated_at',
+] as const
+
+/**
+ * A timestamp as a cursor carries it.
+ *
+ * Drivers hand these back as `Date` more often than not, and `String(date)` is
+ * a human-readable spelling the database will not compare against. ISO is the
+ * one that survives the round trip - the same rule the issue list's cursors use.
+ */
+function timestampOf(value: unknown): string {
+  if (value instanceof Date)
+    return value.toISOString()
+
+  return String(value ?? '')
+}
 
 /** The handles for these author ids, in one query. */
 async function authorsFor(ids: number[]): Promise<Map<number, string>> {

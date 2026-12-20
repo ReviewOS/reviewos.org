@@ -263,6 +263,7 @@ export async function reviewLoad(handles: readonly string[]): Promise<Record<str
     .innerJoin('users', 'users.id', '=', 'pull_request_reviewers.reviewer_id')
     .innerJoin('pull_requests', 'pull_requests.id', '=', 'pull_request_reviewers.pull_request_id')
     .select(['users.handle as handle'])
+    .where('pull_request_reviewers.reviewer_type', '=', 'user')
     .where('users.handle', 'in', handles.map(one => one.toLowerCase()))
     .whereNull('pull_request_reviewers.responded_at')
     .where('pull_requests.state', '=', 'open')

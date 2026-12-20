@@ -125,6 +125,7 @@ async function alreadyInvolved(pullRequestId: number, authorId: number): Promise
     .innerJoin('users', 'users.id', '=', 'pull_request_reviewers.reviewer_id')
     .select(['users.handle as handle'])
     .where('pull_request_reviewers.pull_request_id', '=', pullRequestId)
+    .where('pull_request_reviewers.reviewer_type', '=', 'user')
     .execute()
 
   const handles = rows.map(row => String(row.handle))

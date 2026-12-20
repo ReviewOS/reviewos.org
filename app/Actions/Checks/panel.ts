@@ -15,6 +15,7 @@
 import type { Report, RollupState } from './rollup'
 import { fromCheckRun, fromStatus, rollup } from './rollup'
 import { requirementsSatisfied, statusAsRun } from './status'
+import { webUrl } from '../Support/links'
 
 /** How an entry reads: the word, and the colour that goes with it. */
 export type CheckTone = 'good' | 'bad' | 'warn' | 'muted'
@@ -183,7 +184,7 @@ export function entryFromRun(row: any, options: { required: Set<string>, headSha
     tone: stale ? 'muted' : tone,
     attempt: Number(row.attempt) || 1,
     duration: durationBetween(row.started_at, row.completed_at),
-    detailsUrl: row.details_url ? String(row.details_url) : '',
+    detailsUrl: webUrl(row.details_url),
     summary: row.summary ? String(row.summary) : '',
     required: options.required.has(String(row.name ?? '')),
     stale,
@@ -209,7 +210,7 @@ export function entryFromStatus(row: any, required: Set<string>): CheckEntry {
     tone,
     attempt: 1,
     duration: '',
-    detailsUrl: row.target_url ? String(row.target_url) : '',
+    detailsUrl: webUrl(row.target_url),
     summary: row.description ? String(row.description) : '',
     required: required.has(String(row.context ?? '')),
     stale: false,

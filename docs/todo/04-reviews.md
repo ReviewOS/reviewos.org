@@ -940,3 +940,56 @@ in July 2026. Both agree on the mechanics, so this follows them rather than inve
   on an instance that has not run the backfill. `tests/e2e/pull-tabs.test.ts` failed on
   `description</strong>` being absent, which is exactly what it is for. The opening post is the
   change's own body now and never consults that row; only comments and body reactions do.
+
+## Audit, December 2026
+
+A read-only audit of the review surface, then fixes. Each line is one defect that shipped.
+
+- [x] **A glob branch rule protected pushes and nothing else.** Every merge path, the pull request
+  page and the deploy gate looked rules up with `pattern = base_branch`, while the push gate has
+  always matched `release/*` and taken the most restrictive of every matching rule. A pull request
+  into `release/1.0` merged past required approvals, checks and push restrictions. All of them now
+  read `protectionFor` (`Pull/branchProtection.ts`), which folds the matching rules the way the push
+  gate does, and a writer has to satisfy every push restriction in force.
+- [x] **A stack merge skipped the base branch's rules above the bottom member.** Blockers were
+  computed against each member's own base, a feature branch nobody protects, and members were then
+  retargeted onto main and merged with no second look. Rules are now read for the branch the stack
+  lands on, re-checked per member right before it merges, with the strategy actually in use and the
+  repository's allowed strategies; the default strategy is the repository's, not `merge`; and the
+  stack is loaded with `loadStackRows` rather than every pull request in the repository.
+- [x] **Anybody signed in could approve, or block, a pull request in a public repository.**
+  `pull:review` is read-level, and every reader's latest verdict counted. Only reviewers who could
+  merge the change themselves move the gate now (`Pull/reviewAuthority.ts`); everyone else's review
+  stays on the page as a review.
+- [x] **A team review request read as a user's.** `pull_request_reviewers` holds team rows too, and
+  the queue, the badge count, reviewer load and suggestions matched on `reviewer_id` alone: user 7
+  saw a private pull request a team 7 was asked to review, and answered that team's request by
+  reviewing anything. Every user-meaning query filters `reviewer_type = 'user'`.
+- [x] **`base_sha` was written once and never again.** Merge one of two pull requests into main and
+  the other kept the old tip: "clean" while it conflicted with main as it is, and refused with "the
+  base branch moved" until retargeted by hand. A push to a branch now advances `base_sha` on every
+  open pull request into it, and the merge reads the live base tip.
+- [x] **Reopening kept a stale head**, so a merge after close, push, reopen landed the old commits
+  and silently dropped the new ones. Reopen takes the branch as it is now.
+- [x] **The Resolve, Unresolve and Reply buttons under every thread could not work.** The form
+  posted to a PUT-only route, sent no `owner`/`repo`/`number` so authorization answered 404, and
+  `Boolean('false')` made Unresolve resolve. The form carries the pull request, the route takes POST,
+  and `resolved` is read as a flag.
+- [x] **A locked conversation still took line comments and review bodies.** Both now honour the
+  shadow row's lock as issue comments do.
+- [x] **Retargeting could make a stack cycle**, B on A and then A onto B's head, with neither ever
+  mergeable. Refused when the proposed parent is stacked on the pull request.
+- [x] **Inline comments were unbounded**: any number per review, any length, and a negative
+  `start_line` accepted. Capped at 200 per review and the draft limit per body.
+- [x] **Review comments never recorded their review**, although the column existed.
+- [x] **Repeating a review request, or closing a closed pull request, notified again.**
+- [x] **A pull request title had no length limit**, and past 500 the insert failed as a 500.
+- [x] **The pull request list read every row, bodies included, for every page.** The keyset
+  boundary is in SQL now, as two segments the way the issue list does it, selecting only the
+  columns the list shows; cursor values are ISO rather than `String(date)`.
+- [x] **Deploy and check links accepted any scheme.** A token that can report a check could put a
+  `javascript:` link on the pull request page. Only http and https are stored or rendered
+  (`Support/links.ts`).
+- [x] **Draft autosave sent one request per keystroke**, and a late one could land after the clear
+  and bring a posted comment's draft back. Saves wait for a pause in typing, a newer one aborts the
+  one in flight, and clearing cancels anything waiting.

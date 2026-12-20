@@ -189,7 +189,8 @@ export async function outstandingRequestCount(userId: number): Promise<number> {
     portable(`SELECT COUNT(DISTINCT "p"."id") AS "waiting"
     FROM "pull_request_reviewers" "r"
     JOIN "pull_requests" "p" ON "p"."id" = "r"."pull_request_id"
-    WHERE "r"."reviewer_id" = $1
+    WHERE "r"."reviewer_type" = 'user'
+      AND "r"."reviewer_id" = $1
       AND "r"."responded_at" IS NULL
       AND "p"."state" = 'open'
       AND NOT "p"."draft"`),
@@ -221,8 +222,10 @@ async function queueRows(scope: { reviewerId?: number, authorId?: number }): Pro
   // The reviewer's half is bounded by who was asked; the author's half by who
   // opened it, still requiring an outstanding request so a pull request nobody
   // has been asked to look at is not reported as waiting on anybody.
+  // `reviewer_type` because the table holds team requests too, and a team's id
+  // read as a user's id put a private pull request in a stranger's queue.
   const predicate = scope.reviewerId
-    ? `"r"."reviewer_id" = $1`
+    ? `"r"."reviewer_type" = 'user' AND "r"."reviewer_id" = $1`
     : `"p"."author_id" = $1`
 
   /*

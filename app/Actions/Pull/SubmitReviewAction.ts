@@ -3,6 +3,9 @@ import { refusal, spendFor } from '../../Api/token-limits'
 import { schema, isEnumInput } from '@stacksjs/validation'
 import { authorizeRepository } from '../Repo/authorize'
 import { refuse } from '../Support/forge'
+import { conversationLocked } from './locked'
+import { DRAFT_LIMIT } from './reviewState'
+import { mayComment } from '../Issue/state'
 import { rescue } from '@stacksjs/error-handling'
 
 const STATES = ['approved', 'changes_requested', 'commented'] as const
@@ -64,7 +67,7 @@ export default new Action({
     if (!auth.ok)
       return refuse(request, auth.error, auth.status)
 
-    const { repository, user } = auth.context
+    const { repository, user, can } = auth.context
     if (!user)
       return refuse(request, 'Unauthenticated', 401)
 
@@ -98,6 +101,9 @@ export default new Action({
 
     if (pullRequest.state !== 'open')
       return refuse(request, 'This pull request is no longer open', 409)
+
+    if (!mayComment({ locked: await conversationLocked(Number(repository.id), number), isMaintainer: can('issue:close') }))
+      return refuse(request, 'This conversation is locked', 423)
 
     // Approving your own work defeats the point of requiring an approval.
     // Commenting on it does not, so only the two deciding states are refused.
@@ -192,6 +198,7 @@ export default new Action({
       .updateTable('pull_request_reviewers')
       .set({ responded_at: new Date().toISOString() })
       .where('pull_request_id', '=', Number(pullRequest.id))
+      .where('reviewer_type', '=', 'user')
       .where('reviewer_id', '=', user.id)
       .execute()
 
@@ -303,6 +310,12 @@ type CommentsRead
  *
  * Absent is fine and means the browser flow: publish whatever drafts exist.
  */
+/** Inline comments one review may carry. Far past any review a person writes. */
+const MAX_INLINE_COMMENTS = 200
+
+/** The longest one comment may be: the same bound an unsent draft has. */
+const MAX_COMMENT_LENGTH = DRAFT_LIMIT
+
 function readComments(request: RequestInstance): CommentsRead {
   const raw = request.get('comments')
 
@@ -311,6 +324,11 @@ function readComments(request: RequestInstance): CommentsRead {
 
   if (!Array.isArray(raw))
     return { ok: false, error: 'comments must be an array', problems: [] }
+
+  // One request, one rate-limit unit, and two rows per comment. Uncapped, a
+  // single review could write any number of threads.
+  if (raw.length > MAX_INLINE_COMMENTS)
+    return { ok: false, error: `A review can carry at most ${MAX_INLINE_COMMENTS} inline comments`, problems: [] }
 
   const comments: InlineComment[] = []
   const problems: Array<{ index: number, problem: string }> = []
@@ -327,6 +345,8 @@ function readComments(request: RequestInstance): CommentsRead {
 
     if (!body)
       problems.push({ index, problem: 'body is required' })
+    else if (body.length > MAX_COMMENT_LENGTH)
+      problems.push({ index, problem: `body can be at most ${MAX_COMMENT_LENGTH} characters` })
 
     // A comment with no line is a comment on the pull request, and there is an
     // endpoint for that. Anchoring it to line 0 here would put it somewhere
@@ -397,6 +417,9 @@ async function writeComments(
       .insertInto('review_comments')
       .values({
         review_thread_id: threadId,
+        // Linked, so "this review's comments" is a query and a dismissal can
+        // say which remarks it dismissed. The context carried the id all along.
+        review_id: context.reviewId,
         repository_id: context.repositoryId,
         author_id: context.authorId,
         body: comment.body,

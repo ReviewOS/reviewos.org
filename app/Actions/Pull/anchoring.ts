@@ -172,7 +172,13 @@ export function reviewIsStale(reviewCommitSha: string | null, headSha: string | 
  * saying "not like this" is not outvoted by two saying "fine".
  */
 export function approvalsSatisfied(input: {
-  reviews: Array<{ reviewerId: number, state: string, commitSha: string | null, machine?: boolean }>
+  /**
+   * `binding: false` marks a reviewer whose verdict the branch rule does not
+   * count - somebody who can read the repository but not land code in it. See
+   * `reviewAuthority.ts`. Absent reads as binding, so a caller that predates the
+   * field keeps its old behaviour rather than silently dropping every review.
+   */
+  reviews: Array<{ reviewerId: number, state: string, commitSha: string | null, machine?: boolean, binding?: boolean }>
   headSha: string | null
   requiredApprovals: number
   dismissStaleReviews: boolean
@@ -191,6 +197,8 @@ export function approvalsSatisfied(input: {
   const latest = new Map<number, { state: string, commitSha: string | null, machine: boolean }>()
   for (const review of input.reviews) {
     if (review.state === 'pending' || review.state === 'dismissed')
+      continue
+    if (review.binding === false)
       continue
     latest.set(review.reviewerId, {
       state: review.state,

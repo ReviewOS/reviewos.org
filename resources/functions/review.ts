@@ -149,6 +149,8 @@ import { annotationsByLine as annotationsByLineImpl, annotationsForLine as annot
 import { refreshMergeability as refreshMergeabilityImpl } from '../../app/Actions/Pull/refresh-mergeability'
 import { isBehindBase as isBehindBaseImpl } from '../../app/Actions/Pull/mergeability'
 import { pushActorFor as pushActorForImpl } from '../../app/Actions/Git/access'
+import { protectionFor as protectionForImpl } from '../../app/Actions/Pull/branchProtection'
+import { reviewersWithAuthority as reviewersWithAuthorityImpl } from '../../app/Actions/Pull/reviewAuthority'
 
 export const parseDiff = parseDiffImpl
 export const diffTotals = diffTotalsImpl
@@ -184,6 +186,10 @@ export const isMergeStrategy = isMergeStrategyImpl
  */
 export const isBehindBase = isBehindBaseImpl
 export const pushActorFor = pushActorForImpl
+// Every rule covering a branch, globs included, folded most restrictive first:
+// the one reading of a branch's protection the merge actions and the page share.
+export const protectionFor = protectionForImpl
+export const reviewersWithAuthority = reviewersWithAuthorityImpl
 export const requirementsSatisfied = requirementsSatisfiedImpl
 
 /**

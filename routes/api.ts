@@ -763,6 +763,9 @@ route.post('/repos/pulls/review-requests', 'Actions/Pull/RequestReviewAction').m
 route.put('/repos/pulls/reviews/dismiss', 'Actions/Pull/DismissReviewAction').middleware('auth')
 route.post('/repos/pulls/comments', 'Actions/Pull/CommentOnCodeAction').middleware('auth')
 route.put('/repos/pulls/threads', 'Actions/Pull/ResolveThreadAction').middleware('auth')
+// POST as well: the plain form under every thread can only send POST, and its
+// Resolve button was a 405 for as long as this was PUT alone.
+route.post('/repos/pulls/threads', 'Actions/Pull/ResolveThreadAction').middleware('auth')
 route.post('/repos/pulls/mergeability', 'Actions/Pull/RefreshMergeabilityAction').middleware('auth')
 // "I have read this round": advance last-looked without submitting a verdict.
 route.post('/repos/pulls/last-look', 'Actions/Pull/AdvanceLastLookAction').middleware('auth')

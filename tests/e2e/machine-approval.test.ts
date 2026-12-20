@@ -128,6 +128,16 @@ beforeAll(async () => {
 
     created.repositoryId = Number(repository?.id)
 
+    // The agent is a collaborator with write access, as a reviewing agent on a
+    // real repository would be. Without a grant its verdict would not count
+    // for a different reason - it could not land the change itself - and this
+    // file is about the machine rule, not that one.
+    await db.insertInto('repo_collaborators').values({
+      repository_id: created.repositoryId,
+      user_id: created.botId,
+      permission: 'write',
+    }).execute()
+
     const head = 'b'.repeat(40)
     const pullRequest: any = await db
       .insertInto('pull_requests')
@@ -188,6 +198,7 @@ afterAll(async () => {
 
       if (created.repositoryId) {
         await db.deleteFrom('protected_branches').where('repository_id', '=', created.repositoryId).execute()
+        await db.deleteFrom('repo_collaborators').where('repository_id', '=', created.repositoryId).execute()
         await db.deleteFrom('repositories').where('id', '=', created.repositoryId).execute()
       }
 
