@@ -417,6 +417,53 @@ describe('approvalsSatisfied', () => {
     expect(result.approvals).toBe(0)
   })
 
+  test('a comment after a change request leaves the block in place', () => {
+    const result = approvalsSatisfied({
+      reviews: [
+        { reviewerId: 1, state: 'approved', commitSha: head },
+        { reviewerId: 2, state: 'changes_requested', commitSha: head },
+        { reviewerId: 2, state: 'commented', commitSha: head },
+      ],
+      headSha: head,
+      requiredApprovals: 1,
+      dismissStaleReviews: false,
+    })
+
+    expect(result.blocking).toBe(1)
+    expect(result.satisfied).toBe(false)
+  })
+
+  test('and a comment after an approval keeps the approval', () => {
+    const result = approvalsSatisfied({
+      reviews: [
+        { reviewerId: 1, state: 'approved', commitSha: head },
+        { reviewerId: 1, state: 'commented', commitSha: head },
+      ],
+      headSha: head,
+      requiredApprovals: 1,
+      dismissStaleReviews: false,
+    })
+
+    expect(result.satisfied).toBe(true)
+  })
+
+  test('dismissing a change request does not bring back the approval before it', () => {
+    const result = approvalsSatisfied({
+      reviews: [
+        { reviewerId: 1, state: 'approved', commitSha: head },
+        { reviewerId: 1, state: 'changes_requested', commitSha: head },
+        { reviewerId: 1, state: 'dismissed', commitSha: head },
+      ],
+      headSha: head,
+      requiredApprovals: 1,
+      dismissStaleReviews: false,
+    })
+
+    expect(result.blocking).toBe(0)
+    expect(result.approvals).toBe(0)
+    expect(result.satisfied).toBe(false)
+  })
+
   test('no approvals are needed when none are required', () => {
     expect(approvalsSatisfied({
       reviews: [],

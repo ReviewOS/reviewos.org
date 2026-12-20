@@ -993,3 +993,10 @@ A read-only audit of the review surface, then fixes. Each line is one defect tha
 - [x] **Draft autosave sent one request per keystroke**, and a late one could land after the clear
   and bring a posted comment's draft back. Saves wait for a pause in typing, a newer one aborts the
   one in flight, and clearing cancels anything waiting.
+
+## Second audit
+
+Fixes from the second whole-codebase audit, each with a test that failed before it.
+
+- [x] A comment review is not a verdict: it neither lifts a reviewer's change request nor drops their approval
+- [x] Dismissing a review leaves the reviewer with no verdict, rather than reviving the review it replaced

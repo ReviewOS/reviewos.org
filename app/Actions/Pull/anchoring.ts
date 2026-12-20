@@ -192,14 +192,25 @@ export function approvalsSatisfied(input: {
    */
   countMachineApprovals?: boolean
 }): { satisfied: boolean, approvals: number, blocking: number, uncounted: number, human: number } {
-  // Only the latest review from each reviewer counts; an approval after a
+  // Only the latest verdict from each reviewer counts; an approval after a
   // change request is a change of mind, not a second opinion.
   const latest = new Map<number, { state: string, commitSha: string | null, machine: boolean }>()
   for (const review of input.reviews) {
-    if (review.state === 'pending' || review.state === 'dismissed')
+    /*
+     * A comment is not a verdict. Counting it as the reviewer's latest word
+     * let "changes requested, then one more nit" lift the block, and silently
+     * dropped an approval the same way.
+     */
+    if (review.state === 'pending' || review.state === 'commented')
       continue
     if (review.binding === false)
       continue
+    /*
+     * A dismissed review is the reviewer's latest word, withdrawn: it leaves
+     * them with no verdict at all. Skipping it instead made the review before
+     * it the latest again, so dismissing a change request brought back the
+     * approval that request had replaced.
+     */
     latest.set(review.reviewerId, {
       state: review.state,
       commitSha: review.commitSha,
