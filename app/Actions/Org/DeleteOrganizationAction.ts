@@ -111,6 +111,26 @@ export default new Action({
       detail: { handle },
     })
 
+    /*
+     * Its machine accounts lose every credential before it goes.
+     *
+     * A machine account is a `users` row that points at the organization, and
+     * its membership went with the cascades - but its tokens did not, so a
+     * deploy key's worth of automation kept authenticating, as an account
+     * nobody could manage any more, to everything a signed-in user can do on
+     * a public repository. The rows stay, as the deprovisioned accounts of
+     * people do, so the audit trail they appear in keeps its names.
+     */
+    const machines: any[] = await db
+      .selectFrom('users')
+      .select(['id'])
+      .where('machine_for_organization_id', '=', organizationId)
+      .execute()
+
+    const { revokeEverything } = await import('../Auth/provision')
+    for (const machine of machines)
+      await revokeEverything(Number(machine.id))
+
     await db.deleteFrom('organizations').where('id', '=', organizationId).execute()
 
     return succeed(request, { deleted: true, handle }, 'Organization deleted')

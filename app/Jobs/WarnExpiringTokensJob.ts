@@ -44,6 +44,7 @@ export default new Job({
       .execute()
 
     let warned = 0
+    const owners = await accountsOf((rows as any[]).map(row => Number(row.user_id)))
 
     for (const row of rows as any[]) {
       const expiresAtMs = parseTime(row.expires_at)
@@ -62,7 +63,22 @@ export default new Job({
       const userId = Number(row.user_id)
       const name = String(row.name)
       const when = describeDeadline(decision.daysLeft)
-      const title = `Your access token "${name}" expires ${when}`
+      const account = owners.get(userId)
+
+      /*
+       * A machine account's token is its organization owners' to rotate.
+       *
+       * The warning used to go to the machine account itself, whose address is
+       * `@{org}.machine.invalid` and whose inbox nobody can open - so the
+       * deploy key behind a release pipeline expired without anybody hearing.
+       * The owners are the people who can issue its replacement.
+       */
+      const recipients = account?.machineFor
+        ? await organizationOwners(account.machineFor)
+        : [userId]
+      const title = account?.machineFor
+        ? `The access token "${name}" on machine account ${account.handle} expires ${when}`
+        : `Your access token "${name}" expires ${when}`
 
       // Recorded before the message goes out, not after. A send that throws
       // half way would otherwise be retried by the queue and warn again on the
@@ -74,33 +90,13 @@ export default new Job({
         .where('id', '=', Number(row.id))
         .execute()
 
-      await db.insertInto('notifications').values({
-        user_id: userId,
-        type: 'token:expiring',
-        data: JSON.stringify({
-          title,
-          // Straight to the page that can do something about it. Rotation is
-          // the action this message is asking for, and it lives here.
-          url: '/settings/tokens',
-          reason: 'token_expiring',
-          repository: null,
-          number: null,
-        }),
-      }).execute()
+      // Said plainly, because the useful reply to this mail is an action and
+      // the reader needs to know which one. Rotating keeps the old token
+      // alive for a day, which is the part that makes acting on this cheap.
+      const reason = `${account?.machineFor ? 'a token on a machine account you own' : 'a token on your account'} is about to expire. Rotating it issues a replacement and leaves this one working for 24 hours`
 
-      await queueEmail({
-        userId,
-        event: 'token:expiring',
-        channel: 'email',
-        title,
-        url: '/settings/tokens',
-        repository: null,
-        // Said plainly, because the useful reply to this mail is an action and
-        // the reader needs to know which one. Rotating keeps the old token
-        // alive for a day, which is the part that makes acting on this cheap.
-        reason: 'a token on your account is about to expire. Rotating it issues a replacement and leaves this one working for 24 hours',
-        subjects: [],
-      })
+      for (const recipient of recipients)
+        await warn(recipient, title, reason)
 
       warned++
     }
@@ -108,6 +104,73 @@ export default new Job({
     return { examined: rows.length, warned }
   },
 })
+
+/** One person's warning: the inbox row and the email. */
+async function warn(userId: number, title: string, reason: string): Promise<void> {
+  await db.insertInto('notifications').values({
+    user_id: userId,
+    type: 'token:expiring',
+    data: JSON.stringify({
+      title,
+      // Straight to the page that can do something about it. Rotation is
+      // the action this message is asking for, and it lives here.
+      url: '/settings/tokens',
+      reason: 'token_expiring',
+      repository: null,
+      number: null,
+    }),
+  }).execute()
+
+  await queueEmail({
+    userId,
+    event: 'token:expiring',
+    channel: 'email',
+    title,
+    url: '/settings/tokens',
+    repository: null,
+    // Said plainly, because the useful reply to this mail is an action and
+    // the reader needs to know which one. Rotating keeps the old token
+    // alive for a day, which is the part that makes acting on this cheap.
+    reason: 'a token on your account is about to expire. Rotating it issues a replacement and leaves this one working for 24 hours',
+    subjects: [],
+  })
+}
+
+/** Each token holder's handle and, for a machine account, its organization. */
+async function accountsOf(userIds: readonly number[]): Promise<Map<number, { handle: string, machineFor: number | null }>> {
+  const accounts = new Map<number, { handle: string, machineFor: number | null }>()
+  const unique = [...new Set(userIds)]
+
+  for (let index = 0; index < unique.length; index += 500) {
+    const rows: any[] = await db
+      .selectFrom('users')
+      .select(['id', 'handle', 'machine_for_organization_id'])
+      .where('id', 'in', unique.slice(index, index + 500))
+      .execute()
+
+    for (const row of rows) {
+      accounts.set(Number(row.id), {
+        handle: String(row.handle ?? ''),
+        machineFor: row.machine_for_organization_id ? Number(row.machine_for_organization_id) : null,
+      })
+    }
+  }
+
+  return accounts
+}
+
+/** The people who own an organization, invitations not counted. */
+async function organizationOwners(organizationId: number): Promise<number[]> {
+  const rows: any[] = await db
+    .selectFrom('org_members')
+    .select(['user_id'])
+    .where('organization_id', '=', organizationId)
+    .where('role', '=', 'owner')
+    .whereNotNull('joined_at')
+    .execute()
+
+  return rows.map(row => Number(row.user_id))
+}
 
 /**
  * Hand the email to the notification job.

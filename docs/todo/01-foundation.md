@@ -968,3 +968,5 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] Members can leave an organization and decline an invitation, and an owner can withdraw one; the remove route no longer demands `members:manage` up front
 - [x] Owner counts and owner changes happen under a lock on the organization, so two owners cannot demote each other to none
 - [x] Reserved handles cover every top-level view and route segment, checked by a test that reads them from disk
+- [x] Deleting an organization revokes its machine accounts' tokens and sessions
+- [x] A machine account's expiring-token warning goes to its organization's owners, not its unreachable inbox

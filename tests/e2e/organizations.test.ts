@@ -28,6 +28,7 @@ const created = {
   orgId: 0,
   orgHandle: '',
   repositoryId: 0,
+  machineId: 0,
 }
 
 let available = false
@@ -140,7 +141,10 @@ afterAll(async () => {
       if (created.orgId)
         await db.deleteFrom('organizations').where('id', '=', created.orgId).execute()
 
-      const users = [created.ownerId, created.inviteeId, created.outsiderId].filter(Boolean)
+      if (created.machineId)
+        await db.deleteFrom('access_tokens').where('user_id', '=', created.machineId).execute()
+
+      const users = [created.ownerId, created.inviteeId, created.outsiderId, created.machineId].filter(Boolean)
       if (users.length > 0)
         await db.deleteFrom('users').where('id', 'in', users).execute()
     }
@@ -466,6 +470,30 @@ describe('deleting the organization', () => {
     await db.deleteFrom('repositories').where('id', '=', created.repositoryId).execute()
     created.repositoryId = 0
 
+    // A machine account of the organization, holding a token. Its membership
+    // goes with the cascade; its token used to stay, authenticating as an
+    // account nobody could manage any more.
+    const machineHandle = unique('orgbot')
+    const machine: any = await db.insertInto('users').values({
+      name: 'Deploy bot',
+      email: `${machineHandle}@example.com`,
+      handle: machineHandle,
+      password: 'x',
+      machine_for_organization_id: created.orgId,
+    }).returning(['id']).executeTakeFirst()
+    created.machineId = Number(machine?.id)
+
+    const { generateToken } = await import('../../app/Actions/Tokens/secret')
+    const token = generateToken()
+    await db.insertInto('access_tokens').values({
+      user_id: created.machineId,
+      name: 'deploy',
+      prefix: token.prefix,
+      token_hash: token.hash,
+      selection: 'all',
+      expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    }).execute()
+
     const deleted = await post('/api/orgs/delete', created.ownerToken, {
       organization_id: created.orgId,
       confirm: created.orgHandle,
@@ -482,6 +510,9 @@ describe('deleting the organization', () => {
       .execute()
 
     expect(left).toHaveLength(0)
+
+    const tokens: any[] = await db.selectFrom('access_tokens').select(['id']).where('user_id', '=', created.machineId).execute()
+    expect(tokens).toHaveLength(0)
     created.orgId = 0
   })
 })

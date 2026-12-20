@@ -1111,4 +1111,53 @@ describe('the expiry warning sweep', () => {
 
     await cleanup(issued.id)
   })
+
+  test('a machine account\'s warning goes to the owners of its organization', async () => {
+    if (!available)
+      return
+
+    // The machine account's own address is `@{org}.machine.invalid`, an inbox
+    // nobody can open, so warning it was warning nobody.
+    const tag = `${Date.now()}${Math.floor(Math.random() * 1e6)}`
+    const organization: any = await db.insertInto('organizations').values({ name: 'Token owners', handle: `tokorg${tag}` }).returning(['id']).executeTakeFirst()
+    const organizationId = Number(organization?.id)
+    const machine: any = await db.insertInto('users').values({
+      name: 'Deploy bot',
+      email: `tokbot${tag}@example.com`,
+      handle: `tokbot${tag}`,
+      password: 'x',
+      machine_for_organization_id: organizationId,
+    }).returning(['id']).executeTakeFirst()
+    const machineId = Number(machine?.id)
+
+    try {
+      await db.insertInto('org_members').values({ organization_id: organizationId, user_id: created.ownerId, role: 'owner', joined_at: new Date().toISOString().replace('T', ' ').slice(0, 19) }).execute()
+
+      const { generateToken } = await import('../../app/Actions/Tokens/secret')
+      const token = generateToken()
+      const nowMs = Date.now()
+      await db.insertInto('access_tokens').values({
+        user_id: machineId,
+        name: `machine deploy ${tag}`,
+        prefix: token.prefix,
+        token_hash: token.hash,
+        selection: 'all',
+        expires_at: new Date(nowMs + 6 * 86_400_000).toISOString(),
+      }).execute()
+
+      await sweep(nowMs)
+
+      const rows: any[] = await db.selectFrom('notifications').select(['user_id', 'data']).where('type', '=', 'token:expiring').execute()
+      const about = rows.filter(row => String(row.data).includes(`machine deploy ${tag}`))
+      expect(about.map(row => Number(row.user_id))).toEqual([created.ownerId])
+      expect(String(about[0]?.data)).toContain(`tokbot${tag}`)
+    }
+    finally {
+      await db.deleteFrom('notifications').where('type', '=', 'token:expiring').where('user_id', 'in', [created.ownerId, machineId]).execute()
+      await db.deleteFrom('access_tokens').where('user_id', '=', machineId).execute()
+      await db.deleteFrom('org_members').where('organization_id', '=', organizationId).execute()
+      await db.deleteFrom('users').where('id', '=', machineId).execute()
+      await db.deleteFrom('organizations').where('id', '=', organizationId).execute()
+    }
+  })
 })
