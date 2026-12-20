@@ -121,21 +121,42 @@ export async function profileFeed(options: {
 
   let query = db
     .selectFrom('activity_events')
-    .select(['id', 'actor_id', 'verb', 'subject_type', 'detail', 'created_at'])
-    .where('actor_id', '=', options.actorId)
+    .leftJoin('repositories', 'repositories.id', '=', 'activity_events.repository_id')
+    .select([
+      'activity_events.id as id',
+      'activity_events.actor_id as actor_id',
+      'activity_events.verb as verb',
+      'activity_events.subject_type as subject_type',
+      'activity_events.detail as detail',
+      'activity_events.created_at as created_at',
+    ])
+    .where('activity_events.actor_id', '=', options.actorId)
 
-  if (!own)
-    query = query.where('is_public', '=', true)
+  /*
+   * Public when it happened, *and* still public now. `is_public` is frozen at
+   * write time, so a repository made private kept its issue titles and its
+   * name on its contributors' profiles for anybody to read - after somebody
+   * had decided precisely that they should not be. `discoverFeed` already
+   * joined the current visibility; this did not. An event with no repository
+   * (an account-level one) has nothing to re-check.
+   */
+  if (!own) {
+    query = query
+      .where('activity_events.is_public', '=', true)
+      .whereGroup((group: any) => group
+        .whereNull('activity_events.repository_id')
+        .orWhere('repositories.visibility', '=', 'public'))
+  }
 
   if (options.before)
-    query = query.where('id', '<', Number(options.before))
+    query = query.where('activity_events.id', '<', Number(options.before))
 
   // Ordered by id rather than by `created_at`, deliberately. Two events written
   // in the same millisecond have no stable order by time, so a cursor on time
   // can skip one or repeat one at a page boundary - and the id is monotonic,
   // matches the index's second column in practice, and is what the cursor is.
   const rows: any[] = await query
-    .orderBy('id', 'desc')
+    .orderBy('activity_events.id', 'desc')
     .limit(limit + 1)
     .execute()
 
