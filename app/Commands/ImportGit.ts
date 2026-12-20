@@ -9,6 +9,7 @@ import process from 'node:process'
 import { db } from '@stacksjs/database'
 import { mirrorClone, runGit } from '../Actions/Git/git'
 import { repositoryPath } from '../Actions/Git/storage'
+import { connectSharedHooks } from '../Actions/Git/sharedHooks'
 
 /**
  * Import any git repository, from any URL, with no metadata.
@@ -112,6 +113,11 @@ export async function importGit(url: string, options: any): Promise<void> {
    * and finds their change on a server they thought they had left.
    */
   await runGit(resolved.path!, ['remote', 'remove', 'origin'])
+
+  // The shared hooks, as every other way a repository arrives has: without
+  // them a push into the import runs no protection, no scan and records
+  // nothing until the next `buddy git:hooks`.
+  await connectSharedHooks(resolved.path!, `${ownerHandle}/${name}`)
 
   // The branch the clone actually has, rather than a guess. A repository whose
   // default branch is `master` or `trunk` and is recorded as `main` shows an

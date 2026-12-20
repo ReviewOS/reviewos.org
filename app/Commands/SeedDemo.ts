@@ -27,6 +27,7 @@ import {
 } from '../Cli/demo-content'
 import { initBare } from '../Actions/Git/git'
 import { repositoryPath } from '../Actions/Git/storage'
+import { connectSharedHooks } from '../Actions/Git/sharedHooks'
 import { branchSha, createCommit } from '../Actions/Git/write'
 import { DEFAULT_LABELS } from '../Actions/Issue/labels'
 
@@ -165,6 +166,9 @@ async function seed(requestedOwner: string): Promise<void> {
     if (!init.ok && !init.stderr.includes('already exists'))
       throw new Error(`git init failed: ${init.stderr}`)
   }
+
+  // Seeded repositories take pushes like any other, so they run the hooks.
+  await connectSharedHooks(resolved.path!)
 
   const author = { name: owner.name, email: owner.email }
   const path = resolved.path!
@@ -618,6 +622,9 @@ async function ensureServiceRepository(organizationId: number): Promise<{ reposi
     if (!init.ok && !init.stderr.includes('already exists'))
       throw new Error(`git init failed: ${init.stderr}`)
   }
+
+  // Seeded repositories take pushes like any other, so they run the hooks.
+  await connectSharedHooks(resolved.path!)
 
   return { repositoryId, disk: resolved.path! }
 }

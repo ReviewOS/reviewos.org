@@ -38,10 +38,20 @@ beforeAll(async () => {
   }
 }, 60_000)
 
+/** What the hooks test made, removed by exactly these names. */
+let source = ''
+let imported = ''
+
 afterAll(async () => {
   const db = (globalThis as any).db
-  if (userId)
+  if (userId) {
+    await db?.deleteFrom('repositories').where('owner_type', '=', 'user').where('owner_id', '=', userId).execute()
     await db?.deleteFrom('users').where('id', '=', userId).execute()
+  }
+  if (imported)
+    rmSync(imported, { recursive: true, force: true })
+  if (source)
+    rmSync(source, { recursive: true, force: true })
 
   // Only the two directories this test made, by the names it made them with.
   if (directory) {
@@ -64,5 +74,35 @@ describe('importing onto a directory that is already there', () => {
     await expect(importGit('https://127.0.0.1:9/nothing.git', { owner: handle, name: 'kept' })).rejects.toThrow('already exists')
     expect(existsSync(directory)).toBe(true)
     expect(readFileSync(join(directory, 'HEAD'), 'utf8')).toBe('ref: refs/heads/main\n')
+  }, 60_000)
+})
+
+/*
+ * Every other way a repository arrives points it at the shared hooks; this
+ * command did not, so a push into an imported repository ran no branch
+ * protection and no scan, and recorded nothing, until the next deploy.
+ */
+describe('importing a repository', () => {
+  test('connects it to the shared hooks', async () => {
+    if (!available)
+      return
+
+    const { mkdtempSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { importGit } = await import('../../app/Commands/ImportGit')
+    const { repositoryPath } = await import('../../app/Actions/Git/storage')
+
+    source = mkdtempSync(join(tmpdir(), 'reviewos-import-source-'))
+    const run = (cwd: string, ...args: string[]) => Bun.spawnSync(['git', ...args], { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } })
+    run(source, 'init', '-q', '-b', 'main')
+    writeFileSync(join(source, 'README.md'), 'hello\n')
+    run(source, 'add', '.')
+    run(source, '-c', 'user.name=Importer', '-c', 'user.email=importer@example.com', 'commit', '-q', '-m', 'first')
+
+    imported = String(repositoryPath(handle, 'arrived').path)
+    await importGit(source, { owner: handle, name: 'arrived' })
+
+    const hooks = Bun.spawnSync(['git', '--git-dir', imported, 'config', '--get', 'core.hooksPath']).stdout.toString().trim()
+    expect(hooks).not.toBe('')
   }, 60_000)
 })
