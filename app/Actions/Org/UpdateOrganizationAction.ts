@@ -3,6 +3,7 @@ import { schema } from '@stacksjs/validation'
 import { canInOrganization } from '../../Permissions'
 import { currentUser, handleAvailable, organizationRoleOf } from '../Identity/lookup'
 import { normalizeHandle } from '../Identity/handles'
+import { renameOwner } from '../Git/renameOwner'
 import { coerced } from '../inputs'
 import { accessTokenAllowsInOrganization, refuseOrganizationToken } from '../Tokens/guard'
 import { refuse, succeed } from '../Support/forge'
@@ -100,11 +101,22 @@ export default new Action({
     if (Object.keys(changes).length === 0)
       return succeed(request, { ok: true, unchanged: true }, 'Nothing to change')
 
-    await db
-      .updateTable('organizations')
-      .set(changes)
-      .where('id', '=', organizationId)
-      .execute()
+    // The handle moves the repositories on disk, so it goes on its own path.
+    const { handle: renamed, ...rest } = changes
+
+    if (renamed) {
+      const outcome = await renameOwner('organization', organizationId, String(organization.handle), renamed)
+      if (!outcome.ok)
+        return refuse(request, outcome.error, 409)
+    }
+
+    if (Object.keys(rest).length > 0) {
+      await db
+        .updateTable('organizations')
+        .set(rest)
+        .where('id', '=', organizationId)
+        .execute()
+    }
 
     return succeed(request, { ok: true, ...changes }, 'Organization updated')
   },

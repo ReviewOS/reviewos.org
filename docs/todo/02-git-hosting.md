@@ -992,3 +992,4 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] A plugin policy whose allowlists share nothing refuses everything, and a failed policy read refuses rather than allows
 - [x] Custom Pages domains cannot claim the forge's own host or the Pages domain
 - [x] Pages can be enabled and published on MySQL: timestamps go through `dbTimestamp()`
+- [x] Changing a user or organization handle moves its repositories and LFS objects on disk, all or none, rather than leaving every repository unreachable

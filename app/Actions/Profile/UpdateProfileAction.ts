@@ -3,6 +3,7 @@ import { schema } from '@stacksjs/validation'
 import { currentUser } from '../Identity/lookup'
 import { checkHandle, normalizeHandle } from '../Identity/handles'
 import { handleAvailable } from '../Identity/lookup'
+import { renameOwner } from '../Git/renameOwner'
 import { refuse } from '../Support/forge'
 import { refuseAccessToken } from '../Tokens/guard'
 
@@ -113,11 +114,22 @@ export default new Action({
     if (Object.keys(changes).length === 0)
       return respond(request, { ok: true, unchanged: true }, 200)
 
-    await db
-      .updateTable('users')
-      .set(changes)
-      .where('id', '=', user.id)
-      .execute()
+    // The handle moves the repositories on disk, so it goes on its own path.
+    const { handle: renamed, ...rest } = changes
+
+    if (renamed) {
+      const outcome = await renameOwner('user', Number(user.id), String(user.handle), String(renamed))
+      if (!outcome.ok)
+        return respond(request, { error: outcome.error }, 409)
+    }
+
+    if (Object.keys(rest).length > 0) {
+      await db
+        .updateTable('users')
+        .set(rest)
+        .where('id', '=', user.id)
+        .execute()
+    }
 
     const handle = String(changes.handle ?? user.handle)
 
