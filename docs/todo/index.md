@@ -31,7 +31,7 @@ grows, so a phase getting *longer* while it is worked on is normal and honest.
 | [14 - The diff engine](./14-diff-engine.md) | Streaming, virtualization, worker highlighting, the perf bar | Complete (172/172) |
 | [15 - Pipelines](./15-pipelines.md) | Actions compatibility, step model, runner fleet, test intelligence | In progress (262/264) |
 | [16 - Single-node hardening](./16-hardening-scale.md) | Bounded buffers, backpressure, process ceilings, pantry-first infra | Complete (51/51) |
-| [17 - Database scale-out](./17-database.md) | Postgres to MySQL, Vitess for sharded instances | In progress (15/16) |
+| [17 - Database scale-out](./17-database.md) | Postgres to MySQL, Vitess for sharded instances | Complete (16/16) |
 | [18 - Storage scale-out](./18-scale-out.md) | Push WAL, blob store, ref ledger, repos as cache | Complete (38/38) |
 | [19 - Native repository tools](./19-native-tools.md) | Pantry registry, BunPress wiki, issue project boards | Complete (20/20) |
 
