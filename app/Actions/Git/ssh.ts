@@ -258,6 +258,27 @@ export interface SshServerOptions {
 }
 
 /**
+ * How long an SSH git session may go without a byte in either direction.
+ *
+ * Each session holds a `heavy` transfer slot for as long as git runs, and git
+ * waits on the client for as long as the client keeps the channel open. A
+ * client that connects and goes quiet - a laptop lid closing mid-fetch, or
+ * somebody doing it on purpose - held its slot forever, and a handful of them
+ * is every slot the instance has: HTTP has the request lifecycle to end such a
+ * transfer, SSH had nothing.
+ *
+ * Ten minutes by default: far past the silence a healthy transfer produces,
+ * since git reports progress while it counts and compresses. Read per session
+ * so an operator can change it without a restart. `GIT_SSH_IDLE_TIMEOUT_MS`;
+ * anything that is not a positive number means the default.
+ */
+export function sshIdleTimeoutMs(): number {
+  const configured = Number(process.env.GIT_SSH_IDLE_TIMEOUT_MS ?? '')
+
+  return Number.isFinite(configured) && configured > 0 ? configured : 10 * 60_000
+}
+
+/**
  * Serve git over SSH.
  *
  * One process, one port, and every connection is a key check followed by a
@@ -320,7 +341,7 @@ async function runGitCommand(command: Command, report: (error: unknown) => void)
   // "yes, read", and would quietly make every deploy key a key to every public
   // repository on the instance.
   const allowed = repository != null && (identity?.kind === 'deploy'
-    ? deployKeyMay(identity.key, Number(repository.id), parsed.service)
+    ? deployKeyMay(identity.key, Number(repository.id), parsed.service, repository)
     : await mayUseService(repository, userId, parsed.service))
 
   // The same answer for a repository that does not exist and one this key may
@@ -389,7 +410,37 @@ async function runGitCommand(command: Command, report: (error: unknown) => void)
    */
   const STDIN_WATERMARK = 32 * 1024 * 1024
 
+  /*
+   * The inactivity bound (see `sshIdleTimeoutMs`). Reset by traffic either
+   * way; when it fires the whole git process group goes, which releases the
+   * slot through the `exit` handler below like any other ending.
+   */
+  const idleMs = sshIdleTimeoutMs()
+  let idleTimer: ReturnType<typeof setTimeout> | null = null
+  let idledOut = false
+  let ended = false
+  const stopIdleTimer = () => {
+    ended = true
+    if (idleTimer)
+      clearTimeout(idleTimer)
+    idleTimer = null
+  }
+  const touch = () => {
+    if (ended)
+      return
+    if (idleTimer)
+      clearTimeout(idleTimer)
+    idleTimer = setTimeout(() => {
+      idledOut = true
+      stopIdleTimer()
+      command.writeStderr(`The session was idle for ${Math.round(idleMs / 1000)} seconds and was closed.\n`)
+      killGitTree(child)
+    }, idleMs)
+  }
+  touch()
+
   command.onData((data) => {
+    touch()
     child.stdin.write(data)
 
     if (child.stdin.writableLength > STDIN_WATERMARK) {
@@ -400,24 +451,35 @@ async function runGitCommand(command: Command, report: (error: unknown) => void)
   })
   command.onEnd(() => child.stdin.end())
 
-  child.stdout.on('data', chunk => command.write(new Uint8Array(chunk)))
-  child.stderr.on('data', chunk => command.writeStderr(new Uint8Array(chunk)))
+  child.stdout.on('data', (chunk) => {
+    touch()
+    command.write(new Uint8Array(chunk))
+  })
+  child.stderr.on('data', (chunk) => {
+    touch()
+    command.writeStderr(new Uint8Array(chunk))
+  })
 
   // Released at exit too: see `spawnGitLimited` for the slot that leaked
   // when only `close` released it - and, as there, the rest of the group is
   // swept first so a helper the leader left behind does not outlive the slot.
   child.on('exit', () => {
+    stopIdleTimer()
     killGitTree(child)
     releaseSlot()
   })
   child.on('error', (error) => {
+    stopIdleTimer()
     releaseSlot()
     report(error)
     refuse('git could not be started on the server.')
   })
 
   child.on('close', (code) => {
+    stopIdleTimer()
     releaseSlot()
-    command.exit(code ?? 0)
+    // A session ended for silence is a failure the client should see as one;
+    // the signal that ended git leaves `code` null, which read as success.
+    command.exit(idledOut ? 1 : (code ?? 0))
   })
 }

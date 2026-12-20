@@ -48,20 +48,51 @@ function isSha(value: string): boolean {
 }
 
 /**
- * A ref name safe to hand back to git.
+ * Whether git itself would accept this as a full ref name.
  *
- * Deliberately stricter than git's own rules. These names reach a command line,
- * and while every call site passes arguments as an array rather than a shell
- * string, a name beginning with `-` would still be read as an option.
+ * `git check-ref-format`, rule for rule, rather than a narrower allow-list. A
+ * narrower list is not stricter in the direction that matters: git accepted
+ * `refs/heads/fix+aws`, the gate could not read the line, and a line the gate
+ * cannot read was simply dropped - so the push was judged as if it touched
+ * nothing, and branch rules, scans and the log all waved it through. What a
+ * parser cannot read now refuses the push (`parseRefLines`), which only works
+ * if the parser reads everything git can write.
+ *
+ * Safe to hand back to git: every call site passes arguments as an array, and
+ * a full ref starts with `refs/`, so it can never be read as an option.
  */
-function isSafeRefName(ref: string): boolean {
-  if (ref.length === 0 || ref.length > 255)
+export function isValidRefName(ref: string): boolean {
+  // receive-pack refuses anything outside `refs/` before a hook sees it, so a
+  // line naming one did not come from git.
+  if (!ref.startsWith('refs/'))
     return false
 
-  if (ref.startsWith('-') || ref.includes('..') || ref.includes('@{') || ref.endsWith('/'))
+  // No limit in git beyond the filesystem's; this bounds what one line of a
+  // request can make the application hold, and is far past any real name.
+  if (ref.length > 4096)
     return false
 
-  return /^[\w.\-/]+$/.test(ref)
+  if (ref === '@' || ref.endsWith('/') || ref.endsWith('.') || ref.includes('//'))
+    return false
+
+  if (ref.includes('..') || ref.includes('@{'))
+    return false
+
+  for (const character of ref) {
+    const code = character.codePointAt(0)!
+    if (code < 0x20 || code === 0x7F)
+      return false
+
+    if (' ~^:?*[\\'.includes(character))
+      return false
+  }
+
+  for (const component of ref.split('/')) {
+    if (component.length === 0 || component.startsWith('.') || component.endsWith('.lock'))
+      return false
+  }
+
+  return true
 }
 
 function kindOf(ref: string): RefKind {
@@ -87,18 +118,27 @@ function nameOf(ref: string, kind: RefKind): string {
 /**
  * One line into an update, or null when the line is not one.
  *
+ * Split on the single spaces git writes rather than on any whitespace: a ref
+ * name may hold characters JavaScript counts as whitespace (a no-break space
+ * is legal in a branch name), and splitting on those turned a valid line into
+ * four fields and then into nothing.
+ *
  * A push that both creates and deletes a ref is not expressible - git would
  * have sent two lines - so the zero sha on both sides is nonsense and is
  * dropped rather than being given a meaning.
  */
 export function parseRefUpdate(line: string): RefUpdate | null {
-  const parts = line.trim().split(/\s+/)
-  if (parts.length !== 3)
+  const trimmed = line.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '')
+  const first = trimmed.indexOf(' ')
+  const second = first === -1 ? -1 : trimmed.indexOf(' ', first + 1)
+  if (first === -1 || second === -1)
     return null
 
-  const [before, after, ref] = parts as [string, string, string]
+  const before = trimmed.slice(0, first)
+  const after = trimmed.slice(first + 1, second)
+  const ref = trimmed.slice(second + 1)
 
-  if (!isSha(before) || !isSha(after) || !isSafeRefName(ref))
+  if (!isSha(before) || !isSha(after) || !isValidRefName(ref))
     return null
 
   if (before === ZERO_SHA && after === ZERO_SHA)
@@ -116,12 +156,42 @@ export function parseRefUpdate(line: string): RefUpdate | null {
   }
 }
 
-/** Every update in a hook's stdin, in the order git sent them. */
+/**
+ * Every update in a hook's stdin, in the order git sent them.
+ *
+ * Lenient: a line it cannot read is dropped. Right for the post-receive report,
+ * where the push has already landed and the rest of the lines are still worth
+ * recording - and wrong for anything deciding whether a push may land, which
+ * reads through `parseRefLines` instead.
+ */
 export function parseRefUpdates(input: string): RefUpdate[] {
-  return input
-    .split('\n')
-    .map(line => parseRefUpdate(line))
-    .filter((update): update is RefUpdate => update !== null)
+  return parseRefLines(input).updates
+}
+
+/**
+ * Every update, and every non-empty line that was not one.
+ *
+ * The gate refuses a push with anything in `unreadable`. A line it cannot read
+ * is a ref it cannot judge, and the old shape - drop it, judge the rest -
+ * meant a push whose only line was unreadable was judged as touching nothing
+ * and allowed past every rule.
+ */
+export function parseRefLines(input: string): { updates: RefUpdate[], unreadable: string[] } {
+  const updates: RefUpdate[] = []
+  const unreadable: string[] = []
+
+  for (const line of input.split('\n')) {
+    if (line.replace(/[\t\r ]+/g, '').length === 0)
+      continue
+
+    const update = parseRefUpdate(line)
+    if (update)
+      updates.push(update)
+    else
+      unreadable.push(line)
+  }
+
+  return { updates, unreadable }
 }
 
 /** The branches a push touched, which is what most of the work is about. */

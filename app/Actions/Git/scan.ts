@@ -92,6 +92,18 @@ export interface ScanResult {
   findings: Finding[]
   /** True when the byte or commit limit stopped the scan short. */
   truncated: boolean
+  /**
+   * True when the scan did not happen: git failed, timed out, or never got a
+   * process slot. Distinct from `truncated`, which is a scan that ran to a
+   * stated limit. A failed scan is not a clean one, and the push gate refuses
+   * it rather than reading the empty findings as a pass.
+   */
+  failed?: boolean
+}
+
+/** Time left before a deadline, in whole milliseconds, never below one. */
+function remainingMs(deadline: number | undefined, cap: number): number {
+  return deadline === undefined ? cap : Math.max(1, Math.min(cap, Math.ceil(deadline - performance.now())))
 }
 
 /**
@@ -156,9 +168,11 @@ export async function scanUpdate(
   // than allowed to print an unbounded patch that gets sliced afterwards -
   // this runs on the push path, where the whole point is that the allocation
   // never happens while somebody waits at a prompt.
+  // An unconfigured scan is bounded by the caller's deadline when it gave one,
+  // so the gate can answer inside the hook's own timeout.
   const result = await runGit(repositoryPath, args, {
-    timeoutMs: configured ? Math.max(1, Math.ceil(deadline - performance.now())) : 20_000,
-    deadline: configured ? deadline : undefined,
+    timeoutMs: configured ? Math.max(1, Math.ceil(deadline - performance.now())) : remainingMs(options.deadline, 20_000),
+    deadline: configured || options.deadline !== undefined ? deadline : undefined,
     input,
     maxBytes: SCAN_BYTE_LIMIT,
     // Share the background process limit with the other scans. An incomplete
@@ -175,8 +189,9 @@ export async function scanUpdate(
     if (!result.ok || truncated)
       throw new ConfiguredPatternError(new Error('Configured credential scan could not read the complete patch'))
   }
+  // Not "no findings": git did not produce the patch, so nothing was read.
   if (!result.ok)
-    return { findings: [], truncated: false }
+    return { findings: [], truncated: false, failed: true }
 
   return { findings: scanDiff(result.stdout, options.extra, deadline), truncated }
 }
@@ -275,7 +290,16 @@ export interface MalwareScanResult {
   findings: MalwareBlobFinding[]
   scannedBlobs: number
   scannedBytes: number
+  /** True when a limit stopped the scan short, or when it failed (below). */
   truncated: boolean
+  /**
+   * True when the scan could not finish for a reason other than a stated
+   * limit: git failed or timed out, no process slot was free, the deadline
+   * passed, or the output was not what was asked for. The gate treats this as
+   * the repository's malware policy treats a finding, because a scan that did
+   * not run has not shown the push is clean.
+   */
+  failed?: boolean
 }
 
 /**
@@ -298,6 +322,8 @@ export async function scanMalwareUpdate(
     maxBlobBytes?: number
     totalByteLimit?: number
     repositoryId?: number | null
+    /** `performance.now()` by which the scan must be done, or it fails. */
+    deadline?: number
   } = {},
 ): Promise<MalwareScanResult> {
   if (!isFullSha(after))
@@ -328,10 +354,13 @@ export async function scanMalwareUpdate(
 
   const env = options.quarantine as Record<string, string> | undefined
   const incomplete = (scannedBlobs = 0, scannedBytes = 0, findings: MalwareBlobFinding[] = []): MalwareScanResult =>
-    ({ findings, scannedBlobs, scannedBytes, truncated: true })
+    ({ findings, scannedBlobs, scannedBytes, truncated: true, failed: true })
+  const deadline = options.deadline
+  const expired = () => deadline !== undefined && performance.now() >= deadline
 
   const listResult = await runGit(repositoryPath, revArgs, {
-    timeoutMs: 20_000,
+    timeoutMs: remainingMs(deadline, 20_000),
+    deadline,
     input,
     maxBytes: 2 * 1024 * 1024,
     priority: 'background',
@@ -385,8 +414,12 @@ export async function scanMalwareUpdate(
    * was over a 64 MiB budget. `--batch-check` answers with sizes alone, the
    * budgets pick the blobs, and only those are read.
    */
+  if (expired())
+    return incomplete()
+
   const checked = await runGit(repositoryPath, ['cat-file', '--batch-check'], {
-    timeoutMs: 20_000,
+    timeoutMs: remainingMs(deadline, 20_000),
+    deadline,
     input: `${[...candidates.keys()].join('\n')}\n`,
     maxBytes: 1024 * 1024,
     priority: 'background',
@@ -423,7 +456,10 @@ export async function scanMalwareUpdate(
   if (selected.length === 0)
     return { findings: [], scannedBlobs: 0, scannedBytes: 0, truncated }
 
-  const raw = await readBatch(repositoryPath, selected, env)
+  if (expired())
+    return incomplete()
+
+  const raw = await readBatch(repositoryPath, selected, env, remainingMs(deadline, MALWARE_READ_TIMEOUT_MS))
   if (!raw)
     return incomplete()
 
@@ -433,6 +469,11 @@ export async function scanMalwareUpdate(
   let pos = 0
 
   for (const { oid, size } of selected) {
+    // The scanner can be a socket to another process, and every blob is a
+    // round trip; past the deadline what is left is unscanned, not clean.
+    if (expired())
+      return incomplete(scannedBlobs, scannedBytes, findings)
+
     // `<oid> blob <size>\n<bytes>\n`, in the order asked, sizes as checked.
     const nl = raw.indexOf(0x0A, pos)
     if (nl === -1)
@@ -491,6 +532,7 @@ async function readBatch(
   repositoryPath: string,
   selected: ReadonlyArray<{ oid: string, size: number }>,
   env: Record<string, string> | undefined,
+  timeoutMs = MALWARE_READ_TIMEOUT_MS,
 ): Promise<Buffer | null> {
   const expected = selected.reduce((total, { oid, size }) => total + Buffer.byteLength(`${oid} blob ${size}\n`) + size + 1, 0)
 
@@ -510,7 +552,7 @@ async function readBatch(
       killGitTree(child)
     }
 
-    const timer = setTimeout(fail, MALWARE_READ_TIMEOUT_MS)
+    const timer = setTimeout(fail, timeoutMs)
 
     // Read and dropped: a pipe nobody drains fills, and git blocks on it.
     child.stderr.resume()

@@ -456,8 +456,16 @@ export async function pushActorFor(repository: GitRepositoryRow, userId: number 
      * `effectiveTeamsFor` already walks the parent chain, so somebody in a
      * child team is in its parents too - which is what a restriction naming the
      * parent means to whoever wrote it.
+     *
+     * **Only for somebody who stands in the organization**, the same standing
+     * `permissionOn` grants teams under: an accepted member holding any factor
+     * the organization requires. `organizationRole` is null exactly when that
+     * standing is missing. Without this, a member withheld their role for want
+     * of a second factor - who can still push as a direct collaborator - kept
+     * every team seat here, and a restriction naming one of those teams let
+     * them onto a branch their standing did not reach.
      */
-    const teamIds = repository.owner_type === 'organization'
+    const teamIds = repository.owner_type === 'organization' && grants.organizationRole !== null
       ? await effectiveTeamsFor(userId, Number(repository.owner_id))
       : []
 

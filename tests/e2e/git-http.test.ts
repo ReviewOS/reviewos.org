@@ -459,7 +459,8 @@ describe('the git wire protocol, end to end', () => {
     })
     expect(response.status).toBe(200)
     const result = await response.json() as { ok: boolean }
-    expect(result.ok).toBe(process.env.GIT_WAL !== 'required')
+    // Refused in every mode: a push the forge cannot bind is judged by no rules.
+    expect(result.ok).toBe(false)
   })
 
   /**

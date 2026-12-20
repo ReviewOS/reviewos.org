@@ -333,3 +333,5 @@ infrastructure converges on that pattern, and the container path stops being the
 Fixes from the second whole-codebase audit, each with a test that failed before it.
 
 - [x] The throttle refuses an address that is out of budget without looking up the fresh bearer it sent
+- [x] A gzip git request body is bounded as it decodes (64 MiB, `MAX_DECODED_GIT_BODY_BYTES`), and the pack cache reads at most 1 MiB of any upload-pack body to decide whether it is a clone, streaming the rest to git. An anonymous gzip bomb used to decode into memory whole
+- [x] An SSH git session that goes quiet is closed after `GIT_SSH_IDLE_TIMEOUT_MS` (ten minutes by default), so idle connections cannot hold every transfer slot

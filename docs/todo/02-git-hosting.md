@@ -237,9 +237,9 @@ known to exactly one place.
       worth anything: once the ref is written the dropped commits are unreachable and everybody who
       fetches has the rewritten history. Whether a push is a force push is asked of git rather than
       of the client - `--force` is a flag somebody chose to send, dropping history is what actually
-      happened. The hook fails *open*: an unreachable application allows the push, because branch
-      protection is a guard rail against a mistake and a forge that stops accepting pushes when its
-      web process restarts is a forge people work around.
+      happened. The hook used to fail *open*, on the reasoning that branch protection is a guard
+      rail; it now fails closed (see the second audit below), because the same gate runs secret
+      scanning, malware scanning and push restrictions, and an outage waved all of them through.
 - [x] Manage the rules, rather than only enforce them. `POST /api/repos/protected-branches`, behind
       `branch:protect` - an ability that had been in `app/Permissions.ts` and `app/TokenScopes.ts`
       since the permission table was written and was checked by nothing, because the endpoint it
@@ -996,3 +996,12 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] Every way a repository arrives on disk points it at the shared hooks, through one helper (`app/Actions/Git/sharedHooks.ts`): imports, `buddy mirror:add`, profile pages and repositories a node rebuilds from the blob store ran no protection, no secret scan and no post-receive until the next deploy
 - [x] A fork carries its parent's LFS objects, copied into its own prefix, so the pointers it inherits no longer answer 404
 - [x] A deleted repository's blobs leave with it: retired LFS objects (`lfs-deleted/`) are swept on the repository retention window, and the pack cache, archive cache, write-ahead log and checkpoints under its id are removed when its retired directory is, from an id the delete writes beside the retired repository
+- [x] The push gate reads every ref name git accepts (`check-ref-format` rules, so `fix+aws`, `@`, `#` and non-ASCII names) and refuses a push with a line it cannot read, or for a repository it cannot bind. An unreadable line used to be dropped, so `refs/heads/fix+aws` was judged as touching nothing and skipped branch rules, both scans, the mirror refusal and the log
+- [x] The pre-receive hook fails closed: an unreachable gate, a timeout, a 404 from a gate with no `GIT_HOOK_SECRET`, or an answer that is not an explicit yes refuses the push with a line saying which. The gate's checks run inside a 40 second budget below the hook's 60 second wait, so a slow scan refuses with its reason rather than timing the hook out
+- [x] A scan that could not finish refuses rather than passing as clean: the secret scan when git fails or no slot is free, and the malware scan's incomplete result (a warning under the `warn` policy)
+- [x] A direct push cannot land on a branch whose rule requires approvals or checks (only the merge, which writes the ref itself, can), except the first push into an empty repository; `enforce_admins` still decides whether an admin is bound
+- [x] `require_linear_history` is enforced at push as well as at merge: a pushed range carrying a merge commit is refused
+- [x] A fast-forward to a branch that forbids force pushes lands: the ancestry check runs inside git's quarantine, where the pushed commit is. It ran outside it, `merge-base` failed on a commit it could not see, and every fast-forward was refused as a force push. A check git cannot answer now refuses with that reason
+- [x] A writable deploy key cannot push into an archived repository
+- [x] A member withheld their organization role for want of a second factor carries no team seats into a push restriction
+- [x] A blank `GIT_HOOK_SECRET` is derived from `APP_KEY` on every instance, as managed deployments already did, and handed to the hooks through git's environment, so failing closed refuses pushes only where there is no secret at all

@@ -16,6 +16,7 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { ACQUIRE_TIMEOUT_MS, acquireGitSlot } from './semaphore'
+import { deploymentHookSecret } from '../../../cloud/git-hooks'
 
 export interface GitResult {
   ok: boolean
@@ -192,7 +193,31 @@ const INSTANCE_IDENTITY = {
 } as const
 
 /** The environment every git child gets: no prompts, no host config, our binaries. */
+/**
+ * The hook secret an instance with none configured uses, from its APP_KEY.
+ *
+ * The pre-receive hook fails closed, so an instance with a blank
+ * `GIT_HOOK_SECRET` would refuse every push. Managed deployments already derive
+ * one from APP_KEY (`cloud/git-hooks.ts`); this is the same derivation for
+ * every other instance, so a fresh checkout pushes without a setup step and an
+ * instance with no APP_KEY at all still refuses. Empty when a secret is set
+ * explicitly, since that one is the secret.
+ */
+export function derivedHookSecret(): string {
+  if (String(process.env.GIT_HOOK_SECRET ?? '').trim())
+    return ''
+
+  try {
+    return deploymentHookSecret(String(process.env.APP_KEY ?? ''))
+  }
+  catch {
+    return ''
+  }
+}
+
 export function gitEnvironment(extra: Record<string, string> = {}): Record<string, string> {
+  const derived = derivedHookSecret()
+
   const bin = dependencyPath()
   const path = bin ? `${bin}:${process.env.PATH ?? ''}` : process.env.PATH
 
@@ -201,6 +226,9 @@ export function gitEnvironment(extra: Record<string, string> = {}): Record<strin
     ...(path ? { PATH: path } : {}),
     // Before `extra`, so a caller that knows who is acting still wins.
     ...INSTANCE_IDENTITY,
+    // The hooks git runs read the secret from their environment, so a derived
+    // one has to be handed down the same way an explicit one is inherited.
+    ...(derived ? { GIT_HOOK_SECRET: derived } : {}),
     ...extra,
     // Never let a repository's own config change how we read it, and never let
     // git prompt: a hung credential prompt would hold the request open.

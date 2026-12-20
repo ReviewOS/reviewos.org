@@ -22,6 +22,7 @@
 
 import { db } from '@stacksjs/database'
 import { fingerprintOf, parseSshPublicKey } from './ssh'
+import { isTrue } from '../Support/sql'
 
 export type DeployKeyParse
   = | { ok: true, type: string, body: string, comment: string, fingerprint: string }
@@ -113,13 +114,23 @@ export async function deployKeyFor(fingerprint: string): Promise<DeployKeyIdenti
  * getting either wrong is silent: a key scoped to repository A that is allowed
  * to read repository B is the whole feature failing, and a read-only key that
  * can push is the default meaning nothing.
+ *
+ * An archived repository takes no push from a key either. `mayUseService`
+ * refuses an account's push into one, and a deploy key never reaches
+ * `mayUseService` - so without the third question here, the one credential
+ * that skipped the archive check was the one most likely to be left running
+ * on a machine nobody remembers.
  */
 export function deployKeyMay(
   key: DeployKeyIdentity,
   repositoryId: number,
   service: 'upload-pack' | 'receive-pack',
+  repository: { is_archived?: unknown } = {},
 ): boolean {
   if (key.repositoryId !== repositoryId)
+    return false
+
+  if (service === 'receive-pack' && isTrue(repository.is_archived))
     return false
 
   return service === 'upload-pack' || key.canWrite

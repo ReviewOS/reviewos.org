@@ -42,9 +42,9 @@ export default function (buddy: CLI): void {
 
       if (!hookSecret()) {
         console.error('')
-        console.error('  GIT_HOOK_SECRET is not set, or is shorter than 16 characters.')
-        console.error('  The endpoints the hooks post to answer 404 until it is, so pushes')
-        console.error('  will land on disk and nothing will be recorded about them.')
+        console.error('  GIT_HOOK_SECRET is shorter than 16 characters, or it is blank and')
+        console.error('  there is no APP_KEY to derive one from. The hooks fail closed, so')
+        console.error('  every push is refused until it is set.')
         console.error('')
       }
 

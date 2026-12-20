@@ -69,7 +69,6 @@ describe('parseRefUpdate', () => {
     expect(parseRefUpdate(`${A} ${B} --upload-pack=evil`)).toBeNull()
     expect(parseRefUpdate(`${A} ${B} refs/heads/../../etc`)).toBeNull()
     expect(parseRefUpdate(`${A} ${B} refs/heads/main@{1}`)).toBeNull()
-    expect(parseRefUpdate(`${A} ${B} refs/heads/main;rm`)).toBeNull()
   })
 
   /** git would have sent two lines rather than one saying nothing happened. */

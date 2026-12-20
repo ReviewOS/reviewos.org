@@ -1,9 +1,9 @@
 import { route } from '@stacksjs/router'
 import { basicAuthSecret, findRepositoryByPath, mayUseService, pushActorFor, servablePathFor, tokenFromBasicAuth } from '../app/Actions/Git/access'
 import { recordTokenUse } from '../app/Actions/Tokens/authenticate'
-import { killGitTree, serviceArgs, spawnGitLimited } from '../app/Actions/Git/git'
+import { killGitTree, runGit, serviceArgs, spawnGitLimited } from '../app/Actions/Git/git'
 import { cacheStdout, stdoutStream } from '../app/Actions/Git/stream'
-import { gitRequestBody, UnsupportedGitContentEncoding } from '../app/Actions/Git/requestBody'
+import { gitRequestBody, peekGitRequestBody, UnsupportedGitContentEncoding } from '../app/Actions/Git/requestBody'
 import { GATE_ENDPOINT, HOOK_ENDPOINT, hookSecret, repositoryByGitDir, repositoryPaths } from '../app/Actions/Git/hooks'
 import { malwareReportLines, refsToExclude, reportLines, safeQuarantine, scanMalwareUpdate, scanUpdate } from '../app/Actions/Git/scan'
 import { normalizeMalwarePolicy } from '../app/Actions/Security/malware'
@@ -11,9 +11,10 @@ import { CONFIGURED_SCAN_BUDGET_MS, ConfiguredPatternError, instancePatterns, pu
 import { decideBypass, readBypass } from '../app/Actions/Git/bypass'
 import { auditEvent } from '../app/Audit/events'
 import { auditFrom } from '../app/Actions/Git/audit'
-import { decidePush, rulesFor } from '../app/Actions/Git/protection'
-import { parseRefUpdates } from '../app/Actions/Git/push'
-import { isAncestor } from '../app/Actions/Mirror/fetch'
+import type { QuarantineEnv } from '../app/Actions/Git/scan'
+import { decidePush, requiresPullRequest, rulesFor } from '../app/Actions/Git/protection'
+import { isTrue } from '../app/Actions/Support/sql'
+import { parseRefLines, parseRefUpdates, ZERO_SHA } from '../app/Actions/Git/push'
 import { GIT_MOUNT, gitService, parseGitUrl } from '../app/Actions/Git/storage'
 import { handleRequest as handleLfsRequest } from 'ts-git-lfs'
 import { actorFrom, blobObjectStore, DatabaseLockStore, endpointFor } from '../app/Actions/Git/lfs'
@@ -328,6 +329,77 @@ wire('post', '/{owner}/{repository}/git-receive-pack', async (request: any) => {
 }).skipCsrf().middleware('throttle:300,1m')
 
 /**
+ * How long the gate's checks may take, in total.
+ *
+ * Well inside `GATE_HOOK_TIMEOUT_MS`, the hook's own wait, so a slow scan
+ * reaches the pusher as a refusal that names itself rather than as a hook that
+ * gave up - which, since the hook now refuses on a timeout too, would be a
+ * refusal with no reason in it.
+ */
+const GATE_CHECK_BUDGET_MS = 40_000
+
+/** What is left of the gate's budget, capped, and never below one. */
+function remainingBudget(deadline: number, cap = 20_000): number {
+  return Math.max(1, Math.min(cap, Math.ceil(deadline - performance.now())))
+}
+
+/**
+ * Whether moving a branch from `before` to `after` drops history.
+ *
+ * `false` for a fast-forward, `true` when `before` is no longer reachable, and
+ * `null` when git could not say - an object it cannot read, a timeout - which
+ * the branch rules refuse with that reason rather than calling it a force push
+ * it may not be. `merge-base --is-ancestor` answers 0 or 1; anything else is
+ * git failing, and was read as "forced" before.
+ *
+ * In the quarantine, because `after` is one of the pushed commits.
+ */
+async function dropsHistory(path: string, before: string, after: string, quarantine: QuarantineEnv, deadline: number): Promise<boolean | null> {
+  const result = await runGit(path, ['merge-base', '--is-ancestor', before, after], {
+    env: quarantine as Record<string, string>,
+    timeoutMs: remainingBudget(deadline),
+    deadline,
+  })
+
+  if (result.code === 0)
+    return false
+  if (result.code === 1)
+    return true
+
+  return null
+}
+
+/**
+ * Whether the commits a push adds include a merge, or null when git could not
+ * say.
+ *
+ * The range is what the push introduces: `before..after` for an update, and
+ * for a created branch everything not already reachable from another ref,
+ * which is what `--not --all` means while the new ref is not yet written.
+ */
+async function carriesMergeCommit(
+  path: string,
+  update: { before: string, after: string, change: string },
+  quarantine: QuarantineEnv,
+  deadline: number,
+): Promise<boolean | null> {
+  const range = update.change === 'created' || update.before === ZERO_SHA
+    ? [update.after, '--not', '--all']
+    : [update.after, `^${update.before}`]
+
+  const result = await runGit(path, ['rev-list', '--min-parents=2', '--max-count=1', ...range], {
+    env: quarantine as Record<string, string>,
+    timeoutMs: remainingBudget(deadline),
+    deadline,
+  })
+
+  if (!result.ok)
+    return null
+
+  return result.stdout.trim() !== ''
+}
+
+/**
  * Where the pre-receive hook asks whether a push may land.
  *
  * The only endpoint in the product that can refuse work that has not happened
@@ -431,14 +503,46 @@ route.post(GATE_ENDPOINT, async (request: any) => {
 
   const payload = await request.json().catch(() => null)
   const gitDir = String(payload?.gitDir ?? '')
-  const updates = parseRefUpdates(String(payload?.updates ?? ''))
+  const { updates, unreadable } = parseRefLines(String(payload?.updates ?? ''))
 
-  if (!gitDir || updates.length === 0)
+  /*
+   * Everything this gate checks, it checks inside this budget - well inside
+   * the hook's own timeout (`GATE_HOOK_TIMEOUT_MS`), so a slow scan comes back
+   * as a refusal that says why rather than as a hook that gave up. The WAL
+   * write in `allow()` is outside it: required WAL has its own, longer wait.
+   */
+  const deadline = performance.now() + GATE_CHECK_BUDGET_MS
+
+  const refuse = (refused: Array<{ ref: string, reason: string }>): Response =>
+    new Response(JSON.stringify({ ok: false, refused }), { headers: { 'Content-Type': 'application/json' } })
+
+  /*
+   * A line this gate cannot read is a ref it cannot judge, so the push is
+   * refused. These used to be dropped, and a push whose every line was dropped
+   * - `refs/heads/fix+aws` was enough - was judged as touching nothing and
+   * allowed past branch rules, both scans and the log.
+   */
+  if (unreadable.length > 0) {
+    return refuse(unreadable.slice(0, 10).map(line => ({
+      ref: '',
+      reason: `The forge could not read the ref update "${line.slice(0, 200)}", so it cannot check it. Nothing was changed.`,
+    })))
+  }
+
+  if (updates.length === 0)
     return allow()
 
+  if (!gitDir)
+    return refuse([{ ref: '', reason: 'The hook did not say which repository this push is for. Nothing was changed.' }])
+
+  /*
+   * A repository the forge cannot bind to a row is one it has no rules,
+   * policy or log for. Allowing it would be judging the push against nothing;
+   * the hooks are only installed in repositories the forge created.
+   */
   const repository: any = await repositoryByGitDir(gitDir)
   if (!repository)
-    return allow()
+    return refuse([{ ref: '', reason: 'The forge does not recognise this repository, so it cannot check this push. Nothing was changed.' }])
 
   const path = repositoryPaths(gitDir).absolute
   const refused: Array<{ ref: string, reason: string }> = []
@@ -454,7 +558,7 @@ route.post(GATE_ENDPOINT, async (request: any) => {
   // refused before anything expensive happens.
   const rules: any[] = await db
     .selectFrom('protected_branches')
-    .select(['pattern', 'allow_force_push', 'allow_deletion', 'enforce_admins', 'push_restrictions'])
+    .select(['pattern', 'allow_force_push', 'allow_deletion', 'enforce_admins', 'push_restrictions', 'required_approvals', 'required_checks', 'require_linear_history'])
     .where('repository_id', '=', Number(repository.id))
     .execute()
 
@@ -492,16 +596,52 @@ route.post(GATE_ENDPOINT, async (request: any) => {
     ? await pushActorFor(repository, actorId)
     : null
 
+  /*
+   * The pushed objects, which only exist in git's quarantine until this gate
+   * answers. Every question below is about a commit the push carries, and
+   * asked without these git cannot see it: `merge-base` exited 128 on the new
+   * commit, that read as "not an ancestor", and every fast-forward to a branch
+   * that forbids force pushes was refused as a force push.
+   */
+  const quarantine = safeQuarantine(payload?.quarantine, path)
+
+  /*
+   * Whether the repository had any branch before this push, asked once and
+   * only when a creation lands on a branch that requires review - the one
+   * case it decides (see `allowsUpdate`).
+   */
+  let initialPush: boolean | undefined
+  const isInitialPush = async (): Promise<boolean> => {
+    if (initialPush === undefined) {
+      const heads = await runGit(path, ['for-each-ref', '--count=1', '--format=%(refname)', 'refs/heads/'], { timeoutMs: remainingBudget(deadline) })
+      // Unknown is not empty: a repository git could not list is treated as
+      // having branches, which keeps the review rule in force.
+      initialPush = heads.ok && heads.stdout.trim() === ''
+    }
+
+    return initialPush
+  }
+
   const judged = []
   for (const update of updates) {
-    // Only asked when a rule could refuse it, because it costs a git process
+    // Only asked when a rule could refuse it, because each costs a git process
     // per ref and most pushes are covered by no rule at all. A mirror needs no
     // such question: it refuses whether or not history was dropped.
-    const forced = update.change === 'updated' && rules.length > 0 && rulesFor(rules, update.name).length > 0
-      ? !(await isAncestor(path, update.before, update.after))
+    const matching = update.kind === 'branch' ? rulesFor(rules, update.name) : []
+
+    const isForced = update.change === 'updated' && matching.length > 0
+      ? await dropsHistory(path, update.before, update.after, quarantine, deadline)
       : false
 
-    judged.push({ update, isForced: forced })
+    const introducesMerge = update.change !== 'deleted' && matching.some(rule => isTrue(rule.require_linear_history))
+      ? await carriesMergeCommit(path, update, quarantine, deadline)
+      : undefined
+
+    const initial = update.change === 'created' && matching.some(requiresPullRequest)
+      ? await isInitialPush()
+      : undefined
+
+    judged.push({ update, isForced, introducesMerge, initialPush: initial })
   }
 
   const decided = decidePush(rules, judged, { mirror: mirror ?? null }, actor)
@@ -537,16 +677,12 @@ route.post(GATE_ENDPOINT, async (request: any) => {
   refused.push(...decided.refused)
 
   if (refused.length > 0)
-    return new Response(JSON.stringify({ ok: false, refused }), { headers: { 'Content-Type': 'application/json' } })
+    return refuse(refused)
 
   // Malware pass over every new blob (including binaries) in git's quarantine.
-  const malware = await scanMalwarePushed(payload, path, repository, updates)
-  if (malware.refused.length > 0) {
-    return new Response(
-      JSON.stringify({ ok: false, refused: malware.refused }),
-      { headers: { 'Content-Type': 'application/json' } },
-    )
-  }
+  const malware = await scanMalwarePushed(payload, path, repository, updates, deadline)
+  if (malware.refused.length > 0)
+    return refuse(malware.refused)
 
   // Push protection. Scanning after the fact is a cleanup procedure: by then
   // the credential is in the reflog, in every clone, and possibly in a mirror.
@@ -555,7 +691,7 @@ route.post(GATE_ENDPOINT, async (request: any) => {
   if (!settings.enabled)
     return allow(malware.warnings.length > 0 ? { warnings: malware.warnings } : {})
 
-  const protection = await scanPushed(payload, path, repository, updates)
+  const protection = await scanPushed(payload, path, repository, updates, deadline)
   if (protection.length === 0)
     return allow(malware.warnings.length > 0 ? { warnings: malware.warnings } : {})
 
@@ -612,15 +748,17 @@ route.post(GATE_ENDPOINT, async (request: any) => {
  * Returns one entry per ref, because git reports a refusal per ref and a push
  * of three branches where one carries a key should name that branch.
  *
- * A configured detector that cannot finish refuses non-deletion refs: that
- * security check did not complete. Other optional scan failures retain their
- * existing fail-open policy.
+ * A scan that could not finish is reported the way a finding is: refused
+ * under the `refuse` policy, a warning under `warn`. It has not shown the push
+ * is clean, and reading its empty findings as clean was how a saturated
+ * process pool or a slow scanner let anything through.
  */
 async function scanMalwarePushed(
   payload: any,
   path: string,
   repository: any,
   updates: ReturnType<typeof parseRefUpdates>,
+  deadline: number,
 ): Promise<{ refused: Array<{ ref: string, reason: string }>, warnings: string[] }> {
   const policy = normalizeMalwarePolicy(repository?.malware_scan_policy)
   const quarantine = safeQuarantine(payload?.quarantine, path)
@@ -640,15 +778,15 @@ async function scanMalwarePushed(
       quarantine,
       excludeRefs,
       repositoryId: Number(repository?.id) || null,
+      deadline,
     })
 
-    if (result.findings.length === 0)
+    if (result.findings.length === 0 && !result.failed)
       continue
 
-    const lines = [
-      `${update.name} carries malware:`,
-      ...malwareReportLines(result.findings, result.truncated),
-    ].join('\n')
+    const lines = result.findings.length > 0
+      ? [`${update.name} carries malware:`, ...malwareReportLines(result.findings, result.truncated)].join('\n')
+      : `${update.name} could not be fully scanned for malware, so the forge cannot say it is clean. Nothing was changed; try again.`
 
     if (policy === 'warn')
       warnings.push(lines)
@@ -664,6 +802,7 @@ async function scanPushed(
   path: string,
   repository: any,
   updates: ReturnType<typeof parseRefUpdates>,
+  gateDeadline: number,
 ): Promise<Array<{ ref: string, reason: string }>> {
   if (repository.push_protection === false)
     return []
@@ -692,8 +831,21 @@ async function scanPushed(
         quarantine,
         excludeRefs,
         extra,
-        deadline,
+        // Instance patterns run against their own tight budget; the built-in
+        // detectors get what is left of the gate's.
+        deadline: extra.length ? deadline : gateDeadline,
       })
+
+      // A scan that did not run is not a clean one. This returned no
+      // findings whenever git failed or no process slot was free, which is
+      // exactly what a push storm produces.
+      if (result.failed) {
+        refused.push({
+          ref: update.ref,
+          reason: `${update.name} could not be scanned for credentials, so the forge cannot say it is clean. Nothing was changed; try again.`,
+        })
+        continue
+      }
 
       if (result.findings.length === 0)
         continue
@@ -710,11 +862,14 @@ async function scanPushed(
     return refused
   }
   catch (error) {
-    if (error instanceof ConfiguredPatternError) {
-      return updates.filter(update => update.change !== 'deleted')
-        .map(update => ({ ref: update.ref, reason: error.message }))
-    }
-    return []
+    // Configured or not, a scan that threw did not finish, and the refs it
+    // was checking are refused with the reason rather than waved through.
+    const reason = error instanceof ConfiguredPatternError
+      ? error.message
+      : 'The credential scan could not finish, so the forge cannot say this push is clean. Nothing was changed; try again.'
+
+    return updates.filter(update => update.change !== 'deleted')
+      .map(update => ({ ref: update.ref, reason }))
   }
 }
 
@@ -983,7 +1138,21 @@ async function servePackFromCache(request: any, repositoryId: number): Promise<R
   }
 }
 
-/** The whole request body, once, remembered for whoever needs it next. */
+/**
+ * The most of a request body read to decide whether it is a cacheable clone.
+ *
+ * A clone request is a few hundred bytes per wanted ref; a megabyte is a
+ * repository with tens of thousands of branches. Anything larger is a fetch
+ * negotiation, which is never cached, and streams to git instead of being
+ * held here.
+ */
+const PEEK_BODY_LIMIT = 1024 * 1024
+
+/**
+ * The whole request body, once, remembered for whoever needs it next - or
+ * null when it is larger than `PEEK_BODY_LIMIT`, in which case the stream is
+ * put back (replaying what was read) for git to take with backpressure.
+ */
 async function readRequestBody(request: any): Promise<Uint8Array | null> {
   if (request.__reviewosBody instanceof Uint8Array)
     return request.__reviewosBody
@@ -993,10 +1162,15 @@ async function readRequestBody(request: any): Promise<Uint8Array | null> {
   if (!body)
     return null
 
-  const bytes = new Uint8Array(await new Response(body).arrayBuffer())
-  request.__reviewosBody = bytes
+  const peeked = await peekGitRequestBody(body, PEEK_BODY_LIMIT)
+  if ('stream' in peeked) {
+    request.__reviewosInputBody = peeked.stream
+    return null
+  }
 
-  return bytes
+  request.__reviewosBody = peeked.whole
+
+  return peeked.whole
 }
 
 /**
@@ -1027,7 +1201,9 @@ async function packCacheTarget(repositoryId: number, body: Uint8Array): Promise<
 
 async function streamService(request: any, path: string, service: 'upload-pack' | 'receive-pack', repositoryId?: number, env: Record<string, string> = {}): Promise<Response> {
   try {
-    request.__reviewosInputBody = gitRequestBody(request.raw ?? request)
+    // A push's body is a packfile meant to be large, and it streams into git
+    // with backpressure; every other body is bounded as it decodes.
+    request.__reviewosInputBody = gitRequestBody(request.raw ?? request, service === 'receive-pack' ? { maxDecodedBytes: Number.POSITIVE_INFINITY } : {})
   }
   catch (error) {
     if (error instanceof UnsupportedGitContentEncoding)

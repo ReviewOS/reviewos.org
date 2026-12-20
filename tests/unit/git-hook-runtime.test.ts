@@ -15,7 +15,9 @@ test('standalone callbacks do not run application preloads', async () => {
       writeFileSync(file, script!); chmodSync(file, 0o755)
       const child = Bun.spawn([file], { cwd: directory, stdin: Buffer.from('ref update\n'), stdout: 'pipe', stderr: 'pipe', env: { ...process.env, GIT_WAL: 'off', PATH: `${dirname(process.execPath)}:${process.env.PATH}` } })
       const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
-      expect(code, stderr).toBe(0)
+      // The gate is unreachable: the pre-receive hook fails closed, the
+      // post-receive hook has nothing left to stop.
+      expect(code, stderr).toBe(name === 'pre' ? 1 : 0)
       expect(existsSync(marker)).toBe(false)
     }
   } finally { rmSync(directory, { recursive: true, force: true }) }
@@ -40,7 +42,8 @@ test('required WAL refuses unavailable, unsuccessful and malformed callbacks', a
         writeFileSync(file, preReceiveScript(url)); chmodSync(file, 0o755)
         const child = Bun.spawn([file], { cwd: directory, stdin: Buffer.from('ref update\n'), stdout: 'pipe', stderr: 'pipe', env: { ...process.env, GIT_WAL: mode, PATH: `${dirname(process.execPath)}:${process.env.PATH}` } })
         const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
-        const refused = path === '/refuse' || (mode === 'required' && path !== '/allow')
+        // Fails closed in every mode: only an explicit yes lets a push land.
+        const refused = path !== '/allow'
         expect(code, `${mode} ${path}: ${stderr}`).toBe(refused ? 1 : 0)
       }
     }

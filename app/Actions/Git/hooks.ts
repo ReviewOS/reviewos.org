@@ -30,7 +30,7 @@
 import { db } from '@stacksjs/database'
 import { chmod, mkdir, realpath, writeFile } from 'node:fs/promises'
 import { join, relative as pathRelative, resolve } from 'node:path'
-import { runGit } from './git'
+import { derivedHookSecret, runGit } from './git'
 import { findRepositoryByPath } from './access'
 import { repositoryPath, REPOSITORY_ROOT } from './storage'
 
@@ -112,7 +112,12 @@ export const GATE_ENDPOINT = '/internal/git/pre-receive'
 export function hookSecret(): string | null {
   const value = String(process.env[HOOK_SECRET_ENV] ?? '').trim()
 
-  return value.length >= 16 ? value : null
+  // A value somebody set is theirs, too short included: deriving one over it
+  // would hide the mistake behind a credential they never chose.
+  if (value)
+    return value.length >= 16 ? value : null
+
+  return derivedHookSecret() || null
 }
 
 /**
@@ -202,18 +207,31 @@ catch (error) {
 }
 
 /**
+ * How long the pre-receive hook waits for the gate, when the log is not
+ * required.
+ *
+ * Longer than the gate's own check budget (`GATE_CHECK_BUDGET_MS` in
+ * `routes/git.ts`), so the gate answers with a reason before this gives up.
+ * Required WAL waits longer still, for its recovery bundle to reach storage.
+ */
+export const GATE_HOOK_TIMEOUT_MS = 60_000
+
+/**
  * The pre-receive script: the one that can still say no.
  *
  * Everything about it is the opposite of `post-receive`. It runs *before* git
- * writes anything, a non-zero exit refuses the whole push, and it therefore has
- * to be conservative about failure in the other direction: if the application
- * cannot be reached, the push is allowed unless required WAL needs its record. A forge that stops accepting pushes
- * because its web process restarted is a forge people work around by pushing
- * somewhere else, and branch protection is not a security boundary - it is a
- * guard rail against a mistake, and the mistake it prevents is rarer than the
- * outage it would otherwise cause.
+ * writes anything, and a non-zero exit refuses the whole push.
  *
- * Required WAL allows bounded time to stream its recovery bundle to object storage.
+ * **Anything short of an explicit yes refuses.** An unreachable application,
+ * a timeout, a 404 from a gate with no secret configured, an answer that is
+ * not the expected JSON: all of them refuse, with a line saying which. This
+ * used to allow in every one of those cases, on the reasoning that branch
+ * protection is a guard rail rather than a boundary - but the gate is also
+ * where secret scanning, malware scanning and push restrictions happen, and
+ * an outage, a misconfiguration, or a push slow enough to time out the scan
+ * waved all of them through at once. A forge that refuses pushes while its
+ * web process restarts is visibly broken for a minute; one that accepts
+ * whatever arrives during that minute is quietly broken for good.
  */
 export function preReceiveScript(url: string): string {
   return `${HOOK_RUNTIME}
@@ -221,10 +239,21 @@ export function preReceiveScript(url: string): string {
 // repository creation and by \`buddy git:hooks\`.
 //
 // Asks the application whether this push may land. A non-zero exit refuses the
-// whole push, so anything that is not an explicit refusal allows it: branch
-// protection normally allows an unreachable callback. Required WAL is different:
-// accepting without its durable record would break the recovery guarantee.
+// whole push, and anything short of an explicit yes refuses it: a gate that
+// could not be asked has not checked anything.
 const requiredWal = process.env.GIT_WAL === 'required'
+
+const refuse = (reason) => {
+  console.error(reason)
+  console.error('')
+  console.error('This push was refused by the forge.')
+  process.exit(1)
+}
+
+// Without the secret the gate answers 404 to everything, which says nothing
+// about this push. Said here, where the operator can read it.
+if (String(process.env.${HOOK_SECRET_ENV} ?? '').trim().length < 16)
+  refuse('The forge has no ${HOOK_SECRET_ENV} configured, so it cannot check pushes. An administrator needs to set it and run \`buddy git:hooks\`. Nothing was changed.')
 
 const chunks = []
 for await (const chunk of Bun.stdin.stream()) chunks.push(chunk)
@@ -271,16 +300,16 @@ try {
       // wrote and started.
       actorId: process.env.REVIEWOS_ACTOR_ID || null,
     }),
-    // Longer than a branch rule needs, because this one reads the patch of
-    // every commit in the push.
-    signal: AbortSignal.timeout(requiredWal ? 10 * 60_000 : 15000),
+    // Longer than the gate's own budget, so the gate answers with a reason
+    // before this gives up.
+    signal: AbortSignal.timeout(requiredWal ? 10 * 60_000 : ${GATE_HOOK_TIMEOUT_MS}),
   })
 
-  if (!response.ok) throw new Error('The forge callback did not succeed')
+  if (!response.ok) throw new Error(\`the forge answered \${response.status}\`)
 
   const decision = await response.json()
   if (decision?.ok === true) process.exit(0)
-  if (decision?.ok !== false) throw new Error('The forge callback did not confirm the push')
+  if (decision?.ok !== false) throw new Error('the forge did not confirm the push')
 
   for (const refusal of decision.refused ?? [])
     console.error(refusal.reason)
@@ -289,12 +318,11 @@ try {
   console.error('This push was refused by the forge.')
   process.exit(1)
 }
-catch {
-  if (requiredWal) {
-    console.error('This push requires a durable recovery record, but the forge could not confirm it. Nothing was accepted; try again.')
-    process.exit(1)
-  }
-  process.exit(0)
+catch (error) {
+  if (requiredWal)
+    refuse('This push requires a durable recovery record, but the forge could not confirm it. Nothing was accepted; try again.')
+
+  refuse(\`The forge could not check this push (\${error?.name === 'TimeoutError' ? 'it did not answer in time' : String(error?.message ?? error)}). Nothing was changed; try again.\`)
 }
 `
 }
