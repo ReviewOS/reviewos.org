@@ -153,6 +153,16 @@ async function trackThreads(
 ): Promise<StoredThread[]> {
   const shaFor = new Map<number, string>()
   for (const row of rows) {
+    /*
+     * Only threads on the new side move with the head. A left-side thread is
+     * on a line of the base, which a diff between two heads says nothing
+     * about: mapping it through one put a comment on removed base line 50 at
+     * line 60, or marked it outdated, because the author added lines at the
+     * top of the file on their branch.
+     */
+    if (row.side === 'left')
+      continue
+
     const sha = String(row.original_commit_sha ?? '').trim()
     if (sha && sha !== to.headSha)
       shaFor.set(Number(row.id), sha)
@@ -184,6 +194,9 @@ async function trackThreads(
   })
 }
 
+/** The most of one head-to-head diff read to move threads: 16 MB. */
+const MAX_TRACKING_DIFF_BYTES = 16 * 1024 * 1024
+
 /** The parsed diff between two commits, or null when git could not produce it. */
 async function filesBetween(diskPath: string, from: string, to: string): Promise<DiffFile[] | null> {
   const { streamCommitRangeDiff } = await import('../Git/diffStream')
@@ -195,8 +208,21 @@ async function filesBetween(diskPath: string, from: string, to: string): Promise
 
   try {
     let patch = ''
-    for await (const chunk of diff.chunks)
+    for await (const chunk of diff.chunks) {
       patch += chunk
+
+      /*
+       * Read on every view of the pull request, once per older head a thread
+       * was written on. After a rebase onto a base that moved a long way that
+       * diff is the whole distance, and it was read into memory whole. Past
+       * the cap the threads keep the anchors they were stored with, which is
+       * where they were before tracking existed.
+       */
+      if (patch.length > MAX_TRACKING_DIFF_BYTES) {
+        diff.cancel()
+        return null
+      }
+    }
 
     const ended = await diff.done
     return ended.ok ? parseDiff(patch) : null

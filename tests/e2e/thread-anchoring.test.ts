@@ -381,4 +381,51 @@ describe('a thread on a branch that moves', () => {
 
     expect(still).toBeTruthy()
   })
+
+  /**
+   * A comment on a line the change removed is about the base. Pushing new
+   * lines to the top of the branch's copy of the file moves nothing in the
+   * base, and mapping the thread through a diff between two heads put it ten
+   * lines down, or marked it outdated, for no reason the base could see.
+   */
+  test('a thread on the base side stays on its base line when the branch moves', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    const before = await git(created.work, 'rev-parse', 'change')
+
+    const left: any = await db.insertInto('review_threads').values({
+      pull_request_id: created.pullRequestId,
+      path: 'greet.ts',
+      line: 3,
+      side: 'left',
+      original_line: 3,
+      original_commit_sha: before,
+      resolved: false,
+      outdated: false,
+    }).returning(['id']).executeTakeFirst()
+
+    try {
+      writeFileSync(join(created.work, 'greet.ts'), `// one\n// two\n// three\n// added by the base\n${original.replace('\'hello\'', '\'good evening\'')}`)
+      await git(created.work, 'add', '.')
+      await git(created.work, 'commit', '-m', 'lines at the top, on the branch')
+      await git(created.work, 'push', '--force', created.diskPath, 'change')
+      const head = await refreshHead()
+
+      const { loadReviewThreads } = await import('../../app/Actions/Pull/loadThreads')
+      const threads = await loadReviewThreads({
+        pullRequestId: created.pullRequestId,
+        renderBody: body => body,
+        trackTo: { diskPath: created.diskPath, headSha: head },
+      })
+      const placed = threads.find(thread => thread.id === Number(left.id))
+
+      expect(placed?.line).toBe(3)
+      expect(Boolean(placed?.outdated)).toBe(false)
+    }
+    finally {
+      await db.deleteFrom('review_threads').where('id', '=', Number(left.id)).execute()
+    }
+  })
 })
