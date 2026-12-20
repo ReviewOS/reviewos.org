@@ -44,7 +44,7 @@ import { dbTimestamp } from '../../app/Actions/Support/sql'
  */
 const SWEEP_TIMEOUT = 60_000
 
-const created = { openId: 0, shutId: 0 }
+const created = { openId: 0, shutId: 0, handle: '', repositoryIds: [] as number[] }
 
 let available = false
 
@@ -112,6 +112,8 @@ beforeAll(async () => {
 
     const make = async (prefix: string): Promise<number> => {
       const handle = unique(prefix)
+      if (prefix === 'dgo')
+        created.handle = handle
       const row: any = await db
         .insertInto('users')
         .values({ name: 'Digest', email: `${handle}@example.com`, handle, password: 'x' })
@@ -123,6 +125,23 @@ beforeAll(async () => {
 
     created.openId = await make('dgo')
     created.shutId = await make('dgs')
+
+    // Real repositories, because the sweep now asks whether the recipient can
+    // still read what a held row links to: `api`, which the open recipient
+    // owns, and `secret`, private and owned by somebody else.
+    const repository = async (ownerId: number, name: string, visibility: string): Promise<void> => {
+      const row: any = await db.insertInto('repositories').values({
+        owner_type: 'user',
+        owner_id: ownerId,
+        name,
+        visibility,
+        default_branch: 'main',
+        disk_path: `digest-test/${unique(name)}.git`,
+      }).returning(['id']).executeTakeFirst()
+      created.repositoryIds.push(Number(row?.id))
+    }
+    await repository(created.openId, 'api', 'public')
+    await repository(created.shutId, 'secret', 'private')
 
     // Shut right now, whatever "now" is. Do-not-disturb rather than a window,
     // deliberately: an empty `days` list means *unconstrained*, not
@@ -155,6 +174,9 @@ afterAll(async () => {
   if (!db)
     return
 
+  for (const id of created.repositoryIds.filter(Boolean))
+    await db.deleteFrom('repositories').where('id', '=', id).execute()
+
   for (const id of [created.openId, created.shutId].filter(Boolean)) {
     await db.deleteFrom('notification_deliveries').where('user_id', '=', id).execute()
     await db.deleteFrom('notification_schedules').where('user_id', '=', id).execute()
@@ -178,7 +200,7 @@ describe('the sweep', () => {
 
     // The whole reason quiet hours are worth having. A sweep that sent anyway
     // would make the setting decorative.
-    await hold(created.shutId, 'chris commented', '/acme/api/pull/9')
+    await hold(created.shutId, 'chris commented', `/${created.handle}/api/pull/9`)
 
     await run()
 
@@ -193,8 +215,8 @@ describe('the sweep', () => {
     // path by construction - which is exactly the case worth pinning. Marking
     // them sent would lose every notification in the batch, and holding rather
     // than dropping is the entire promise.
-    await hold(created.openId, 'chris approved it', '/acme/api/pull/12')
-    await hold(created.openId, 'chris commented', '/acme/api/pull/12')
+    await hold(created.openId, 'chris approved it', `/${created.handle}/api/pull/12`)
+    await hold(created.openId, 'chris commented', `/${created.handle}/api/pull/12`)
 
     const result = await run()
 
@@ -211,9 +233,9 @@ describe('the sweep', () => {
 
     // Two threads, three notifications. Three separate messages would be the
     // bug: ten comments on one pull request are one email.
-    await hold(created.openId, 'first', '/acme/api/pull/1')
-    await hold(created.openId, 'second', '/acme/api/pull/1')
-    await hold(created.openId, 'third', '/acme/api/pull/2')
+    await hold(created.openId, 'first', `/${created.handle}/api/pull/1`)
+    await hold(created.openId, 'second', `/${created.handle}/api/pull/1`)
+    await hold(created.openId, 'third', `/${created.handle}/api/pull/2`)
 
     await run()
 
@@ -232,8 +254,8 @@ describe('the sweep', () => {
 
     // Same thread, two hours apart, with a thirty minute window. A conversation
     // running all afternoon must not become one enormous message at the end.
-    await hold(created.openId, 'morning', '/acme/api/pull/3', 180)
-    await hold(created.openId, 'afternoon', '/acme/api/pull/3', 0)
+    await hold(created.openId, 'morning', `/${created.handle}/api/pull/3`, 180)
+    await hold(created.openId, 'afternoon', `/${created.handle}/api/pull/3`, 0)
 
     await run()
 
@@ -259,7 +281,7 @@ describe('the sweep', () => {
       channel: 'push',
       recipient: 'someone@example.com',
       subject: 'held push',
-      body: '/acme/api/pull/40',
+      body: `/${created.handle}/api/pull/40`,
       status: 'pending',
       error: 'quiet-hours',
       created_at: dbTimestamp(),
@@ -285,7 +307,7 @@ describe('the sweep', () => {
       channel: 'email',
       recipient: '',
       subject: 'nowhere to go',
-      body: '/acme/api/pull/41',
+      body: `/${created.handle}/api/pull/41`,
       status: 'pending',
       error: 'held for the digest',
       created_at: dbTimestamp(),
@@ -310,7 +332,7 @@ describe('the sweep', () => {
       channel: 'email',
       recipient: `digest-${created.openId}@example.com`,
       subject: 'claimed elsewhere',
-      body: '/acme/api/pull/42',
+      body: `/${created.handle}/api/pull/42`,
       status: 'pending',
       error: 'held for the digest',
       metadata: 'digest-claim:another-sweep',
@@ -342,7 +364,7 @@ describe('the sweep', () => {
       channel: 'email',
       recipient: `digest-${created.openId}@example.com`,
       subject: 'abandoned claim',
-      body: '/acme/api/pull/43',
+      body: `/${created.handle}/api/pull/43`,
       status: 'pending',
       error: 'held for the digest',
       metadata: 'digest-claim:dead-sweep',
@@ -359,5 +381,60 @@ describe('the sweep', () => {
     expect(String(rows[0].status)).toBe('pending')
     expect(String(rows[0].error)).toBe('the digest could not be sent')
     expect(rows[0].metadata).toBeNull()
+  }, SWEEP_TIMEOUT)
+})
+
+describe('what the sweep decides at send time', () => {
+  test('a recipient who can no longer read the repository is not mailed its titles', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    await db.deleteFrom('notification_deliveries').where('user_id', '=', created.openId).execute()
+
+    // Held when they could read it, perhaps; they cannot now. The digest is
+    // the only channel that leaves the building, so it asks again.
+    const owner: any = await db.selectFrom('users').select(['handle']).where('id', '=', created.shutId).executeTakeFirst()
+    await hold(created.openId, 'the private thing', `/${owner.handle}/secret/pull/3`)
+
+    await run()
+
+    const rows: any[] = await db.selectFrom('notification_deliveries').select(['status', 'error']).where('user_id', '=', created.openId).execute()
+    expect(rows.map(row => String(row.status))).toEqual(['skipped'])
+    expect(String(rows[0].error)).toContain('can no longer read')
+  }, SWEEP_TIMEOUT)
+
+  test('and one held behind somebody in quiet hours still goes out', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    await db.deleteFrom('notification_deliveries').where('user_id', 'in', [created.openId, created.shutId]).execute()
+
+    // The shut recipient's rows are older, so a sweep that read the oldest
+    // rows first and only then asked whose window was open spent its whole
+    // read on them. Two thousand and one is past the read's limit.
+    const at = dbTimestamp(new Date(Date.now() - 60 * 60_000))
+    const rows = Array.from({ length: 2001 }, (_, index) => ({
+      user_id: created.shutId,
+      channel: 'email',
+      recipient: 'shut@example.com',
+      subject: `held ${index}`,
+      body: `/${created.handle}/api/issue/${index}`,
+      status: 'pending',
+      error: 'held for the digest',
+      created_at: at,
+    }))
+    for (let index = 0; index < rows.length; index += 500)
+      await db.insertInto('notification_deliveries').values(rows.slice(index, index + 500)).execute()
+
+    await hold(created.openId, 'newer, and ready', `/${created.handle}/api/pull/77`)
+
+    await run()
+
+    // No mail server here, so the send fails - but it was tried, which is
+    // what the error records. Never reached, it would still read "held".
+    const mine: any[] = await db.selectFrom('notification_deliveries').select(['error']).where('user_id', '=', created.openId).execute()
+    expect(String(mine[0]?.error)).not.toBe('held for the digest')
   }, SWEEP_TIMEOUT)
 })

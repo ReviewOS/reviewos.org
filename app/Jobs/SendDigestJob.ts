@@ -3,6 +3,7 @@ import { Job } from '@stacksjs/queue'
 import type { Schedule } from '../Actions/Notification/delivery'
 import { localTimeIn, parseDays, parseEventList } from '../Actions/Notification/clock'
 import { deliveryDecision } from '../Actions/Notification/delivery'
+import { readableCache } from '../Actions/Notification/readable'
 import { batchNotifications } from '../Actions/Notification/recipients'
 import { dbTimestamp, portable } from '../Actions/Support/sql'
 import { db } from '@stacksjs/database'
@@ -123,10 +124,46 @@ export default new Job({
       console.error('[digest] could not settle unaddressable rows:', error)
     }
 
+    /*
+     * Whose window is open, decided before any row is read.
+     *
+     * The read below used to take the oldest two thousand pending rows and
+     * only then ask whose window was open. Rows held for somebody in quiet
+     * hours are the oldest by construction - they are waiting - so a few
+     * people with a long quiet window and a busy week filled the whole read,
+     * every sweep, and nobody else's digest went out until their morning.
+     * The people with something waiting are one small grouped read; the rows
+     * are then read for the open ones only.
+     */
+    const waiting: any[] = await db
+      .selectFrom('notification_deliveries')
+      .select(['user_id', db.fn.count('id').as('waiting_rows'), db.fn.min('created_at').as('oldest')])
+      .where('status', '=', 'pending')
+      .where('channel', 'in', ['email', 'push'])
+      .groupBy('user_id')
+      .execute()
+
+    if (waiting.length === 0)
+      return { ok: true, sent: 0, held: 0, skipped: retired }
+
+    const open = await openWindows(waiting.map(row => Number(row.user_id)), now)
+    // Longest-waiting first, and no more people than one bounded read can
+    // name: the rest are next sweep's, a minute later.
+    const openIds = waiting
+      .filter(row => open.get(Number(row.user_id)))
+      .sort((left, right) => String(left.oldest ?? '').localeCompare(String(right.oldest ?? '')))
+      .slice(0, 2000)
+      .map(row => Number(row.user_id))
+    const shut = waiting.reduce((sum, row) => sum + (open.get(Number(row.user_id)) ? 0 : Number(row.waiting_rows ?? 0)), 0)
+
+    if (openIds.length === 0)
+      return { ok: true, sent: 0, held: shut, skipped: retired }
+
     const pending = await db
       .selectFrom('notification_deliveries')
       .select(['id', 'user_id', 'channel', 'recipient', 'subject', 'body', 'created_at', 'error', 'metadata', 'updated_at'])
       .where('status', '=', 'pending')
+      .where('user_id', 'in', openIds)
       /*
        * Email and push. Push used to be left out on the grounds that a digest
        * push is an interruption about a list - but `SendNotificationJob` holds
@@ -140,25 +177,27 @@ export default new Job({
       .limit(2000)
       .execute()
 
-    if (pending.length === 0)
-      return { ok: true, sent: 0, held: 0, skipped: retired }
-
     // A row another sweep is holding is not this sweep's to send, nor to count
-    // as held: it is mid-flight.
-    const unclaimed = pending.filter(row => !liveClaim(row, now))
-
-    // Whose window is open right now: one read for everybody in the batch, not
-    // one per person. A sweep over two thousand rows from four hundred people
-    // used to be four hundred queries before the first message went out.
-    const open = await openWindows([...new Set(unclaimed.map(row => Number(row.user_id)))], now)
-
-    const ready = unclaimed.filter(row => open.get(Number(row.user_id)))
+    // as held: it is mid-flight. Every row read belongs to somebody whose
+    // window is open, so whatever is unclaimed is ready.
+    const ready = pending.filter(row => !liveClaim(row, now))
 
     if (ready.length === 0)
-      return { ok: true, sent: 0, held: unclaimed.length, skipped: retired }
+      return { ok: true, sent: 0, held: shut, skipped: retired }
 
     const token = `${CLAIM_PREFIX}${crypto.randomUUID()}`
     const claimed = await claim(ready.map(row => Number(row.id)), token, now)
+
+    /*
+     * Decided now, not when the event happened.
+     *
+     * A held row carries the address the account had and a recipient who
+     * could read the repository, both as of the event - hours ago. The
+     * address is read again, so a changed email does not keep going to the
+     * old inbox, and read access is asked again, so somebody removed from a
+     * private repository in the meantime is not mailed its titles.
+     */
+    const readable = readableCache()
 
     let sent = 0
     let failed = 0
@@ -166,6 +205,9 @@ export default new Job({
     let skipped = retired
 
     try {
+      // Inside the try, so a failed read releases the claims below.
+      const addresses = await currentAddresses([...new Set(claimed.map(row => Number(row.user_id)))])
+
       // Grouped per channel as well as per person and thread, so a held push
       // and a held email about the same pull request are two deliveries on the
       // two channels they were held for.
@@ -197,8 +239,20 @@ export default new Job({
           const ids = rows.map(row => Number(row.id))
           const titles = rows.map(row => String(row.subject ?? ''))
 
+          const mayRead = await readable(batch.userId, batch.subjectKey)
+
+          // Could not tell. Left for the next sweep, unsettled.
+          if (mayRead === null)
+            continue
+
+          if (!mayRead) {
+            await settle(ids, token, { status: 'skipped', error: 'the recipient can no longer read this' })
+            skipped += rows.length
+            continue
+          }
+
           const outcome = channel === 'email'
-            ? await deliverEmail(String(rows[0]?.recipient ?? ''), batch.subjectKey, titles)
+            ? await deliverEmail(addresses.get(batch.userId) ?? '', batch.subjectKey, titles)
             : await deliverPush(batch.userId, batch.subjectKey, titles)
 
           if (outcome.ok) {
@@ -252,7 +306,7 @@ export default new Job({
       await release(token)
     }
 
-    return { ok: true, sent, failed, abandoned, skipped, held: unclaimed.length - ready.length }
+    return { ok: true, sent, failed, abandoned, skipped, held: shut }
   },
 })
 
@@ -315,6 +369,30 @@ async function settle(ids: readonly number[], token: string, values: Record<stri
     .where('id', 'in', [...ids])
     .where('metadata', '=', token)
     .execute()
+}
+
+/**
+ * Each recipient's address as it is now, or nothing for one who has none.
+ *
+ * Throws on a failed read, which the sweep's `finally` turns into releasing
+ * every claim: mailing the stale address because the current one could not
+ * be read is the bug this exists to fix.
+ */
+async function currentAddresses(userIds: readonly number[]): Promise<Map<number, string>> {
+  const addresses = new Map<number, string>()
+
+  for (let index = 0; index < userIds.length; index += 500) {
+    const rows: any[] = await db
+      .selectFrom('users')
+      .select(['id', 'email'])
+      .where('id', 'in', userIds.slice(index, index + 500))
+      .execute()
+
+    for (const row of rows)
+      addresses.set(Number(row.id), String(row.email ?? ''))
+  }
+
+  return addresses
 }
 
 /** Let go of anything this sweep still holds. Never throws. */
