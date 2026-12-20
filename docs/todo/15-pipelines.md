@@ -3727,3 +3727,4 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] `closed`, merged and `reopened` pull request events reach workflows, and a release's tag reaches the run it starts
 - [x] A job token lasts as long as the job's own timeout, within a day
 - [x] A called workflow's jobs see the call's own checked inputs, with booleans as booleans
+- [x] A reclaimed or failed lapsed job has its step token revoked with its lease

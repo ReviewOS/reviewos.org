@@ -2,6 +2,7 @@ import { Job } from '@stacksjs/queue'
 import { db } from '@stacksjs/database'
 import { rowsChanged as changed } from '../Actions/Support/sql'
 import { settleRun } from '../Actions/Workflow/settle'
+import { revokeJobTokens } from '../Actions/Workflow/jobToken'
 import { announceRunIfMoved } from '../Actions/Workflow/announce'
 import { claimableSince } from '../Actions/Runner/claim'
 import { unclaimedError } from '../Actions/Workflow/impossible'
@@ -139,8 +140,10 @@ export default new Job({
           .where('runner_id', '=', String(job.runner_id))
           .execute()
 
-        if (changed(ended))
+        if (changed(ended)) {
           runs.add(Number(job.workflow_run_id))
+          await revokeJobTokens(Number(job.workflow_run_id), Number(job.id), now)
+        }
 
         continue
       }
@@ -169,8 +172,19 @@ export default new Job({
         .where('runner_id', '=', String(job.runner_id))
         .execute()
 
-      if (changed(result))
+      /*
+       * The job's repository token goes with the lease too.
+       *
+       * Clearing `job_token_hash` took the dead runner's runner credential,
+       * but the token minted for its steps - the one a checkout and a push
+       * use - stayed live until it expired, for as long as the job's timeout.
+       * A machine that went quiet is not one whose disk anybody can vouch
+       * for. The next claim mints a fresh token for whoever takes the work.
+       */
+      if (changed(result)) {
         runs.add(Number(job.workflow_run_id))
+        await revokeJobTokens(Number(job.workflow_run_id), Number(job.id), now)
+      }
     }
 
     // A run whose only job went back to the queue is queued again rather than

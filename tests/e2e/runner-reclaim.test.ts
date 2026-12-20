@@ -145,6 +145,37 @@ describe('a runner that stopped talking', () => {
    * succeeded with the report lost on the way back. Failing it would report a
    * verdict nobody reached.
    */
+  test('and the token minted for its steps stops working', async () => {
+    if (!available)
+      return
+
+    // The step token a checkout and a push use. Clearing the runner's own
+    // credential left this one live for the job's whole timeout, on a machine
+    // nobody can vouch for any more.
+    const runId = await freshRun('a7'.repeat(20))
+    const job = await buildJob(runId)
+    const name = `Run ${runId}, job ${Number(job.id)}`
+    await db.insertInto('access_tokens').values({
+      user_id: created.ownerId,
+      name,
+      prefix: `rcl${runId}`.slice(0, 12),
+      token_hash: `reclaim-test-${runId}-${Number(job.id)}`,
+      selection: 'all',
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    }).execute()
+
+    try {
+      await hold(Number(job.id), '9002', leaseUntil(new Date(Date.now() - 600_000), 0))
+      await sweep.handle({})
+
+      const token: any = await db.selectFrom('access_tokens').select(['revoked_at']).where('name', '=', name).executeTakeFirst()
+      expect(token?.revoked_at).toBeTruthy()
+    }
+    finally {
+      await db.deleteFrom('access_tokens').where('name', '=', name).execute()
+    }
+  })
+
   test('and is not marked failed on its behalf', async () => {
     if (!available)
       return
