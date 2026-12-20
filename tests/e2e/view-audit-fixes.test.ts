@@ -634,6 +634,23 @@ describe('an owner page', () => {
     expect((await fetchPage(`/${created.orgHandle}`)).html).not.toContain(created.orgRepoName)
   })
 
+  test('and the API lists them the same way', async () => {
+    if (!available)
+      return
+
+    const names = async (token?: string) => {
+      const answer = await fetch(`http://127.0.0.1:${port}/api/owners?owner=${created.orgHandle}`, {
+        headers: { Accept: 'application/json', ...(token ? { Cookie: `auth-token=${token}` } : {}) },
+      })
+      const body: any = await answer.json()
+      return (body?.repositories?.rows ?? body?.repositories ?? []).map((row: any) => row.name)
+    }
+
+    expect(await names(created.ownerToken)).toContain(created.orgRepoName)
+    expect(await names(created.strangerToken)).not.toContain(created.orgRepoName)
+    expect(await names()).not.toContain(created.orgRepoName)
+  })
+
   test('counts contributions in a repository that went private for its owner only', async () => {
     if (!available)
       return

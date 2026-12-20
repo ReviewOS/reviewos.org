@@ -662,3 +662,4 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] The pull request answer's ETag covers the whole row and every review, so a client polling for an approval sees it arrive
 - [x] Access tokens cannot read the notification inbox, the dashboard feed or the token list, or change notification settings and push subscriptions; the review queue answers a token with only the pull requests in repositories it reaches and may read
 - [x] Creating a repository with a token needs one that reaches every repository and carries administration write, or for an organization the token's `repositories:create`; the default branch must be a name git accepts
+- [x] `GET /api/owners` lists an organization's private repositories to a signed-in reader who may read them, as the organization page does; a token still sees public ones only, since a token can be narrower than its owner

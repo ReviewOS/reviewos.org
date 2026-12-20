@@ -2,6 +2,7 @@ import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
 import { cookieJarFromHeader, currentUser } from '../Identity/lookup'
 import { ownerRepositories, profileOrganizations, profileReadme, REPOSITORIES_PER_PAGE } from './read'
+import { presentsAccessToken } from '../Tokens/guard'
 
 /**
  * An owner's profile: who they are, what they have, and what they wrote.
@@ -73,11 +74,21 @@ export default new Action({
     const ownerType = account ? 'user' : 'organization'
     const isSelf = Boolean(viewer && account && Number(viewer.id) === Number(account.id))
 
+    /*
+     * An organization's private repositories the reader may read, as its page
+     * lists them. The API listed public ones only, so a member's script saw
+     * less of the organization than the member did. A session only: a token
+     * can be narrower than its owner, and this listing does not ask a token's
+     * reach.
+     */
+    const reader = organization && viewer && !await presentsAccessToken(request) ? Number(viewer.id) : null
+
     const perPage = Number(request.get('per_page') ?? 0)
     const repositories = await ownerRepositories({
       ownerId,
       ownerType,
       includePrivate: isSelf,
+      readerId: reader,
       query: String(request.get('q') ?? '').slice(0, 100),
       page: request.get('page'),
       perPage: perPage > 0 ? Math.min(perPage, 100) : REPOSITORIES_PER_PAGE,
