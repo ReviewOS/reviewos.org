@@ -339,6 +339,80 @@ describe('the orgCan middleware', () => {
   })
 })
 
+/**
+ * Leaving, declining and withdrawing.
+ *
+ * All three post to the remove endpoint, and all three were refused: the route
+ * demanded `members:manage` before the action could see that somebody was
+ * removing themselves, and the action answered 404 for an invitation nobody
+ * had accepted, so the "Cancel" button on the people page never worked.
+ */
+describe('leaving an organization', () => {
+  const invite = async (role: string) => post('/api/orgs/members', created.ownerToken, {
+    organization_id: created.orgId,
+    handle: await handleOf(created.outsiderId),
+    role,
+  })
+  const pending = async () => (globalThis as any).db
+    .selectFrom('org_members')
+    .select(['id'])
+    .where('organization_id', '=', created.orgId)
+    .where('user_id', '=', created.outsiderId)
+    .executeTakeFirst()
+
+  test('an invitation can be declined by the person invited', async () => {
+    if (!available)
+      return
+
+    expect((await invite('member')).status).toBe(201)
+
+    const declined = await post('/api/orgs/members/remove', created.outsiderToken, { organization_id: created.orgId, user_id: created.outsiderId })
+    expect(declined.status).toBe(200)
+    expect(await pending()).toBeFalsy()
+  })
+
+  test('and withdrawn by the owner who sent it', async () => {
+    if (!available)
+      return
+
+    expect((await invite('owner')).status).toBe(201)
+
+    const withdrawn = await post('/api/orgs/members/remove', created.ownerToken, { organization_id: created.orgId, user_id: created.outsiderId })
+    expect(withdrawn.status).toBe(200)
+    expect(await pending()).toBeFalsy()
+  })
+
+  test('a member can leave without any role to manage members', async () => {
+    if (!available)
+      return
+
+    expect((await invite('member')).status).toBe(201)
+    expect((await post('/api/orgs/members/accept', created.outsiderToken, { organization_id: created.orgId })).status).toBe(200)
+    expect(await organizationRoleOf(created.orgId, created.outsiderId)).toBe('member')
+
+    const left = await post('/api/orgs/members/remove', created.outsiderToken, { organization_id: created.orgId, user_id: created.outsiderId })
+    expect(left.status).toBe(200)
+    expect(await organizationRoleOf(created.orgId, created.outsiderId)).toBeNull()
+  })
+
+  test('but a member still cannot remove somebody else', async () => {
+    if (!available)
+      return
+
+    const refused = await post('/api/orgs/members/remove', created.outsiderToken, { organization_id: created.orgId, user_id: created.ownerId })
+    expect(refused.status).toBe(403)
+  })
+
+  test('and the last owner cannot leave', async () => {
+    if (!available)
+      return
+
+    const refused = await post('/api/orgs/members/remove', created.ownerToken, { organization_id: created.orgId, user_id: created.ownerId })
+    expect(refused.status).toBe(422)
+    expect(await organizationRoleOf(created.orgId, created.ownerId)).toBe('owner')
+  })
+})
+
 describe('deleting the organization', () => {
   test('needs the handle typed back', async () => {
     if (!available)

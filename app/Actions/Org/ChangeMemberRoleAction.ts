@@ -3,7 +3,8 @@ import { schema } from '@stacksjs/validation'
 import { auditEvent } from '../../Audit/events'
 import { canInOrganization, wouldOrphanOrganization, type OrganizationRole } from '../../Permissions'
 import { auditFrom } from '../Git/audit'
-import { currentUser, organizationOwnerCount, organizationRoleOf } from '../Identity/lookup'
+import { currentUser, organizationRoleOf } from '../Identity/lookup'
+import { ownersWithin } from './owners'
 import { coerced } from '../inputs'
 import { accessTokenAllowsInOrganization, refuseOrganizationToken } from '../Tokens/guard'
 import { refuse, succeed } from '../Support/forge'
@@ -72,16 +73,35 @@ export default new Action({
     if (memberRole === 'owner' && actorRole !== 'owner')
       return refuse(request, 'Only an owner can change another owner\'s role', 403)
 
-    const ownerCount = await organizationOwnerCount(organizationId)
-    if (wouldOrphanOrganization({ memberRole, ownerCount, nextRole }))
-      return refuse(request, 'An organization must keep at least one owner', 422)
+    /*
+     * Counted and written under one lock on the organization.
+     *
+     * Read-then-write let two owners demote each other in the same instant:
+     * each counted two owners, both writes landed, and the organization had
+     * none - the state the count exists to prevent, and one nothing in the
+     * product can recover from. Locking the organization's row serializes
+     * every owner change against it, and the count inside sees the other's
+     * write.
+     */
+    const orphaned = await db.transaction(async (handle: unknown) => {
+      const tx: any = handle
+      await tx.selectFrom('organizations').select(['id']).where('id', '=', organizationId).lockForUpdate().executeTakeFirst()
 
-    await db
-      .updateTable('org_members')
-      .set({ role: nextRole })
-      .where('organization_id', '=', organizationId)
-      .where('user_id', '=', memberUserId)
-      .execute()
+      if (wouldOrphanOrganization({ memberRole, ownerCount: await ownersWithin(tx, organizationId), nextRole }))
+        return true
+
+      await tx
+        .updateTable('org_members')
+        .set({ role: nextRole })
+        .where('organization_id', '=', organizationId)
+        .where('user_id', '=', memberUserId)
+        .execute()
+
+      return false
+    })
+
+    if (orphaned)
+      return refuse(request, 'An organization must keep at least one owner', 422)
 
     // The role somebody held is as much of the record as the one they hold now:
     // "was made an owner" and "was already an owner" are different sentences,

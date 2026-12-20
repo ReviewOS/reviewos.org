@@ -324,13 +324,17 @@ route.post('/orgs/members/visibility', 'Actions/Org/SetMembershipVisibilityActio
 // first would confirm what the 404 is there to hide.
 route.post('/orgs/machine-accounts', 'Actions/Org/CreateMachineAccountAction').middleware('auth')
 route.put('/orgs/members/role', 'Actions/Org/ChangeMemberRoleAction').middleware(['auth', 'orgCan:members:manage'])
-route.delete('/orgs/members', 'Actions/Org/RemoveMemberAction').middleware(['auth', 'orgCan:members:manage'])
+// Not behind `orgCan:members:manage`: leaving an organization, or declining an
+// invitation to one, needs no role, and the middleware refused both before the
+// action could tell them apart. The action checks `members:manage` itself for
+// removing anybody else.
+route.delete('/orgs/members', 'Actions/Org/RemoveMemberAction').middleware('auth')
 // The same four over POST. An HTML form can only GET or POST, and every write
 // on the organization settings page goes through one.
 route.post('/orgs/update', 'Actions/Org/UpdateOrganizationAction').middleware(['auth', 'orgCan:settings:manage'])
 route.post('/orgs/delete', 'Actions/Org/DeleteOrganizationAction').middleware(['auth', 'orgCan:organization:delete'])
 route.post('/orgs/members/role', 'Actions/Org/ChangeMemberRoleAction').middleware(['auth', 'orgCan:members:manage'])
-route.post('/orgs/members/remove', 'Actions/Org/RemoveMemberAction').middleware(['auth', 'orgCan:members:manage'])
+route.post('/orgs/members/remove', 'Actions/Org/RemoveMemberAction').middleware('auth')
 
 // Keys the caller pushes with, and signs with. Both are listed by the settings
 // page rather than by an endpoint: it reads them server-side, so a list route

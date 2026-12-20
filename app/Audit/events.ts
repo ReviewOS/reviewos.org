@@ -48,6 +48,7 @@ export type AuditEventName =
   | 'member:joined'
   | 'member:role-changed'
   | 'member:removed'
+  | 'member:invitation-withdrawn'
   | 'collaborator:changed'
   | 'collaborator:removed'
   | 'team:access-changed'
@@ -180,6 +181,7 @@ export const AUDIT_EVENTS: readonly AuditEventName[] = [
   'member:joined',
   'member:role-changed',
   'member:removed',
+  'member:invitation-withdrawn',
   'collaborator:changed',
   'collaborator:removed',
   'team:access-changed',
