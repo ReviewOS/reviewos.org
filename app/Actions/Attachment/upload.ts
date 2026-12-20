@@ -142,9 +142,6 @@ export async function storeAttachment(
 
   const { kind, bytes } = inspected
 
-  if (uploaderId && await overHourlyAllowance(uploaderId, bytes.byteLength))
-    return { ok: false, error: 'That is more than one account may upload in an hour. Try again later.', status: 429 }
-
   const key = newAttachmentKey()
   const filename = safeFilename(String(file.originalName ?? file.filename ?? ''), key, kind.extension)
 
@@ -165,6 +162,11 @@ export async function storeAttachment(
       return { ok: false, error: `Attachment refused: ${verdict.reason}`, status: 422 }
     }
   }
+
+  // After the scan, so malware is refused on its own terms whatever the
+  // allowance would say, and before anything is written.
+  if (uploaderId && await overHourlyAllowance(uploaderId, bytes.byteLength))
+    return { ok: false, error: 'That is more than one account may upload in an hour. Try again later.', status: 429 }
 
   // Through the store, which for a local instance writes exactly where
   // attachments have always been - `attachments/aa/bb/key` under the store's
