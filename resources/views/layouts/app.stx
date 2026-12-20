@@ -16,6 +16,8 @@
  */
 import { CARD_HEIGHT, CARD_MIME, CARD_WIDTH, pageMeta } from '../../functions/meta'
 import { syntaxThemeCss, themeChoices } from '../../functions/site'
+import { cookieJarFromHeader } from '../../functions/identity'
+import { shownMessages } from '../../../app/Actions/Support/flash'
 
 // The identifier is bound on the path that serves a request and on no other,
 // and an undeclared identifier is a ReferenceError that would take every other
@@ -47,12 +49,18 @@ const meta = pageMeta({ path: String(serveContext?.path ?? ambientContext?.path 
  * page it posted from carrying this, so the message appears without any of the
  * forty-odd pages involved having to know about it.
  *
- * `form_error` rather than `error`: login, register, forgotten password,
- * profile and tokens already read `error` themselves and render it inside their
- * own form, which is the better place when a page has only one. Sharing the key
- * would show those pages the same sentence twice.
+ * From the signed form flash cookie, never from the URL. This printed
+ * `?form_error=` straight into the product's alert box, so a link anybody could
+ * write put any sentence on a real page of this instance in the forge's own
+ * voice - "your session expired, sign in again at ...". `refuse` still carries
+ * the text in the query string for programs that read the location; the page
+ * believes only the cookie, which `app/Actions/Support/flash.ts` signs with the
+ * application key and binds to this path for two minutes.
  */
-const formError = String((useRoute().query ?? {}).form_error ?? '').slice(0, 300)
+const headerBag = typeof headers === 'undefined' ? undefined : headers
+const flashPath = String(serveContext?.path ?? ambientContext?.path ?? '/').split('?')[0] || '/'
+const shown = shownMessages(serveContext?.cookies ?? cookieJarFromHeader(headerBag?.cookie), flashPath)
+const formError = shown.formError
 
 /**
  * And what just worked, from `succeed` in the same file.
@@ -61,7 +69,7 @@ const formError = String((useRoute().query ?? {}).form_error ?? '').slice(0, 300
  * worked and answered a page of JSON, so there was no way to tell it from a
  * crash except by reading the payload.
  */
-const formNotice = String((useRoute().query ?? {}).form_notice ?? '').slice(0, 300)
+const formNotice = shown.notice
 
 const themeCss = syntaxThemeCss()
 const appearance = { storageKey: 'reviewos:diff', appearance: { key: 'syntaxTheme', attribute: 'syntax-theme', allowed: ['default', ...themeChoices().map(one => one.id)], default: 'default' }, colorMode: { key: 'scheme', attribute: 'theme', default: 'system' } }

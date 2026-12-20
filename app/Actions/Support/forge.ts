@@ -1,5 +1,6 @@
 import { response } from '@stacksjs/router'
 import { safeRedirect, wantsHtml } from '../Auth/session'
+import { withMessage } from './flash'
 
 export class ForgeError extends Error {
   constructor(message: string, public status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 500 | 502 | 503 = 422) {
@@ -115,8 +116,13 @@ export function succeed(
     params.set('form_notice', message)
 
   const query2 = params.toString()
+  const location = query2 ? `${path}?${query2}` : path
 
-  return response.redirect(query2 ? `${path}?${query2}` : path, 303)
+  // The sentence the layout shows travels in a signed cookie, not in the
+  // query string it also carries: the layout used to print `form_notice`
+  // from the URL, so anybody could write it. See `./flash.ts`.
+  const answer = response.redirect(location, 303)
+  return message ? withMessage(answer, request, location, { notice: message }) : answer
 }
 
 /**
@@ -172,7 +178,9 @@ export function refuse(
   const params = new URLSearchParams(query)
   params.set('form_error', reason)
 
-  return response.redirect(`${path}?${params.toString()}`, 303)
+  // Signed, in the cookie the layout reads - see `succeed` above and `./flash.ts`.
+  const location = `${path}?${params.toString()}`
+  return withMessage(response.redirect(location, 303), request, location, { formError: reason })
 }
 
 /**

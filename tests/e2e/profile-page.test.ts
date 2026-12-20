@@ -432,6 +432,26 @@ describe('organization memberships on a profile', () => {
     expect(reasonOf(pending)).toBe(reasonOf(stranger))
 
     /*
+     * The page shows that sentence from the signed cookie the refusal set, and
+     * never from the URL. It printed `?form_error=` straight into its alert,
+     * so a link anybody could write put any sentence on a real page here in
+     * the forge's own voice.
+     */
+    const flash = /stacks_form_flash=([^;]*)/.exec(stranger.headers.get('set-cookie') ?? '')?.[1] ?? ''
+    expect(flash).not.toBe('')
+    const back = await fetch(new URL(String(stranger.headers.get('location')), page), {
+      headers: { Accept: 'text/html', Cookie: `auth-token=${created.strangerToken}; stacks_form_flash=${flash}` },
+    })
+    expect(await back.text()).toContain('No such membership')
+
+    const forged = await fetch(`${page}?form_error=${encodeURIComponent('Your session expired zq7')}&form_notice=${encodeURIComponent('Saved zq7')}`, {
+      headers: { Accept: 'text/html', Cookie: `auth-token=${created.ownToken}` },
+    })
+    const forgedHtml = await forged.text()
+    expect(forgedHtml).not.toContain('Your session expired zq7')
+    expect(forgedHtml).not.toContain('Saved zq7')
+
+    /*
      * And the refusal the router makes before the handler runs, now a page too.
      *
      * `visibility` is declared `schema.enum(['public', 'private'])`, and an
