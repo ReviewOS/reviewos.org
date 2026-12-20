@@ -224,6 +224,11 @@ const base = `/${ownerHandle}/${repositoryName}`
           <CsrfField />
           <input type="hidden" name="owner" value="{{ ownerHandle }}">
           <input type="hidden" name="repo" value="{{ repositoryName }}">
+          {{-- Which template this was opened from, so its declared labels still
+               apply for a reporter who may not choose labels themselves. --}}
+          @if (chosen)
+            <input type="hidden" name="template" value="{{ chosen.slug }}">
+          @endif
 
           <div class="new-main">
             <div class="new-panel panel">

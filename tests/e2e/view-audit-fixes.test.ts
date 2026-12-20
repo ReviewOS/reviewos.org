@@ -474,6 +474,9 @@ describe('labels, milestones and the new issue form on a private repository', ()
     const form = await fetchPage(`/${created.handle}/${created.privateName}%20/issues/new`, created.ownerToken)
     expect(form.status).toBe(200)
     expect(form.html).toContain('Body of the secret template')
+    // And says which template it came from, so the action can apply that
+    // template's labels for a reporter who may not choose labels.
+    expect(form.html).toMatch(/<input type="hidden" name="template" value="bug">/)
   })
 })
 
