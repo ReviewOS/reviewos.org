@@ -11,6 +11,7 @@ is the Markdown engine, and project cards refer to the issues and pull requests 
 - [x] Honor `packages: write` in pipeline permissions, retaining repository and fork restrictions.
 - [x] Document private Pantry service configuration, storage backups and publishing.
 - [x] Verify publishing, duplicate versions, download privacy and service credential isolation.
+- [x] A repository keeps publishing package names it already claimed after a rename or transfer moves it out of that scope; new names still need the current owner's scope.
 
 ## Markdown wiki
 
@@ -28,6 +29,7 @@ is the Markdown engine, and project cards refer to the issues and pull requests 
 - [x] Support custom columns, column order, card order, card moves, removal and project close/reopen.
 - [x] Serialize board writers, reject stale card edits, and prevent cross-project/repository attachments.
 - [x] Apply read, triage and write permissions, token reach and archive rules to every endpoint.
+- [x] A pull request with no `issues` row (opened before those rows existed, or whose row failed to write) can still be added to a board; the row is written from the pull request on the way in.
 
 ## Integration
 

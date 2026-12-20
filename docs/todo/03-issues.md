@@ -352,3 +352,6 @@ One pipeline, used by issues, pull requests, reviews, releases, and repository f
 Fixes from the second whole-codebase audit, each with a test that failed before it.
 
 - [x] Closing keywords in a pushed commit close an issue only once the commit reaches the default branch
+- [x] Opening an issue no longer applies labels or a milestone from a caller who may not triage; a template's own labels still apply when the form sends its `template` slug
+- [x] Bulk close, label and milestone record a timeline entry per issue and notify each thread on close, as the single-issue actions do, and bulk selections of more than one issue are no longer refused by the validator
+- [x] An issue's author may reopen it only if they closed it themselves

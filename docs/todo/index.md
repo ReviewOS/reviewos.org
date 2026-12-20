@@ -17,11 +17,11 @@ grows, so a phase getting *longer* while it is worked on is normal and honest.
 | [00 - Bootstrap](./00-bootstrap.md) | Scaffold, Postgres, tooling, agent setup | Complete (77/77) |
 | [01 - Foundation](./01-foundation.md) | Users, organizations, teams, tokens, keys | Done (119/119) |
 | [02 - Git hosting](./02-git-hosting.md) | Repositories on disk, smart HTTP, code browsing | Done (180/180) |
-| [03 - Issues](./03-issues.md) | Issues, comments, labels, milestones, markdown | Done (54/54) |
+| [03 - Issues](./03-issues.md) | Issues, comments, labels, milestones, markdown | Done (57/57) |
 | [04 - Reviews](./04-reviews.md) | Pull requests, reviews, diffs, merging, stacks | Done (131/131) |
-| [05 - Notifications and webhooks](./05-notifications-webhooks.md) | Delivery, subscriptions, webhooks | Done (60/60) |
-| [06 - Search and explore](./06-search-explore.md) | Indexing, search, discovery | Complete (26/26) |
-| [07 - Marketing and docs](./07-marketing-docs.md) | Landing page, documentation, self-hosting guide | Complete (85/85) |
+| [05 - Notifications and webhooks](./05-notifications-webhooks.md) | Delivery, subscriptions, webhooks | Done (65/65) |
+| [06 - Search and explore](./06-search-explore.md) | Indexing, search, discovery | Complete (28/28) |
+| [07 - Marketing and docs](./07-marketing-docs.md) | Landing page, documentation, self-hosting guide | Complete (86/86) |
 | [08 - Migration](./08-migration.md) | Importing from GitHub and other forges | Done (21/21) |
 | [09 - Checks and CI](./09-checks-ci.md) | Checks, durable execution, runner providers, deployments | Started (159/160) |
 | [10 - Federation](./10-federation.md) | AT Protocol identity: resolution, linking and OAuth sign-in | Complete (20/20) |
@@ -33,7 +33,7 @@ grows, so a phase getting *longer* while it is worked on is normal and honest.
 | [16 - Single-node hardening](./16-hardening-scale.md) | Bounded buffers, backpressure, process ceilings, pantry-first infra | Complete (54/54) |
 | [17 - Database scale-out](./17-database.md) | Postgres to MySQL, Vitess for sharded instances | Complete (19/19) |
 | [18 - Storage scale-out](./18-scale-out.md) | Push WAL, blob store, ref ledger, repos as cache | Complete (38/38) |
-| [19 - Native repository tools](./19-native-tools.md) | Pantry registry, BunPress wiki, issue project boards | Complete (20/20) |
+| [19 - Native repository tools](./19-native-tools.md) | Pantry registry, BunPress wiki, issue project boards | Complete (22/22) |
 
 Phases 16 through 18 were written after reading Cursor's
 [Git at any scale](https://cursor.com/blog/git-at-any-scale) and auditing this codebase against it.

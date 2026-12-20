@@ -675,3 +675,8 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 
 - [x] The digest decides open windows before reading rows, so recipients in quiet hours cannot stall everybody else's
 - [x] A held notification is sent to the current address, and only if the recipient can still read the repository
+- [x] Web push is sent through `safeFetch`, pinned to the checked address with no redirects followed, and rings at most the ten most recently seen browsers per person, so the push-test counts cannot probe internal addresses
+- [x] `WEBHOOK_ALLOWED_HOSTS` covers the configured URL only, never a redirect hop, so a public receiver cannot bounce a delivery into an allowlisted internal service
+- [x] Webhooks carry `x-reviewos-timestamp` and `x-reviewos-signature-v2`, an HMAC over `timestamp.body` a receiver can refuse to replay; the body-only `x-reviewos-signature-256` is still sent for existing receivers. Signatures, `Authorization` and cookies are dropped when a redirect leaves the origin
+- [x] A form-encoded webhook receives `payload=<json>`, signed over the bytes sent, where it used to receive raw JSON under a form content type
+- [x] Issue titles are stored as one line, and every notification sentence, email subject and digest line is flattened on the way out, so a newline in a title cannot inject an email header

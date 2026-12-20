@@ -248,3 +248,5 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] A profile's activity feed hides events from repositories that have since gone private, not only ones private when they happened
 - [x] Search visibility reads grants for a whole page in a fixed number of queries, matching `permissionOn` for every kind of access
 - [x] Featured repositories take their language from the repository itself, by id, never from another repository with the same name
+- [x] Instance-wide code search has a 20 second overall deadline, passed down to every grep including its wait for a git slot, and greps at most 25 repositories whole when the index cannot narrow them (5 for an anonymous caller); the answer says `timed_out` and `skipped_unnarrowed`
+- [x] Files the index skips but `git grep` reads - over 512 KB, a line too long, past the shard's byte ceiling - are named in the shard (format v2) and are candidates for every query, so instance search finds matches in them. A v1 shard that skipped files without naming them is not narrowed until it is rebuilt; run `buddy search:index` after upgrading

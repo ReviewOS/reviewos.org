@@ -456,3 +456,4 @@ against its own composited backdrop.
   malformed `%` in a docs URL threw, and code search linked to a `/blob/` view that does not exist.
 - [x] **Copy**: plurals on counts, no dashes in user-visible text, `repository` in place of
   `repo`, and dead grid styles removed from the feature pages.
+- [x] **Link-preview cards are drawn from the stored owner and repository name**, not the URL's spelling, so case variants of one repository share one cached card; the card cache keeps at most 2,000 files, least recently served dropped first, and `/api/og` is throttled.
