@@ -7,6 +7,7 @@ import { conversationLocked } from './locked'
 import { DRAFT_LIMIT } from './reviewState'
 import { mayComment } from '../Issue/state'
 import { rescue } from '@stacksjs/error-handling'
+import { mentionedUserIds } from '../../Notifications/mentions'
 
 const STATES = ['approved', 'changes_requested', 'commented'] as const
 
@@ -220,6 +221,8 @@ export default new Action({
       detail: state === 'approved'
         ? 'approved'
         : state === 'changes_requested' ? 'requested changes on' : 'commented on',
+      // In the summary or in any of the line comments that came with it.
+      mentioned: await mentionedUserIds(body, ...inline.comments.map(comment => comment.body)),
       subscribeActor: 'participating',
     })
 

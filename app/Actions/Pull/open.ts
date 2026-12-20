@@ -21,6 +21,8 @@ import { isSafeRef, mergeBase, runGit } from '../Git/git'
 import { allocateNumber } from '../Repo/authorize'
 import { codeownersFor, ownersForPaths, resolveOwners } from './codeowners'
 import { rescue } from '@stacksjs/error-handling'
+import { mentionedUserIds } from '../../Notifications/mentions'
+import { BODY_TOO_LONG, bodyTooLong } from '../Markdown/limits'
 
 export interface OpenPullRequestInput {
   /** The bare repository on this node. */
@@ -78,6 +80,11 @@ export async function openPullRequest(input: OpenPullRequestInput): Promise<Open
   // insert failed as a 500 rather than saying what was wrong.
   if (title.length > 255)
     return { ok: false, status: 422, error: 'A pull request title can be at most 255 characters' }
+
+  // The limit an issue body has: both are parsed on write and rendered on
+  // every read, and a pull request had none.
+  if (bodyTooLong(String(input.body ?? '')))
+    return { ok: false, status: 422, error: BODY_TOO_LONG }
 
   const headSha = await revision(input.diskPath, head)
   const baseSha = await revision(input.diskPath, base)
@@ -207,6 +214,7 @@ export async function openPullRequest(input: OpenPullRequestInput): Promise<Open
     number,
     title,
     addressed: askedIds.map(row => Number(row.id)),
+    mentioned: await mentionedUserIds(input.body),
     // Opening something subscribes you to it, as the author.
     subscribeActor: 'author',
   })

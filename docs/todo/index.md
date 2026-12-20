@@ -17,9 +17,9 @@ grows, so a phase getting *longer* while it is worked on is normal and honest.
 | [00 - Bootstrap](./00-bootstrap.md) | Scaffold, Postgres, tooling, agent setup | Complete (77/77) |
 | [01 - Foundation](./01-foundation.md) | Users, organizations, teams, tokens, keys | Done (102/102) |
 | [02 - Git hosting](./02-git-hosting.md) | Repositories on disk, smart HTTP, code browsing | Done (154/154) |
-| [03 - Issues](./03-issues.md) | Issues, comments, labels, milestones, markdown | Done (52/52) |
+| [03 - Issues](./03-issues.md) | Issues, comments, labels, milestones, markdown | Done (53/53) |
 | [04 - Reviews](./04-reviews.md) | Pull requests, reviews, diffs, merging, stacks | Done (122/122) |
-| [05 - Notifications and webhooks](./05-notifications-webhooks.md) | Delivery, subscriptions, webhooks | Done (57/57) |
+| [05 - Notifications and webhooks](./05-notifications-webhooks.md) | Delivery, subscriptions, webhooks | Done (58/58) |
 | [06 - Search and explore](./06-search-explore.md) | Indexing, search, discovery | Complete (23/23) |
 | [07 - Marketing and docs](./07-marketing-docs.md) | Landing page, documentation, self-hosting guide | Complete (85/85) |
 | [08 - Migration](./08-migration.md) | Importing from GitHub and other forges | Done (19/19) |

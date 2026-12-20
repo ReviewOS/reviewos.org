@@ -1,3 +1,5 @@
+import { BODY_TOO_LONG, bodyTooLong } from '../Markdown/limits'
+
 /**
  * Pull request state transitions.
  *
@@ -160,8 +162,11 @@ export function editPullRequest(
     changes.title = title
   }
 
-  if (edit.body !== undefined && edit.body !== null)
+  if (edit.body !== undefined && edit.body !== null) {
+    if (bodyTooLong(edit.body))
+      return { ok: false, error: BODY_TOO_LONG, status: 422 }
     changes.body = edit.body
+  }
 
   if (edit.base !== undefined && edit.base !== null) {
     const base = edit.base.trim()

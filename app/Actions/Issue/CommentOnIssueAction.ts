@@ -4,7 +4,7 @@ import { schema } from '@stacksjs/validation'
 import { appendAttachments } from '../Attachment/upload'
 import { BODY_TOO_LONG, bodyTooLong } from '../Markdown/limits'
 import { userReferences } from '../Markdown/references'
-import { MENTION_LIMIT } from '../../Notifications/recipients'
+import { mentionedUserIds } from '../../Notifications/mentions'
 import { authorizeRepository } from '../Repo/authorize'
 import { recountComments } from '../Repo/counters'
 import { recordCrossReferences } from './crossReferences'
@@ -133,14 +133,8 @@ export default new Action({
     )
 
     // Mentions reach somebody whether or not they were following the thread,
-    // which is the whole reason people write an @. Capped before the lookup,
-    // in the order they were written, so a comment naming a thousand handles
-    // costs one bounded query and notifies the first fifty; `notify` then
-    // drops anybody who cannot read this repository.
-    const handles = [...new Set(mentioned)].slice(0, MENTION_LIMIT)
-    const mentionedIds: any[] = handles.length === 0
-      ? []
-      : await db.selectFrom('users').select(['id']).where('handle', 'in', handles).execute()
+    // which is the whole reason people write an @.
+    const mentionedIds = await mentionedUserIds(body)
 
     const { notify } = await import('../../Notifications/emit')
     await notify('comment:created', {
@@ -152,7 +146,7 @@ export default new Action({
       subjectType: issue.is_pull_request ? 'pull_request' : 'issue',
       subjectId: Number(issue.id),
       number,
-      mentioned: mentionedIds.map(row => Number(row.id)),
+      mentioned: mentionedIds,
       // Commenting on something subscribes you to it.
       subscribeActor: 'participating',
     })

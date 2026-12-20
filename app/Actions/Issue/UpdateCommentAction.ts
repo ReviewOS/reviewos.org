@@ -4,6 +4,7 @@ import { authorizeRepository } from '../Repo/authorize'
 import { recordCrossReferences } from './crossReferences'
 import { coerced } from '../inputs'
 import { refuse, succeed } from '../Support/forge'
+import { BODY_TOO_LONG, bodyTooLong } from '../Markdown/limits'
 
 /**
  * Edit a comment.
@@ -43,6 +44,10 @@ export default new Action({
     const body = String(request.get('body') ?? '').trim()
     if (!body)
       return refuse(request, 'A comment needs a body', 422)
+
+    // The limit posting the comment had, so an edit cannot grow past it.
+    if (bodyTooLong(body))
+      return refuse(request, BODY_TOO_LONG, 422)
 
     const commentId = Number(request.get('comment_id'))
     /*

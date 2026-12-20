@@ -3,6 +3,7 @@ import { schema } from '@stacksjs/validation'
 import { authorizeRepository } from '../Repo/authorize'
 import { recordCrossReferences } from './crossReferences'
 import { refuse } from '../Support/forge'
+import { BODY_TOO_LONG, bodyTooLong } from '../Markdown/limits'
 
 /**
  * Edit an issue's title or body.
@@ -90,8 +91,13 @@ export default new Action({
       changes.title = title
     }
 
-    if (rawBody !== undefined)
+    if (rawBody !== undefined) {
+      // The limit a new issue has. An edit is the same write, and without it
+      // a body could be grown past what opening the issue would allow.
+      if (bodyTooLong(String(rawBody)))
+        return refuse(request, BODY_TOO_LONG, 422)
       changes.body = String(rawBody)
+    }
 
     await db.updateTable('issues').set(changes).where('id', '=', Number(issue.id)).execute()
 

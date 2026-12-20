@@ -7,6 +7,7 @@ import { allocateNumber, authorizeRepository } from '../Repo/authorize'
 import { recountOpenIssues } from '../Repo/counters'
 import { recordCrossReferences } from './crossReferences'
 import { refuse } from '../Support/forge'
+import { mentionedUserIds } from '../../Notifications/mentions'
 
 /**
  * Open an issue.
@@ -141,6 +142,8 @@ export default new Action({
       subjectId: Number(created?.id),
       number,
       title,
+      // The body is where a new report names who should look at it.
+      mentioned: await mentionedUserIds(uploaded.body),
       subscribeActor: 'author',
     })
 

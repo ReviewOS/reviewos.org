@@ -126,6 +126,13 @@ describe('editPullRequest', () => {
     expect(editPullRequest(subject, { body: '' })).toEqual({ ok: true, changes: { body: '' } })
   })
 
+  test('a body past the limit a new one has is refused, and one at it is kept', () => {
+    const over = editPullRequest(subject, { body: 'x'.repeat(65_537) })
+
+    expect(over.ok === false && over.status).toBe(422)
+    expect(editPullRequest(subject, { body: 'x'.repeat(65_536) }).ok).toBe(true)
+  })
+
   test('an empty title is refused', () => {
     const result = editPullRequest(subject, { title: '   ' })
 

@@ -343,3 +343,6 @@ One pipeline, used by issues, pull requests, reviews, releases, and repository f
   back the transactions, and the inserts that can still race use `insertOrIgnore`. Instances
   that predate them run `./buddy db:dedupe-pairs` before `./buddy migrate`; it keeps the oldest
   copy, or for a subscription the opt-out.
+- [x] **Editing a body is held to the limit writing it was.** Editing an issue or a comment, and
+  opening or editing a pull request, had no length limit while posting did, so 65,536 characters
+  was one PUT from meaning nothing.

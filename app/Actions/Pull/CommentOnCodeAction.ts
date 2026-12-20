@@ -6,6 +6,7 @@ import { suggestionIn } from './suggestions'
 import { conversationLocked } from './locked'
 import { DRAFT_LIMIT } from './reviewState'
 import { mayComment } from '../Issue/state'
+import { mentionedUserIds } from '../../Notifications/mentions'
 
 /**
  * Start a review thread on a line, or reply to one.
@@ -84,6 +85,25 @@ export default new Action({
 
     const replyTo = request.get('thread_id') ? Number(request.get('thread_id')) : null
 
+    // A comment on a line is a comment on the pull request: it reaches the
+    // people following it and anybody it mentions. It used to reach nobody,
+    // so a reviewer's question on line 40 waited until the author happened by.
+    const announce = async (): Promise<void> => {
+      const { notify } = await import('../../Notifications/emit')
+      await notify('comment:created', {
+        actorId: user.id,
+        actorHandle: user.handle,
+        repositoryId: repository.id,
+        owner: String(request.get('owner') ?? '').trim().toLowerCase(),
+        repository: repository.name,
+        subjectType: 'pull_request',
+        subjectId: Number(pullRequest.id),
+        number,
+        mentioned: await mentionedUserIds(body),
+        subscribeActor: 'participating',
+      })
+    }
+
     if (replyTo !== null) {
       const thread = await db
         .selectFrom('review_threads')
@@ -108,6 +128,8 @@ export default new Action({
         })
         .returning(['id'])
         .executeTakeFirst()
+
+      await announce()
 
       return response.json({ id: Number(reply?.id), thread_id: replyTo }, 201)
     }
@@ -161,6 +183,8 @@ export default new Action({
       })
       .returning(['id'])
       .executeTakeFirst()
+
+    await announce()
 
     return response.json({ id: Number(comment?.id), thread_id: threadId, path, line, side }, 201)
   },
