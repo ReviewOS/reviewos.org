@@ -15,7 +15,7 @@
 // context binding, in scope only inside this script. See the note in
 // `resources/components/RepoBrowser.stx`.
 const setStatus = typeof setResponseStatus === 'function' ? setResponseStatus : () => {}
-import { cookieJarFromHeader, viewerFromCookies } from '../functions/identity'
+import { cookieJarFromHeader, MIN_PASSWORD, viewerFromCookies } from '../functions/identity'
 import { originFor } from '../functions/repo'
 
 const serveContext = __stxServeContext
@@ -83,8 +83,8 @@ const site = originFor(serveContext, process.env.APP_URL).replace(/^https?:\/\//
           <input id="email" class="field-input" type="email" name="email" required value="{{ email }}" autocomplete="email">
 
           <label class="field-label" for="password">Password</label>
-          <input id="password" class="field-input" type="password" name="password" required minlength="10" autocomplete="new-password">
-          <p class="field-hint">At least 10 characters. Length is the only rule that helps.</p>
+          <input id="password" class="field-input" type="password" name="password" required minlength="{{ MIN_PASSWORD }}" autocomplete="new-password">
+          <p class="field-hint">At least {{ MIN_PASSWORD }} characters. Length is the only rule that helps.</p>
 
           <div class="field-actions">
             <button type="submit" class="btn btn-primary" data-busy-label="Creating...">Create account</button>

@@ -24,8 +24,36 @@
  */
 import { SOCIAL_FORMAT, SOCIAL_PAGES, SOCIAL_PUBLIC_PATH } from '../../config/images'
 
+/**
+ * The public origin for a configured `APP_URL`, with no trailing slash.
+ *
+ * A self-hosted instance is not reviewos.org, and a canonical or `og:url`
+ * naming reviewos.org on somebody else's forge tells every search engine and
+ * link unfurler that their pages are copies of ours. So the origin comes from
+ * the app's own URL, and reviewos.org is only the answer when none is set.
+ *
+ * `APP_URL` is often a bare host (the framework default is
+ * `reviewos.localhost`), so a missing scheme is filled in the way
+ * `app/Actions/Atproto/client.ts` does it: http for a localhost name, which
+ * nothing serves a certificate for, and https for anything else.
+ */
+export function siteUrlFrom(configured: string | undefined | null): string {
+  const value = String(configured ?? '').trim().replace(/\/+$/, '')
+
+  if (!value)
+    return 'https://reviewos.org'
+
+  if (/^https?:\/\//i.test(value))
+    return value
+
+  const host = (value.split('/')[0] ?? '').replace(/:\d+$/, '')
+  const local = host === 'localhost' || host === '127.0.0.1' || host.endsWith('.localhost')
+
+  return `${local ? 'http' : 'https'}://${value}`
+}
+
 /** The public origin, with no trailing slash. Absolute URLs are required. */
-export const SITE_URL = 'https://reviewos.org'
+export const SITE_URL = siteUrlFrom(typeof process === 'undefined' ? undefined : process.env.APP_URL)
 
 export const SITE_NAME = 'ReviewOS'
 

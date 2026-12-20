@@ -257,7 +257,7 @@ const fullName = `${ownerHandle}/${repositoryName}`
         :branches="[]"
         :tags="[]" />
 
-      <RepoTabs owner="{{ ownerHandle }}" repository="{{ repositoryName }}" active="code" />
+      <RepoTabs owner="{{ ownerHandle }}" repository="{{ repositoryName }}" active="settings" />
 
       <p class="muted repo-page-caption">Settings</p>
 

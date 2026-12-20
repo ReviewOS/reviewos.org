@@ -3,10 +3,9 @@ import { schema } from '@stacksjs/validation'
 import { setting } from '../../Ops/settings'
 import { checkHandle, normalizeHandle } from '../Identity/handles'
 import { handleAvailable } from '../Identity/lookup'
+import { MIN_PASSWORD } from './PasswordResetAction'
 import { safeRedirect, signInCookies, wantsHtml } from './session'
 
-/** The shortest password worth having. Long enough to matter, short enough to type. */
-const MIN_PASSWORD = 10
 
 /**
  * Create an account.

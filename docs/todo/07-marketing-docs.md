@@ -435,3 +435,24 @@ against its own composited backdrop.
       held repositories and which held events was to click both. They are **Repositories** and
       **Activity** now, named for what is on them. The paths stay `/explore` and `/discover`:
       links to them are already out there, and a URL is not a label.
+
+## Audit, December 2026
+
+- [x] **Twenty-four marketing pages linked to `/docs/install`, which does not exist.** They point at
+  `/docs/self-hosting`.
+- [x] **Canonical and `og:url` named reviewos.org on every self-hosted instance**, so a share card
+  linked away from it. They come from `APP_URL`.
+- [x] **A search hit for a pull request linked to `/issue/N`**, the empty state said "issues" on
+  every tab, and the count ignored what the reader could see. The nav gained a Search link.
+- [x] **The reset form allowed eight-character passwords where registration required ten.** One
+  constant serves both forms and both actions.
+- [x] **The colour-blind dark palettes applied only under the OS setting**, not when dark was
+  chosen on the site, and mermaid diagrams ignored the site's choice too.
+- [x] **Accessibility**: the current tab, chip and editor mode are announced; reaction buttons have
+  names ("thumbs up, 3"); the live banner's region always exists and its Reload is a button; three
+  pages had a `<main>` inside `<main>`; Mark read is labelled and reachable on touch; copying a
+  clone URL says whether it worked; charts are images to assistive technology.
+- [x] **The Write tab could not leave preview**, the wiki preview parsed error pages as JSON, a
+  malformed `%` in a docs URL threw, and code search linked to a `/blob/` view that does not exist.
+- [x] **Copy**: plurals on counts, no dashes in user-visible text, `repository` in place of
+  `repo`, and dead grid styles removed from the feature pages.

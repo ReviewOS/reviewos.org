@@ -17,7 +17,7 @@ const summary = [
 
 // What to do next, and the layout that shows it - see `PageCta.stx`.
 const actions = [
-  {'href': '/docs/install', 'label': 'Self-host ReviewOS', 'primary': true},
+  {'href': '/docs/self-hosting', 'label': 'Self-host ReviewOS', 'primary': true},
   {'href': '/features', 'label': 'All features', 'primary': false},
 ]
 </script>
@@ -38,11 +38,11 @@ const actions = [
     <div class="grid gap-[44px] grid-cols-1 items-start md:grid-cols-[minmax(0,1fr)_280px]">
       <div class="prose">
         <h2>One number sequence</h2>
-        <p>Issues and pull requests share a counter, so a number means one thing in a repository. `#12` resolves whether it is an issue or a pull request, and it resolves in commit messages, in other issues, and in review comments.</p>
+        <p>Issues and pull requests share a counter, so a number means one thing in a repository. <code>#12</code> resolves whether it is an issue or a pull request, and it resolves in commit messages, in other issues, and in review comments.</p>
         <p>The number is allocated atomically, so two things created at the same moment cannot be handed the same one.</p>
 
         <h2>References parsed the way people write them</h2>
-        <p>`#12`, `owner/repo#12`, `@handle`, and bare commit SHAs are all recognised, and each one is deliberately conservative about what it will not touch.</p>
+        <p><code>#12</code>, <code>owner/repository#12</code>, <code>@handle</code>, and bare commit SHAs are all recognised, and each one is deliberately conservative about what it will not touch.</p>
         <ul>
           <li>Nothing inside a code fence or inline code is linked</li>
           <li>A URL fragment is not mistaken for an issue reference</li>
@@ -50,7 +50,7 @@ const actions = [
         </ul>
 
         <h2>Closing keywords that cannot misfire</h2>
-        <p>`fixes #12` in a commit message closes issue 12. That runs on push and on merge, which means a false positive closes somebody's work. So the keyword has to be its own word, the reference has to follow it directly, and documentation showing how to write a closing keyword does not close anything.</p>
+        <p><code>fixes #12</code> in a commit message closes issue 12. That runs on push and on merge, which means a false positive closes somebody's work. So the keyword has to be its own word, the reference has to follow it directly, and documentation showing how to write a closing keyword does not close anything.</p>
 
         <h2>Labels, milestones, and a lock that holds</h2>
         <p>Every repository starts with a usable label vocabulary rather than an empty list, and label colours pick readable text automatically. Locking a conversation holds against everyone who is not maintaining the repository.</p>
@@ -73,8 +73,3 @@ const actions = [
   </div>
 @endsection
 
-<style>
-  @media (max-width: 940px) {
-    .shell > div[style*="grid-template-columns"] { grid-template-columns: minmax(0, 1fr) !important; }
-  }
-</style>

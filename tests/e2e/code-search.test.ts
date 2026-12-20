@@ -195,7 +195,7 @@ describe('finding code', () => {
     // navigate to by hand, which is what makes most code search unpleasant.
     const answer = await search({ q: 'reduce' })
 
-    expect(String(answer.body.matches[0].url)).toContain(`/${created.ownerHandle}/${created.name}/blob/main/src/cart.ts#L3`)
+    expect(String(answer.body.matches[0].url)).toContain(`/${created.ownerHandle}/${created.name}/tree/main/src/cart.ts#L3`)
   }, 60_000)
 
   test('with context either side, on the right sides', async () => {

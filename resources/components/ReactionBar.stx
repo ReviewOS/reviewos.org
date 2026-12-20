@@ -13,6 +13,36 @@
   as counts change is unreadable, which is why the order is fixed upstream in
   `app/Actions/Markdown/emoji` rather than sorted here by popularity.
 --}}
+<script server>
+/*
+ * What each reaction is called, for the accessible name and the tooltip.
+ *
+ * The button's only visible content is an emoji, which is `aria-hidden`, and a
+ * count; without a name a screen reader announced "3, toggle button" and the
+ * tooltip said "+1". Keyed on the same eight `REACTIONS` lists.
+ */
+const REACTION_NAMES = {
+  '+1': 'thumbs up',
+  '-1': 'thumbs down',
+  'laugh': 'laugh',
+  'hooray': 'hooray',
+  'confused': 'confused',
+  'heart': 'heart',
+  'rocket': 'rocket',
+  'eyes': 'eyes',
+}
+
+function reactionName(content) {
+  return REACTION_NAMES[content] ?? String(content ?? '')
+}
+
+function reactionLabel(reaction) {
+  const name = reactionName(reaction.content)
+
+  return reaction.count > 0 ? `${name}, ${reaction.count}` : name
+}
+</script>
+
 <div class="reactions" id="{{ anchor }}">
   @foreach (summaries as reaction)
     @if (reaction.count > 0 || open)
@@ -26,7 +56,8 @@
           type="submit"
           class="reaction {{ reaction.mine ? 'is-mine' : '' }}"
           aria-pressed="{{ reaction.mine ? 'true' : 'false' }}"
-          title="{{ reaction.content }}"
+          aria-label="{{ reactionLabel(reaction) }}"
+          title="{{ reactionName(reaction.content) }}"
         >
           <span class="reaction-emoji" aria-hidden="true">{{ reaction.emoji }}</span>
           @if (reaction.count > 0)

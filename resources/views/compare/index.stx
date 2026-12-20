@@ -6,7 +6,7 @@ const pageDescription = 'How ReviewOS compares to GitHub, GitLab, and Forgejo, w
 
 // What to do next, and the layout that shows it - see `PageCta.stx`.
 const actions = [
-  {'href': '/docs/install', 'label': 'Self-host ReviewOS', 'primary': true},
+  {'href': '/docs/self-hosting', 'label': 'Self-host ReviewOS', 'primary': true},
 ]
 </script>
 

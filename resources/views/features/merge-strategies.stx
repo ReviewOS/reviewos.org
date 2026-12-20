@@ -17,7 +17,7 @@ const summary = [
 
 // What to do next, and the layout that shows it - see `PageCta.stx`.
 const actions = [
-  {'href': '/docs/install', 'label': 'Self-host ReviewOS', 'primary': true},
+  {'href': '/docs/self-hosting', 'label': 'Self-host ReviewOS', 'primary': true},
   {'href': '/features', 'label': 'All features', 'primary': false},
 ]
 </script>
@@ -78,8 +78,3 @@ const actions = [
   </div>
 @endsection
 
-<style>
-  @media (max-width: 940px) {
-    .shell > div[style*="grid-template-columns"] { grid-template-columns: minmax(0, 1fr) !important; }
-  }
-</style>

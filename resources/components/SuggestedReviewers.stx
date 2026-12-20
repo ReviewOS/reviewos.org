@@ -32,84 +32,74 @@
 const fetchUrl = typeof url === 'undefined' ? '' : String(url ?? '')
 </script>
 
-<details class="panel side-panel suggest-box" data-suggested-reviewers data-url="{{ fetchUrl }}">
+<script client>
+/*
+ * stx state rather than DOM code. `useFetch` with `immediate: false` is the
+ * deferred request the roadmap asked for: declared now, sent on the first
+ * open and never again, because the answer does not change while the page is
+ * up and the git log behind it is not free.
+ *
+ * No request options, and that is load-bearing: stx's client bridge seeds any
+ * identifier a client script shares with the server scope into the page, and
+ * this page's server scope has a `headers` binding holding the request
+ * headers - cookie included. Naming `headers` here once serialized the
+ * reader's session token into the HTML. The endpoint answers JSON unasked.
+ */
+const suggestionRequest = useFetch(fetchUrl, { immediate: false })
+const asked = state(false)
+
+function panelToggled(event) {
+  if (!event?.target?.open || asked() || !fetchUrl)
+    return
+
+  asked.set(true)
+  suggestionRequest.execute()
+}
+
+const suggestions = derived(() => {
+  const body = suggestionRequest.data()
+
+  return Array.isArray(body?.suggestions) ? body.suggestions : []
+})
+
+/** One sentence for every state the panel can be in, so only one is ever shown. */
+const statusText = derived(() => {
+  if (!asked())
+    return 'Who has worked on these files.'
+  if (suggestionRequest.error())
+    return 'Suggestions are unavailable.'
+  if (suggestionRequest.loading() || suggestionRequest.data() === null)
+    return 'Looking through the history...'
+
+  return suggestions().length === 0 ? 'Nobody else has history in these files.' : ''
+})
+</script>
+
+<details class="panel side-panel suggest-box" data-suggested-reviewers @toggle="panelToggled($event)">
   <summary class="side-heading suggest-summary">Suggested reviewers</summary>
 
   {{--
     The sentence is the closed state, the no-JavaScript state, and the loading
     state's starting point, all three. A reader with scripts off who opens the
     panel gets an honest sentence rather than a spinner that never stops.
+
+    A status region, so "Looking through the history" and what it found are
+    announced rather than appearing silently below the summary.
   --}}
-  <p class="muted side-empty" data-suggest-status>Who has worked on these files.</p>
-  <ul class="suggest-list" data-suggest-list hidden></ul>
+  <p class="muted side-empty" role="status" x-text="statusText()" :hidden="statusText() === ''">Who has worked on these files.</p>
+
+  {{--
+    `x-text` throughout: a handle is user-chosen text, and building markup out
+    of one would hand every user a script slot in every sidebar that suggests
+    them.
+  --}}
+  <ul class="suggest-list" :if="suggestions().length > 0">
+    <li class="suggest-item" :for="suggestion in suggestions()" :key="suggestion.handle">
+      <a class="mono suggest-handle" :href="'/' + suggestion.handle" x-text="suggestion.handle"></a>
+      <span class="muted suggest-reason" x-text="suggestion.reason"></span>
+    </li>
+  </ul>
 </details>
-
-<script type="module">
-  const box = document.querySelector('[data-suggested-reviewers]')
-
-  if (box) {
-    const status = box.querySelector('[data-suggest-status]')
-    const list = box.querySelector('[data-suggest-list]')
-    let asked = false
-
-    box.addEventListener('toggle', async () => {
-      // Only the first open fetches. The answer does not change while the page
-      // is up, and the git log behind it is not free.
-      if (!box.open || asked)
-        return
-
-      asked = true
-      status.textContent = 'Looking through the history…'
-
-      try {
-        // A bare fetch, no options, and that is load-bearing: stx's client
-        // bridge seeds any identifier a client script shares with the server
-        // scope into the page, and this page's server scope has a `headers`
-        // binding holding the request headers - cookie included. Writing
-        // `{ headers: ... }` here serialized the reader's session token into
-        // the HTML. The endpoint answers JSON without being asked.
-        const answer = await fetch(box.dataset.url)
-        if (!answer.ok)
-          throw new Error(String(answer.status))
-
-        const body = await answer.json()
-        const suggestions = Array.isArray(body?.suggestions) ? body.suggestions : []
-
-        if (suggestions.length === 0) {
-          status.textContent = 'Nobody else has history in these files.'
-          return
-        }
-
-        // textContent throughout: a handle is user-chosen text, and building
-        // markup out of one would hand every user a script slot in every
-        // sidebar that suggests them.
-        for (const suggestion of suggestions) {
-          const item = document.createElement('li')
-          item.className = 'suggest-item'
-
-          const who = document.createElement('a')
-          who.className = 'mono suggest-handle'
-          who.href = `/${suggestion.handle}`
-          who.textContent = suggestion.handle
-
-          const why = document.createElement('span')
-          why.className = 'muted suggest-reason'
-          why.textContent = suggestion.reason
-
-          item.append(who, why)
-          list.append(item)
-        }
-
-        status.hidden = true
-        list.hidden = false
-      }
-      catch {
-        // Nothing to offer is the same outcome as not being able to ask.
-        status.textContent = 'Suggestions are unavailable.'
-      }
-    })
-  }
-</script>
 
 <style>
   .suggest-summary {
@@ -122,10 +112,10 @@ const fetchUrl = typeof url === 'undefined' ? '' : String(url ?? '')
 
   .suggest-summary::-webkit-details-marker { display: none; }
 
-  {{--
-    A drawn marker rather than the native one: the native triangle renders at
-    text size beside a 12px uppercase heading and dwarfs it.
-  --}}
+  /* A drawn marker rather than the native one: the native triangle renders at
+    text size beside a 12px uppercase heading and dwarfs it. (A CSS comment:
+    stx does not strip its own comment syntax inside a style block, and the
+    stx-comment version of this note broke the rule after it.) */
   .suggest-summary::before {
     content: '';
     width: 7px;

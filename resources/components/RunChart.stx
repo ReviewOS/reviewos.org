@@ -86,7 +86,7 @@ onMount(() => { if (initialChart()) ready.set(true) })
   <div class="chart-views">
     <div class="chart-static" :hidden="ready()">
   <div class="chart-canvas chart-dependencies" tabindex="0" role="region" aria-label="Job dependencies, scroll to explore">
-    <svg width="{{ chart.width }}" height="{{ chart.height }}" viewBox="0 0 {{ chart.width }} {{ chart.height }}" aria-label="Workflow dependency graph">
+    <svg role="img" width="{{ chart.width }}" height="{{ chart.height }}" viewBox="0 0 {{ chart.width }} {{ chart.height }}" aria-label="Workflow dependency graph">
       @foreach (chart.layers as layer)
         <text class="chart-stage" x="{{ layer.x }}" y="28">{{ layer.label }} · {{ layer.count }} {{ layer.count === 1 ? 'job' : 'jobs' }}</text>
       @endforeach
@@ -108,7 +108,7 @@ onMount(() => { if (initialChart()) ready.set(true) })
 
   <div class="chart-canvas chart-timeline" tabindex="0" role="region" aria-label="Job timing, scroll to explore">
     @if (chart.hasTiming)
-      <svg width="920" height="{{ chart.timelineHeight }}" viewBox="0 0 920 {{ chart.timelineHeight }}" aria-label="Queue and execution time by job">
+      <svg role="img" width="920" height="{{ chart.timelineHeight }}" viewBox="0 0 920 {{ chart.timelineHeight }}" aria-label="Queue and execution time by job">
         @foreach (chart.ticks as tick)
           <line class="chart-grid" x1="{{ tick.x }}" x2="{{ tick.x }}" y1="32" y2="{{ chart.timelineHeight - 12 }}" />
           <text class="chart-tick" x="{{ tick.x }}" y="22">{{ tick.label }}</text>
@@ -143,7 +143,7 @@ onMount(() => { if (initialChart()) ready.set(true) })
     </div>
 <div class="chart-dynamic" :hidden="!ready()" hidden>
   <div ref="graphViewport" @pointerdown="beginPan($event)" @pointermove="movePan($event)" @pointerup="endPan()" @pointercancel="endPan()" @lostpointercapture="endPan()" class="chart-canvas chart-dependencies" tabindex="0" role="region" aria-label="Live job dependencies, scroll to explore">
-    <svg :width="activeChart().width * zoom()" :height="activeChart().height * zoom()" :viewBox="'0 0 ' + activeChart().width + ' ' + activeChart().height" aria-label="Live workflow dependency graph">
+    <svg role="img" :width="activeChart().width * zoom()" :height="activeChart().height * zoom()" :viewBox="'0 0 ' + activeChart().width + ' ' + activeChart().height" aria-label="Live workflow dependency graph">
       <g :for="layer in activeChart().layers" :key="layer.x"><text class="chart-stage" :x="layer.x" y="28" x-text="layer.label + ' · ' + layer.count + (layer.count === 1 ? ' job' : ' jobs')"></text></g>
       <g :for="edge in activeChart().edges" :key="edge.source + '-' + edge.target" :hidden="!visibleIds().has(edge.source) || !visibleIds().has(edge.target)"><path :class="'chart-edge ' + (edge.critical ? 'is-critical' : '') + ((selectedJob() === edge.source || selectedJob() === edge.target || (relations().prerequisites.has(edge.source) && relations().prerequisites.has(edge.target)) || (relations().dependants.has(edge.source) && relations().dependants.has(edge.target))) ? ' is-connected' : '')" :d="edge.path" fill="none" /></g>
       <g :for="node in activeChart().nodes" :key="node.id" :hidden="!visibleIds().has(node.id)">
@@ -158,7 +158,7 @@ onMount(() => { if (initialChart()) ready.set(true) })
     </svg>
   </div>
   <div ref="timelineViewport" @pointerdown="beginPan($event)" @pointermove="movePan($event)" @pointerup="endPan()" @pointercancel="endPan()" @lostpointercapture="endPan()" class="chart-canvas chart-timeline" tabindex="0" role="region" aria-label="Live job timing, scroll to explore">
-    <svg :if="activeChart().hasTiming" :width="920 * zoom()" :height="activeChart().timelineHeight * zoom()" :viewBox="'0 0 920 ' + activeChart().timelineHeight" aria-label="Live queue and execution time by job">
+    <svg role="img" :if="activeChart().hasTiming" :width="920 * zoom()" :height="activeChart().timelineHeight * zoom()" :viewBox="'0 0 920 ' + activeChart().timelineHeight" aria-label="Live queue and execution time by job">
       <g :for="tick in activeChart().ticks" :key="tick.x">
         <line class="chart-grid" :x1="tick.x" :x2="tick.x" y1="32" :y2="activeChart().timelineHeight - 12" />
         <text class="chart-tick" :x="tick.x" y="22" x-text="tick.label"></text>

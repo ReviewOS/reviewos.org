@@ -32,24 +32,35 @@
   x-destroy="handle?.stop()">
 
   {{--
-    Nothing at all until something happens. A live region that renders an empty
+    `polite`, not `assertive`. A screen reader user mid-sentence in a diff
+    should not be interrupted by a comment count; they should hear it when
+    they pause. `assertive` here would be the audible equivalent of stealing
+    focus.
+
+    The region itself is always in the page, and only its text changes. It
+    used to sit inside the hidden banner, so it entered the accessibility tree
+    in the same frame as its text - which several screen readers treat as a
+    new region rather than an update to one, and say nothing.
+  --}}
+  <span class="visually-hidden" role="status" aria-live="polite" x-text="summary"></span>
+
+  {{--
+    Nothing visible until something happens. A banner that renders an empty
     shell is a shell people learn to stop seeing, and then the one time it has
-    something to say it is invisible.
+    something to say it is invisible. The text here is the region's, so it is
+    hidden from assistive technology rather than read twice.
   --}}
   <div class="live-banner" x-show="summary" x-cloak :class="stale ? 'is-stale' : ''">
-    {{--
-      `polite`, not `assertive`. A screen reader user mid-sentence in a diff
-      should not be interrupted by a comment count; they should hear it when
-      they pause. `assertive` here would be the audible equivalent of stealing
-      focus.
-    --}}
-    <span role="status" aria-live="polite" x-text="summary"></span>
-    <a class="live-reload" :href="''" @click.prevent="location.reload()">Reload</a>
+    <span aria-hidden="true" x-text="summary"></span>
+    {{-- A button, because it does something rather than going somewhere: an
+        anchor with an empty href and a prevented default was announced as a
+        link to this same page. --}}
+    <button type="button" class="live-reload" @click="location.reload()">Reload</button>
   </div>
 
   <p class="live-presence muted" x-show="watching.length" x-cloak>
     <span x-text="watching.join(', ')"></span>
     <template x-if="extra > 0"><span x-text="' and ' + extra + ' more'"></span></template>
-    <span> also looking at this</span>
+    <span x-text="watching.length + extra === 1 ? ' is also looking at this' : ' are also looking at this'"></span>
   </p>
 </div>

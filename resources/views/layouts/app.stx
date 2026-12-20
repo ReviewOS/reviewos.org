@@ -1011,8 +1011,15 @@ const appearance = { storageKey: 'reviewos:diff', appearance: { key: 'syntaxThem
       }
 
       .inbox-row:hover .inbox-mark-button { opacity: 1; border-color: var(--line); }
-      .inbox-mark-button:focus { opacity: 1; border-color: var(--line-strong); }
+      .inbox-mark-button:focus-visible { opacity: 1; border-color: var(--line-strong); }
       .inbox-row.is-read .inbox-mark-button { display: none; }
+
+      /* A touch screen has no hover, so "quiet until hovered" was "invisible":
+        the button was there, tappable, and could not be seen. Shown at rest
+        wherever the primary pointer cannot hover. */
+      @media (hover: none) {
+        .inbox-mark-button { opacity: 1; border-color: var(--line); }
+      }
 
       /* Notification settings. A list of rows rather than a table: the event is
         a sentence, and a table would set it in a column narrow enough to wrap
@@ -1801,7 +1808,19 @@ const appearance = { storageKey: 'reviewos:diff', appearance: { key: 'syntaxThem
       /* A new comment leaves the diff correct and adds to it. A new head
         commit does not, and the two must not look the same. */
       .live-banner.is-stale { border-left-color: var(--warn); background: var(--warn-bg); }
-      .live-reload { margin-left: auto; flex-shrink: 0; font-weight: 500; }
+      .live-reload {
+        margin-left: auto;
+        flex-shrink: 0;
+        padding: 0;
+        border: 0;
+        background: none;
+        font: inherit;
+        font-weight: 500;
+        color: var(--accent-text);
+        cursor: pointer;
+      }
+
+      .live-reload:hover { text-decoration: underline; }
       .live-presence { margin: 6px 0 0; font-size: 12px; }
 
       .push-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
@@ -2103,50 +2122,70 @@ const appearance = { storageKey: 'reviewos:diff', appearance: { key: 'syntaxThem
       [data-diff-palette='contrast'] .line-added .code { box-shadow: inset 3px 0 0 var(--add-line); }
       [data-diff-palette='contrast'] .line-removed .code { box-shadow: inset 3px 0 0 var(--del-line); }
 
+      /* The same palettes on a dark page: one set of values, applied the two
+        ways a page is dark. Dark mode here is the `data-theme` attribute, not
+        the operating system, so the media query only answers for a reader
+        whose choice is `system` (or whose bootstrap never ran). Keyed on the
+        media query alone, it repainted the diff dark under a reader who had
+        chosen light, and the two copies had drifted to different blues.
+
+        `--ok` and `--bad` are restated too: the light palette's #10457f on a
+        near-black page is a contrast failure, and it is the colour of the
+        +/- glyphs and the bar that carry the meaning for these readers. */
       @media (prefers-color-scheme: dark) {
-        [data-diff-palette='deuteranopia'] {
-          --add-bg: #061222;
-          --add-line: #17365f;
-          --del-bg: #382206;
-          --del-line: #6b4410;
-        }
-
-        [data-diff-palette='tritanopia'] {
-          --add-bg: #062a27;
-          --add-line: #12554e;
-          --del-bg: #26081a;
-          --del-line: #5a1339;
-        }
-
-        [data-diff-palette='contrast'] {
-          --add-bg: #1a1a1a;
-          --add-line: #f2f2f2;
-          --del-bg: #0c0c0c;
-          --del-line: #9a9a9a;
-        }
-            }
-
-      /* The same palette, when they have. */
-      :root[data-theme='dark'] [data-diff-palette='deuteranopia'] {
+        :root[data-theme='system'] [data-diff-palette='deuteranopia'],
+        :root:not([data-theme]) [data-diff-palette='deuteranopia'] {
           --add-bg: #10203a;
           --add-line: #1e3c66;
           --del-bg: #2e2110;
           --del-line: #5b3f16;
+          --ok: #7fb2ef;
+          --bad: #f0a65a;
         }
 
-        :root[data-theme='dark'] [data-diff-palette='tritanopia'] {
+        :root[data-theme='system'] [data-diff-palette='tritanopia'],
+        :root:not([data-theme]) [data-diff-palette='tritanopia'] {
           --add-bg: #0d2725;
           --add-line: #16463f;
           --del-bg: #2c1122;
           --del-line: #5a2044;
+          --ok: #5cc9bd;
+          --bad: #ef8fc6;
         }
 
-        :root[data-theme='dark'] [data-diff-palette='contrast'] {
+        :root[data-theme='system'] [data-diff-palette='contrast'],
+        :root:not([data-theme]) [data-diff-palette='contrast'] {
           --add-bg: #1a1a1a;
           --add-line: #f2f2f2;
           --del-bg: #0c0c0c;
           --del-line: #9a9a9a;
         }
+      }
+
+      :root[data-theme='dark'] [data-diff-palette='deuteranopia'] {
+        --add-bg: #10203a;
+        --add-line: #1e3c66;
+        --del-bg: #2e2110;
+        --del-line: #5b3f16;
+        --ok: #7fb2ef;
+        --bad: #f0a65a;
+      }
+
+      :root[data-theme='dark'] [data-diff-palette='tritanopia'] {
+        --add-bg: #0d2725;
+        --add-line: #16463f;
+        --del-bg: #2c1122;
+        --del-line: #5a2044;
+        --ok: #5cc9bd;
+        --bad: #ef8fc6;
+      }
+
+      :root[data-theme='dark'] [data-diff-palette='contrast'] {
+        --add-bg: #1a1a1a;
+        --add-line: #f2f2f2;
+        --del-bg: #0c0c0c;
+        --del-line: #9a9a9a;
+      }
 
 
       /* The wash behind changed lines, off. The gutter edge stays, and so does
@@ -2899,10 +2938,18 @@ const appearance = { storageKey: 'reviewos:diff', appearance: { key: 'syntaxThem
         try {
           const { default: mermaid } = await import('/js/mermaid.js')
 
+          // The reader's choice first, the operating system only when that
+          // choice is `system`: dark mode here is the `data-theme` attribute,
+          // and a diagram that followed the OS drew dark-on-light under a
+          // reader who had picked light.
+          const chosen = document.documentElement.dataset.theme
+          const dark = chosen === 'dark'
+            || (chosen !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
+
           mermaid.initialize({
             startOnLoad: false,
             securityLevel: 'strict',
-            theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'default',
+            theme: dark ? 'dark' : 'default',
             fontFamily: 'inherit',
           })
 

@@ -438,7 +438,10 @@ const notFound = !repoRow
           if (!box)
             return
 
-          box.checked = !box.checked
+          // `click()` rather than flipping `.checked`: assigning the property
+          // fires no `change`/`input`, so the bulk bar and anything bound to
+          // the box never heard about a selection made from the keyboard.
+          box.click()
           break
         }
 

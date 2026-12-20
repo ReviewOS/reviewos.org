@@ -60,7 +60,7 @@ const sshValue = sshUrl ?? ''
     Clone
   </summary>
 
-  <div class="clone-panel" x-data="{ https: '{{ cloneUrl }}', ssh: '{{ sshValue }}', scheme: 'https' }">
+  <div class="clone-panel" x-data="{ https: '{{ cloneUrl }}', ssh: '{{ sshValue }}', scheme: 'https', copyStatus: '' }">
     @if (sshUrl)
       {{--
         Two buttons rather than a select: there are two of them, they fit, and a
@@ -100,17 +100,24 @@ const sshValue = sshUrl ?? ''
         readonly
         spellcheck="false"
         :value="scheme === 'ssh' ? ssh : https"
-        value="{{ cloneUrl }}"
-        aria-label="Clone URL">
+        value="{{ cloneUrl }}">
 
       <button
         type="button"
         class="btn clone-copy"
-        @click="copyCloneUrl(scheme === 'ssh' ? ssh : https)"
+        @click="copyStatus = ''; copyCloneUrl(scheme === 'ssh' ? ssh : https).then(message => { copyStatus = message })"
         aria-label="Copy the clone URL">
         <span class="i-hugeicons-copy-01" aria-hidden="true"></span>
       </button>
     </div>
+
+    {{--
+      What the copy did, said and shown. The button used to give no sign at
+      all, so a reader pressed it twice to be sure, and a screen reader heard
+      nothing either way. Always in the page so the region is announced as an
+      update; empty until there is something to say.
+    --}}
+    <p class="clone-status" role="status" aria-live="polite" x-text="copyStatus"></p>
 
     {{--
       One hint covering both, rather than one per scheme behind an `x-show`.
@@ -138,13 +145,16 @@ import { useClipboard } from '@stacksjs/stx/composables'
 const clipboard = useClipboard()
 
 /**
- * Copying is best effort. The clipboard is refused on an insecure origin and
- * behind a permission prompt, and there is nothing useful to say when it is -
- * the URL is on screen, selectable, and that is the path people who hit this
- * take anyway.
+ * Copy, and answer with the sentence the status line shows.
+ *
+ * The clipboard is refused on an insecure origin and behind a permission
+ * prompt. The URL is on screen and selectable either way, so a refusal says
+ * that rather than failing silently.
  */
 function copyCloneUrl(url) {
-  clipboard.copy(url).catch(() => {})
+  return clipboard.copy(url)
+    .then(ok => ok ? 'Copied the clone URL.' : 'Could not copy. Select the URL and copy it by hand.')
+    .catch(() => 'Could not copy. Select the URL and copy it by hand.')
 }
 </script>
 
@@ -195,6 +205,11 @@ function copyCloneUrl(url) {
   }
 
   .clone-copy { padding: 7px 9px; }
+
+  .clone-status { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+  /* Collapsed, not hidden, when empty: `display: none` would take the live
+    region out of the accessibility tree and nothing would be announced. */
+  .clone-status:empty { margin: 0; }
 
   .clone-hint {
     margin-top: 10px;

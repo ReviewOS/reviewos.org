@@ -43,3 +43,8 @@ export const organizationsFor = organizationsForImpl
 import { peopleIn as peopleInImpl } from '../../app/Actions/Org/read'
 
 export const peopleIn = peopleInImpl
+
+/** The shortest password accepted, so a form's `minlength` cannot drift from the server's. */
+import { MIN_PASSWORD as MIN_PASSWORD_IMPL } from '../../app/Actions/Auth/PasswordResetAction'
+
+export const MIN_PASSWORD = MIN_PASSWORD_IMPL

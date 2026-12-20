@@ -115,7 +115,7 @@ export function mountBlobWindow(): void {
     held.to = range.to
 
     if (notice)
-      notice.textContent = `Lines ${(range.from + 1).toLocaleString()}–${range.to.toLocaleString()} of ${total.toLocaleString()}`
+      notice.textContent = `Lines ${(range.from + 1).toLocaleString()} to ${range.to.toLocaleString()} of ${total.toLocaleString()}`
   }
 
   async function fetchWindow(wanted: RowWindow): Promise<void> {

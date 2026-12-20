@@ -10,7 +10,8 @@
  */
 const ownerHandle = String(owner)
 const repositoryName = String(repository)
-// 'code', 'pulls', 'issues', 'runs', 'tests' or 'insight'.
+// One of the tab keys below. Anything else ('settings') marks no tab: a page
+// with no tab of its own should not claim to be Code.
 /*
  * The optional props, read through `typeof` before they are named.
  *
@@ -25,15 +26,15 @@ const base = `/${ownerHandle}/${repositoryName}`
 </script>
 
   <nav class="repo-tabs" aria-label="Repository">
-    <a class="repo-tab {{ current === 'code' ? 'is-current' : '' }}" href="{{ base }}">Code</a>
-    <a class="repo-tab {{ current === 'pulls' ? 'is-current' : '' }}" href="{{ base }}/pulls">Pull requests</a>
-    <a class="repo-tab {{ current === 'issues' ? 'is-current' : '' }}" href="{{ base }}/issues">Issues</a>
-    <a class="repo-tab {{ current === 'projects' ? 'is-current' : '' }}" href="{{ base }}/projects">Projects</a>
-    <a class="repo-tab {{ current === 'wiki' ? 'is-current' : '' }}" href="{{ base }}/wiki">Wiki</a>
-    <a class="repo-tab {{ current === 'packages' ? 'is-current' : '' }}" href="{{ base }}/packages">Packages</a>
-    <a class="repo-tab {{ current === 'runs' ? 'is-current' : '' }}" href="{{ base }}/runs">Runs</a>
-    <a class="repo-tab {{ current === 'tests' ? 'is-current' : '' }}" href="{{ base }}/tests">Tests</a>
-    <a class="repo-tab {{ current === 'insight' ? 'is-current' : '' }}" href="{{ base }}/insight">Insight</a>
+    <a class="repo-tab {{ current === 'code' ? 'is-current' : '' }}" aria-current="{{ current === 'code' ? 'page' : 'false' }}" href="{{ base }}">Code</a>
+    <a class="repo-tab {{ current === 'pulls' ? 'is-current' : '' }}" aria-current="{{ current === 'pulls' ? 'page' : 'false' }}" href="{{ base }}/pulls">Pull requests</a>
+    <a class="repo-tab {{ current === 'issues' ? 'is-current' : '' }}" aria-current="{{ current === 'issues' ? 'page' : 'false' }}" href="{{ base }}/issues">Issues</a>
+    <a class="repo-tab {{ current === 'projects' ? 'is-current' : '' }}" aria-current="{{ current === 'projects' ? 'page' : 'false' }}" href="{{ base }}/projects">Projects</a>
+    <a class="repo-tab {{ current === 'wiki' ? 'is-current' : '' }}" aria-current="{{ current === 'wiki' ? 'page' : 'false' }}" href="{{ base }}/wiki">Wiki</a>
+    <a class="repo-tab {{ current === 'packages' ? 'is-current' : '' }}" aria-current="{{ current === 'packages' ? 'page' : 'false' }}" href="{{ base }}/packages">Packages</a>
+    <a class="repo-tab {{ current === 'runs' ? 'is-current' : '' }}" aria-current="{{ current === 'runs' ? 'page' : 'false' }}" href="{{ base }}/runs">Runs</a>
+    <a class="repo-tab {{ current === 'tests' ? 'is-current' : '' }}" aria-current="{{ current === 'tests' ? 'page' : 'false' }}" href="{{ base }}/tests">Tests</a>
+    <a class="repo-tab {{ current === 'insight' ? 'is-current' : '' }}" aria-current="{{ current === 'insight' ? 'page' : 'false' }}" href="{{ base }}/insight">Insight</a>
   </nav>
 
 <style>

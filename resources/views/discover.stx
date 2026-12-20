@@ -48,7 +48,7 @@ function repositoryHref(entry) {
     </header>
 
     <div class="discover-layout">
-      <main class="discover-main" aria-labelledby="activity-heading">
+      <section class="discover-main" aria-labelledby="activity-heading">
         <div class="discover-section-head">
           <h2 id="activity-heading">Recent activity</h2>
           <a href="/explore">Browse repositories</a>
@@ -66,7 +66,7 @@ function repositoryHref(entry) {
             <a class="btn" href="/discover?before={{ page.cursor }}">More activity</a>
           </nav>
         @endif
-      </main>
+      </section>
 
       <aside class="discover-side" aria-label="Repository discovery">
         <section class="discover-panel panel" aria-labelledby="trending-heading">
@@ -82,7 +82,7 @@ function repositoryHref(entry) {
               @foreach (gaining as entry)
                 <li>
                   <a href="{{ repositoryHref(entry) }}">{{ entry.owner }}/{{ entry.name }}</a>
-                  <span class="muted">+{{ entry.gained }} stars</span>
+                  <span class="muted">+{{ entry.gained }} {{ entry.gained === 1 ? 'star' : 'stars' }}</span>
                 </li>
               @endforeach
             </ul>

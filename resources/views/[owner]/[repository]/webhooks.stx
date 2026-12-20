@@ -167,10 +167,10 @@ const name = String(params.repository)
         :branches="[]"
         :tags="[]" />
 
-      <RepoTabs owner="{{ params.owner }}" repository="{{ params.repository }}" active="code" />
+      <RepoTabs owner="{{ params.owner }}" repository="{{ params.repository }}" active="settings" />
 
       <header class="keys-head webhooks-head">
-        <h1 class="keys-title">Webhooks</h1>
+        <h2 class="keys-title">Webhooks</h2>
         <p class="muted">
           Where this repository's activity is sent. Every delivery is recorded, including the ones
           that did not arrive.

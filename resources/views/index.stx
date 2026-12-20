@@ -146,7 +146,7 @@ const nativeTools = [
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>ReviewOS - a git forge built around review</title>
     <meta name="description" content="{{ siteDescription }}">
-    <link rel="canonical" href="https://reviewos.org/">
+    <link rel="canonical" href="{{ siteUrl }}/">
 
     <meta name="color-scheme" content="light dark">
     <meta name="theme-color" content="#fbfbfa" media="(prefers-color-scheme: light)">
@@ -178,15 +178,15 @@ const nativeTools = [
     <link rel="icon" href="/favicon.ico" sizes="32x32">
     <link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <link rel="manifest" href="/site.webmanifest">
-    <!-- The lockup, for anywhere that embeds the brand rather than renders the
-         nav: a README on another forge, a slide, a press page. Declared here so
-         there is one canonical URL for it rather than a copy per consumer. -->
-    <link rel="preload" as="image" type="image/svg+xml" href="/wordmark.svg" fetchpriority="low">
+    {{-- `/wordmark.svg` is the lockup for anywhere that embeds the brand (a
+        README on another forge, a slide, a press page). It is not preloaded:
+        this page never draws it, so a preload only cost every visitor a
+        request and the console an "unused preload" warning. --}}
 
 
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="ReviewOS">
-    <meta property="og:url" content="https://reviewos.org/">
+    <meta property="og:url" content="{{ siteUrl }}/">
     <meta property="og:title" content="ReviewOS - a git forge built around review">
     <meta property="og:description" content="{{ siteDescription }}">
     {{-- Absolute, because a receiver resolving a relative image against its own
@@ -1074,7 +1074,7 @@ const nativeTools = [
                     <span class="highlight-chip">{{ repository.language }}</span>
                   @endif
                   @if (repository.stars > 0)
-                    <span class="highlight-chip">{{ repository.stars }} stars</span>
+                    <span class="highlight-chip">{{ repository.stars }} {{ repository.stars === 1 ? 'star' : 'stars' }}</span>
                   @endif
                 </span>
               </a>

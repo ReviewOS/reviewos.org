@@ -17,7 +17,7 @@ const summary = [
 
 // What to do next, and the layout that shows it - see `PageCta.stx`.
 const actions = [
-  {'href': '/docs/install', 'label': 'Self-host ReviewOS', 'primary': true},
+  {'href': '/docs/self-hosting', 'label': 'Self-host ReviewOS', 'primary': true},
   {'href': '/features', 'label': 'All features', 'primary': false},
 ]
 </script>
@@ -32,7 +32,7 @@ const actions = [
     <header class="page-head">
       <p class="page-eyebrow">Repositories</p>
       <h1 class="page-title">A search box that understands what you typed</h1>
-      <p class="page-lede">`is:open author:chris label:"needs design" -label:wontfix rebase` is what people actually type. Most search boxes handle about half of it.</p>
+      <p class="page-lede"><code>is:open author:chris label:"needs design" -label:wontfix rebase</code> is what people actually type. Most search boxes handle about half of it.</p>
     </header>
 
     <div class="grid gap-[44px] grid-cols-1 items-start md:grid-cols-[minmax(0,1fr)_280px]">
@@ -41,17 +41,16 @@ const actions = [
         <p>The two things people do that break a regex-based parser are quoting a value with a space in it and negating a qualifier. Both fail silently: the query degrades into a literal text search that matches nothing, which reads as "no results" rather than "not understood".</p>
 
         <h2>What the syntax supports</h2>
-        <p></p>
         <ul>
-          <li>Qualifiers such as `is:`, `author:`, `label:`, `milestone:`, and `repo:`</li>
+          <li>Qualifiers such as <code>is:</code>, <code>author:</code>, <code>label:</code>, <code>milestone:</code>, and <code>repo:</code></li>
           <li>Quoting, with single or double quotes, and backslash escapes</li>
           <li>Negation with a leading hyphen, on any qualifier</li>
-          <li>Comparisons such as `comments:>10` and `stars:>=100`</li>
-          <li>Sorting with `sort:` and a direction</li>
+          <li>Comparisons such as <code>comments:>10</code> and <code>stars:>=100</code></li>
+          <li>Sorting with <code>sort:</code> and a direction</li>
         </ul>
 
         <h2>Unknown qualifiers stay text</h2>
-        <p>A pasted URL is not read as a filter on `https`. Anything the forge does not recognise is searched for literally, and quoting is how you search for a literal `is:open`.</p>
+        <p>A pasted URL is not read as a filter on <code>https</code>. Anything the forge does not recognise is searched for literally, and quoting is how you search for a literal <code>is:open</code>.</p>
 
         <h2>Visibility is never left to the query</h2>
         <p>What a reader may see is enforced from their permissions, separately, every time. A query is user input, and a search index that decides visibility is a search index that leaks a private repository the first time somebody crafts a clever filter.</p>
@@ -74,8 +73,3 @@ const actions = [
   </div>
 @endsection
 
-<style>
-  @media (max-width: 940px) {
-    .shell > div[style*="grid-template-columns"] { grid-template-columns: minmax(0, 1fr) !important; }
-  }
-</style>

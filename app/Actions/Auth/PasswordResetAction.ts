@@ -4,6 +4,16 @@ import { passwordResets } from '@stacksjs/auth'
 import { clearedSignInCookies, wantsHtml } from './session'
 
 /**
+ * The shortest password this forge accepts, at registration and at reset.
+ *
+ * One number for both, exported so the reset form's `minlength` and hint read
+ * it rather than restating it: the reset form said 8 while registration
+ * refused anything under 10, so a reset was the way to get a weaker password
+ * than the sign-up form allowed. Registration imports it too.
+ */
+export const MIN_PASSWORD = 10
+
+/**
  * Ask for a password reset link, and use one.
  *
  * One endpoint for both halves of the flow, because they are the same
@@ -80,8 +90,8 @@ export default new Action({
     // The same floor registration applies. A reset is the one moment somebody
     // is guaranteed to be choosing a password, and letting it be weaker than
     // the one they signed up with is a strange place to relax.
-    if (password.length < 8)
-      return answer(request, 422, { error: 'A password needs at least 8 characters' })
+    if (password.length < MIN_PASSWORD)
+      return answer(request, 422, { error: `A password needs at least ${MIN_PASSWORD} characters` })
 
     const result = await resets.resetPassword(token, password)
 

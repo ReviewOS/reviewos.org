@@ -39,7 +39,7 @@ const actions = [
         <h2>It reads the repository, not a settings page</h2>
         <p>You do not pick a generator. The build looks at the tree and knows what to do with it.</p>
         <ul>
-          <li>A <code>docs/</code> folder is built by <strong>bunpress</strong> — no configuration required, and a config in the tree decides the title, sidebar and theme.</li>
+          <li>A <code>docs/</code> folder is built by <strong>bunpress</strong> with no configuration required, and a config in the tree decides the title, sidebar and theme.</li>
           <li>Markdown in the root, with a bunpress config, builds the same way.</li>
           <li>A <code>pages/</code> folder or an <code>index.stx</code> is rendered by <strong>stx</strong>.</li>
           <li>An <code>index.html</code> is already a site, and is published as it stands.</li>
@@ -48,13 +48,13 @@ const actions = [
 
         <h2>Private repositories can publish privately</h2>
         <p>A site defaults to whoever may read the repository, which for a private one means a signed-in member. Internal documentation gets a URL, a search index and a link you can paste, without becoming public.</p>
-        <p>A site somebody may not read answers 404, never 403 — because "you may not read this" confirms it exists.</p>
+        <p>A site somebody may not read answers 404, never 403, because "you may not read this" confirms it exists.</p>
 
         <h2>Your build, not ours</h2>
         <p>The contract is one artifact named <code>pages</code>, containing your built site. Anything that can produce it publishes: the starter workflow, your own build script, a generator this product has never heard of.</p>
 
         <h2>Nothing runs on the forge</h2>
-        <p>A documentation build executes your code — a config file is a module, a template evaluates expressions. So builds happen on the machines your CI already runs on, under the same isolation and the same fork policy, and this instance only publishes and serves the result.</p>
+        <p>A documentation build executes your code: a config file is a module, and a template evaluates expressions. So builds happen on the machines your CI already runs on, under the same isolation and the same fork policy, and this instance only publishes and serves the result.</p>
         <p>The same rule decides what can publish: a pull request cannot replace a site, because a site has an address strangers read.</p>
 
         <h2>Your own domain</h2>
@@ -78,8 +78,3 @@ const actions = [
   </div>
 @endsection
 
-<style>
-  @media (max-width: 940px) {
-    .shell > div[style*="grid-template-columns"] { grid-template-columns: minmax(0, 1fr) !important; }
-  }
-</style>

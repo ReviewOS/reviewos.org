@@ -332,7 +332,7 @@ describe('using a reset link', () => {
     })
 
     expect(used.status).toBe(422)
-    expect(String(used.json?.error ?? '')).toContain('8 characters')
+    expect(String(used.json?.error ?? '')).toContain('10 characters')
   })
 })
 

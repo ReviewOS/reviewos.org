@@ -18,9 +18,26 @@
 --}}
 <div class="editor">
   <nav class="tab-row" aria-label="Editor">
-    <span class="tab {{ previewing ? '' : 'is-current' }}">Write</span>
+    {{-- While previewing, Write is a control: the same GET round trip as
+        Preview, without `preview=1`, so the page comes back with the draft in
+        the textarea. It used to be a plain span in both states, which left
+        the browser's back button as the only way back to the text.
+        `formnovalidate` because returning to edit should not demand the title
+        first. --}}
+    @if (previewing)
+      <button
+        class="tab tab-button"
+        type="submit"
+        formmethod="get"
+        formaction="{{ previewAction }}"
+        formnovalidate
+      >Write</button>
+    @else
+      <span class="tab is-current" aria-current="true">Write</span>
+    @endif
     <button
       class="tab tab-button {{ previewing ? 'is-current' : '' }}"
+      aria-current="{{ previewing ? 'true' : 'false' }}"
       type="submit"
       formmethod="get"
       formaction="{{ previewAction }}"

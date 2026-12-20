@@ -40,7 +40,7 @@ Default: `reviewos.localhost`. Checked at boot, so a wrong value stops the insta
 Pretty HTTPS URLs are the default development experience. `./buddy dev`
 routes this hostname through rpx, which uses tlsx for local certificates.
 
-Read by `app/Actions/Atproto/client.ts`, `app/Actions/Auth/passkeys.ts`, `app/Actions/Auth/SsoAction.ts`, `app/Actions/Mirror/upstreamStatus.ts`, `app/Actions/Notification/vapid.ts`, `app/Actions/Screenshot/capture.ts`, `app/Jobs/CheckpointRepositoriesJob.ts`, `app/Jobs/SendNotificationJob.ts`, `resources/components/CloneUrlBox.stx`, `resources/components/RepoBrowser.stx`, `resources/views/register.stx`.
+Read by `app/Actions/Atproto/client.ts`, `app/Actions/Auth/passkeys.ts`, `app/Actions/Auth/SsoAction.ts`, `app/Actions/Mirror/upstreamStatus.ts`, `app/Actions/Notification/vapid.ts`, `app/Actions/Screenshot/capture.ts`, `app/Jobs/CheckpointRepositoriesJob.ts`, `app/Jobs/SendDigestJob.ts`, `app/Jobs/SendNotificationJob.ts`, `resources/components/CloneUrlBox.stx`, `resources/components/RepoBrowser.stx`, `resources/functions/meta.ts`, `resources/views/register.stx`.
 
 ### `APP_MAINTENANCE`
 
@@ -872,6 +872,28 @@ is unset, so an instance that already configures object storage for ts-cloud
 does not have to say it twice.
 
 Read by `app/Actions/Git/blobsS3.ts`.
+
+## Zavd
+
+### `ZAVD_SOCKET`
+
+Default: `/var/run/zavd.sock`, and the line is commented out.
+
+Malware scanning of pushes, LFS objects, attachments, release assets and
+workflow artifacts. Point either at a local zavd or clamd Unix socket and every
+upload is streamed to it. Unset, only the built-in EICAR test signature is
+refused, so scanning is wired but not yet protective. `ZAVD_SOCKET` wins when
+both are set.
+
+Read by `app/Actions/Security/malware.ts`.
+
+## Clamd
+
+### `CLAMD_SOCKET`
+
+Default: `/var/run/clamav/clamd.ctl`, and the line is commented out.
+
+Read by `app/Actions/Security/malware.ts`.
 
 ## Ci
 
@@ -1722,7 +1744,27 @@ Default: `https://github.com`, and the line is commented out.
 Where imports clone from. Only ever changed by the tests, which point it at a
 local repository so a suite does not depend on being able to reach github.com.
 
-Read by `app/Jobs/ImportRepositoryJob.ts`.
+Read by `app/Actions/Import/forges.ts`.
+
+## Gitlab
+
+### `GITLAB_TOKEN`
+
+Default: unset.
+
+The same for imports from GitLab and Gitea or Forgejo. Each is sent only to
+its own forge, so a GitHub token never reaches another host. Used for the
+API calls of an import; the clone itself is unauthenticated.
+
+*No direct reader found in `app/`, `routes/` or `resources/`. Check `config/` and framework readers.*
+
+## Gitea
+
+### `GITEA_TOKEN`
+
+Default: unset.
+
+*No direct reader found in `app/`, `routes/` or `resources/`. Check `config/` and framework readers.*
 
 ## Mirror
 

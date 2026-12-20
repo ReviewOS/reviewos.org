@@ -3,6 +3,7 @@ import { schema } from '@stacksjs/validation'
 import { runGit } from '../Git/git'
 import { browseContext } from './context'
 import { MAX_RESULTS, parseMatches, SEARCH_BYTE_LIMIT, searchArgs } from './search'
+import { joinRefAndPath } from './splitRef'
 
 /**
  * Search one repository's code at a ref.
@@ -103,9 +104,12 @@ export default new Action({
         text: truncate(match.text),
         before: match.before.map(truncate),
         after: match.after.map(truncate),
-        // Where the blob view shows this exact line, so a result is one click
-        // from its context rather than a path somebody has to navigate to.
-        url: `/${browse.context.owner}/${browse.context.name}/blob/${encodeURIComponent(ref)}/${match.path}#L${match.line}`,
+        // Where the file view shows this line, so a result is one click from
+        // its context rather than a path somebody has to navigate to. Files
+        // are served under `tree/[ref]/[...path]`, built the way the file
+        // list builds its links; there is no `/blob/` page, and every result
+        // used to link to a 404.
+        url: `/${browse.context.owner}/${browse.context.name}/tree/${joinRefAndPath(ref, match.path)}#L${match.line}`,
       })),
       /*
        * Whether the cap was reached, rather than a total.

@@ -10,16 +10,28 @@
   so it would markdown-render the literal `{!! html !!}` token and then drop the
   file's text into the page untouched.
 --}}
+<script server>
+/*
+ * The optional props, read through `typeof` before they are named. Under
+ * `route.serve()` an omitted prop is not `undefined` but undeclared, and
+ * naming it throws - which stx catches by rendering the whole component as
+ * nothing. See `PageEmpty.stx`.
+ */
+const heading = typeof title === 'undefined' ? '' : String(title ?? '')
+const iconClass = (typeof icon === 'undefined' ? '' : String(icon ?? '')) || 'i-hugeicons-book-open-01'
+const rendered = typeof html === 'undefined' ? '' : String(html ?? '')
+</script>
+
 <section class="markdown-panel panel">
-  @if (title)
+  @if (heading)
     <header class="markdown-head">
-      <span class="{{ icon || 'i-hugeicons-book-open-01' }}" aria-hidden="true"></span>
-      <span>{{ title }}</span>
+      <span class="{{ iconClass }}" aria-hidden="true"></span>
+      <span>{{ heading }}</span>
     </header>
   @endif
 
   <div class="markdown markdown-body">
-    {!! html !!}
+    {!! rendered !!}
   </div>
 </section>
 

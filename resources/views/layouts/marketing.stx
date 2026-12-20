@@ -44,16 +44,6 @@ catch {
  * where the identifier is not bound; a card is not worth throwing over, so a
  * render with no request behind it resolves to the site card.
  */
-/**
- * The theme bootstrap, as markup.
- *
- * Inline, in the head, and blocking on purpose: read the choice a frame late
- * and the reader watches a light page turn dark. It reads the key
- * `resources/functions/diffprefs.ts` writes and sets the attribute that file's
- * `applyColourScheme` sets, so the two cannot disagree.
- */
-const THEME_BOOTSTRAP = `<script>try{var s=JSON.parse(localStorage.getItem('reviewos:diff')||'{}').scheme;document.documentElement.dataset.theme=s==='light'||s==='dark'?s:'system'}catch(e){document.documentElement.dataset.theme='system'}</${''}script>`
-
 const ambientContext = (globalThis as any).__stxServeContext
 const meta = pageMeta({ path: String(serveContext?.path ?? ambientContext?.path ?? '/') })
 </script>
@@ -565,7 +555,7 @@ const meta = pageMeta({ path: String(serveContext?.path ?? ambientContext?.path 
             <a class="footer-link" href="{{ SOURCE_PATH }}">Source</a>
             <a class="footer-link" href="{{ SOURCE_ISSUES_PATH }}">Issues</a>
             <a class="footer-link" href="{{ UPSTREAM_URL }}">GitHub mirror</a>
-            <a class="footer-link" href="/docs/install">Self-hosting</a>
+            <a class="footer-link" href="/docs/self-hosting">Self-hosting</a>
           </div>
         </div>
         <p class="muted" style="margin-top: 32px; font-size: 13.5px;">

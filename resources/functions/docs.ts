@@ -45,7 +45,17 @@ export async function readDocsPage(requested: string): Promise<DocsPage> {
     }
   }
 
-  const path = decodeURIComponent(String(requested)).replace(/^\/+|\/+$/g, '')
+  // A malformed escape (`/docs/%E0%A4%A`) throws from decodeURIComponent; that
+  // is a URL naming no page, so it answers like one rather than as a 500.
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(String(requested))
+  }
+  catch {
+    return { status: 404, redirect: null, html: notice('Not found', 'That documentation page does not exist.') }
+  }
+
+  const path = decoded.replace(/^\/+|\/+$/g, '')
 
   /*
    * The one security decision in this file.

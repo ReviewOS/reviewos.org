@@ -195,7 +195,7 @@ describe('a file too large to render whole', () => {
     // is windowed rather than merely long.
     expect(text).not.toContain('line2001 = 2001')
 
-    expect(text).toContain('Lines 1–2,000 of 12,000')
+    expect(text).toContain('Lines 1 to 2,000 of 12,000')
     expect(text).not.toContain('too large to display')
     // The row carries its own line number, which is what a later window is
     // stitched onto.
@@ -215,7 +215,7 @@ describe('a file too large to render whole', () => {
     expect(second.text).toContain('line2001 = 2001')
     expect(second.text).toContain('line4000 = 4000')
     expect(second.text).not.toContain('line2000 = 2000')
-    expect(second.text).toContain('Lines 2,001–4,000 of 12,000')
+    expect(second.text).toContain('Lines 2,001 to 4,000 of 12,000')
     // Back as well as on: a window in the middle has both.
     expect(second.html).toContain('?from=1')
   }, 30_000)
@@ -229,7 +229,7 @@ describe('a file too large to render whole', () => {
     expect(text).toContain('small = 1')
     // No window furniture on a file that fits: the count would be noise on
     // every ordinary file in the repository.
-    expect(text).not.toContain('Lines 1–1 of')
+    expect(text).not.toContain('Lines 1 to 1 of')
   }, 30_000)
 })
 

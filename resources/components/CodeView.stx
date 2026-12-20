@@ -78,7 +78,7 @@ const remainingLabel = Math.min(shown, Math.max(0, totalLines - lastLine)).toLoc
         too soon.
       --}}
       <p class="file-window muted">
-        Lines {{ firstLabel }}–{{ lastLabel }} of {{ totalLabel }}
+        Lines {{ firstLabel }} to {{ lastLabel }} of {{ totalLabel }}
       </p>
     @endif
 

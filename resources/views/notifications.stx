@@ -89,6 +89,9 @@ const reasonFilters = REASONS.map(reason => ({
   label: reasonLabel(reason),
   href: link({ reason: filterReason === reason ? '' : reason }),
   linkClass: filterReason === reason ? 'inbox-chip is-on' : 'inbox-chip',
+  // Said as well as tinted: a lit chip is the only cue that a filter is on,
+  // and colour alone says nothing to a screen reader.
+  current: filterReason === reason ? 'true' : 'false',
 }))
 
 const repositoryFilters = inbox.repositories.map(entry => ({
@@ -96,10 +99,12 @@ const repositoryFilters = inbox.repositories.map(entry => ({
   count: entry.unread > 0 ? String(entry.unread) : '',
   href: link({ repository: filterRepository === entry.repository ? '' : entry.repository }),
   linkClass: filterRepository === entry.repository ? 'inbox-chip is-on' : 'inbox-chip',
+  current: filterRepository === entry.repository ? 'true' : 'false',
 }))
 
 const unreadHref = link({ unread: unreadOnly ? '' : 'true' })
 const unreadClass = unreadOnly ? 'inbox-chip is-on' : 'inbox-chip'
+const unreadCurrent = unreadOnly ? 'true' : 'false'
 const clearHref = '/notifications'
 const filtered = Boolean(filterReason || filterRepository || unreadOnly)
 
@@ -125,7 +130,9 @@ const emptyLine = filtered
 @section('description', 'Your inbox: reviews waiting on you, mentions, and replies to threads you are in.')
 
 @section('content')
-  <main class="inbox page page-reading">
+  {{-- A div, not a second <main>: the layout already wraps every page in one,
+      and two main landmarks leave "skip to main content" guessing. --}}
+  <div class="inbox page page-reading">
     <header class="inbox-head">
       <h1>Inbox</h1>
       <p class="muted">Everything that happened to something you are subscribed to, and why you heard about it.</p>
@@ -137,10 +144,10 @@ const emptyLine = filtered
       </p>
     @else
       <div class="inbox-filters">
-        <a class="{{ unreadClass }}" href="{{ unreadHref }}">Unread</a>
+        <a class="{{ unreadClass }}" href="{{ unreadHref }}" aria-current="{{ unreadCurrent }}">Unread</a>
 
         @foreach (reasonFilters as chip)
-          <a class="{{ chip.linkClass }}" href="{{ chip.href }}">{{ chip.label }}</a>
+          <a class="{{ chip.linkClass }}" href="{{ chip.href }}" aria-current="{{ chip.current }}">{{ chip.label }}</a>
         @endforeach
 
         @if (filtered)
@@ -151,7 +158,7 @@ const emptyLine = filtered
       @if (repositoryFilters.length > 0)
         <div class="inbox-filters">
           @foreach (repositoryFilters as chip)
-            <a class="{{ chip.linkClass }}" href="{{ chip.href }}">
+            <a class="{{ chip.linkClass }}" href="{{ chip.href }}" aria-current="{{ chip.current }}">
               <span class="mono">{{ chip.label }}</span>
               @if (chip.count)
                 <span class="inbox-chip-count">{{ chip.count }}</span>
@@ -194,7 +201,7 @@ const emptyLine = filtered
               <form class="inbox-mark" method="post" action="/api/user/notifications/read">
                 <CsrfField />
                 <input type="hidden" name="ids" value="{{ row.id }}">
-                <button type="submit" class="inbox-mark-button" aria-label="Mark read">Read</button>
+                <button type="submit" class="inbox-mark-button" aria-label="Read: mark {{ row.title }} as read">Read</button>
               </form>
             </li>
           @endforeach
@@ -207,5 +214,5 @@ const emptyLine = filtered
         @endif
       @endif
     @endif
-  </main>
+  </div>
 @endsection

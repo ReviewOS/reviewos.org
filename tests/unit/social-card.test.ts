@@ -18,6 +18,8 @@ import {
   noIndex,
   pageMeta,
   runtimeCard,
+  SITE_URL,
+  siteUrlFrom,
   socialCard,
   shortenForPreview,
 } from '../../resources/functions/meta'
@@ -240,8 +242,19 @@ describe('what a page tells a scraper', () => {
   })
 
   test('the canonical URL drops the query, so filters do not fork the page', () => {
-    expect(pageMeta({ path: '/explore?page=2&sort=stars' }).canonical).toBe('https://reviewos.org/explore')
-    expect(pageMeta({ path: '/features/' }).canonical).toBe('https://reviewos.org/features')
+    expect(pageMeta({ path: '/explore?page=2&sort=stars' }).canonical).toBe(`${SITE_URL}/explore`)
+    expect(pageMeta({ path: '/features/' }).canonical).toBe(`${SITE_URL}/features`)
+  })
+
+  test('the origin is this instance, not reviewos.org', () => {
+    // A self-hosted forge whose canonical tags named reviewos.org would be
+    // telling every crawler that its pages are copies of ours.
+    expect(siteUrlFrom('https://git.example.com/')).toBe('https://git.example.com')
+    expect(siteUrlFrom('git.example.com')).toBe('https://git.example.com')
+    expect(siteUrlFrom('reviewos.localhost')).toBe('http://reviewos.localhost')
+    expect(siteUrlFrom('localhost:3000')).toBe('http://localhost:3000')
+    expect(siteUrlFrom(undefined)).toBe('https://reviewos.org')
+    expect(siteUrlFrom('  ')).toBe('https://reviewos.org')
   })
 
   test('personal pages and unbounded views stay out of an index', () => {
@@ -257,7 +270,7 @@ describe('what a page tells a scraper', () => {
 
     expect(meta.title).toBeTruthy()
     expect(meta.description).toBeTruthy()
-    expect(meta.image).toStartWith('https://reviewos.org/')
+    expect(meta.image).toStartWith(`${SITE_URL}/`)
     expect(meta.imageAlt).toBeTruthy()
   })
 })

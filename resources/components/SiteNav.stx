@@ -58,6 +58,7 @@ const onExplore = on('/explore')
 const onDiscover = on('/discover')
 const onDocs = on('/docs')
 const onFeatures = on('/features')
+const onSearch = on('/search')
 
 const signedIn = Boolean(viewer)
 </script>
@@ -121,6 +122,14 @@ const signedIn = Boolean(viewer)
     </nav>
 
     <div class="topbar-right">
+      {{-- Search was reachable only by typing `/search`. A link rather than an
+          inline field: the bar has no width to spare at 375px, and the page
+          it opens is where the qualifiers are explained. The word goes on a
+          narrow bar, and `aria-label` keeps the name it had. --}}
+      <a class="topbar-search {{ onSearch ? 'is-current' : '' }}" href="/search" aria-label="Search" aria-current="{{ onSearch ? 'page' : 'false' }}">
+        <span class="i-hugeicons-search-01" aria-hidden="true"></span>
+        <span class="topbar-search-word">Search</span>
+      </a>
       {{-- Creating a repository is the first thing anybody does on a forge,
           and `/new` was reachable only by typing the URL. --}}
       <NewRepositoryLink />
@@ -220,6 +229,30 @@ const signedIn = Boolean(viewer)
     run. */
   .topbar-right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 
+  /* Search, as a quiet control: the same height and radius as New beside it,
+    without the outline, so it reads as a way somewhere rather than as a
+    second thing to make. */
+  .topbar-search {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: var(--r-control);
+    color: var(--muted);
+    font-size: 14px;
+    font-weight: 500;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .topbar-search:hover, .topbar-search.is-current { color: var(--text); background: var(--surface-tint); }
+
+  @media (max-width: 860px) {
+    .topbar-search { padding: 0 8px; }
+    .topbar-search-word { display: none; }
+  }
+
   /* Below the point where the bar stops fitting, the destinations that survive
     are the two nothing else in the product replaces. Repositories and
     Activity are both reachable from the pages that remain. */
@@ -285,8 +318,14 @@ const signedIn = Boolean(viewer)
     text-align: left;
   }
 
+  /* Dark is the reader's `data-theme`, and the OS only when that is
+    `system`: keyed on the media query alone, a reader who chose dark on a
+    light OS got the light shadow, which vanishes on a dark page. */
+  :root[data-theme='dark'] .mega-panel { box-shadow: 0 12px 32px rgb(0 0 0 / 0.45); }
+
   @media (prefers-color-scheme: dark) {
-    .mega-panel { box-shadow: 0 12px 32px rgb(0 0 0 / 0.45); }
+    :root[data-theme='system'] .mega-panel,
+    :root:not([data-theme]) .mega-panel { box-shadow: 0 12px 32px rgb(0 0 0 / 0.45); }
   }
 
   .mega-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }

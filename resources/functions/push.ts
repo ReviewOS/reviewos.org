@@ -82,9 +82,9 @@ export async function pushState(): Promise<PushState> {
  * Ask, register, subscribe, and tell the server.
  *
  * Called from a button press and from nowhere else. The order matters: the
- * worker is registered *before* the prompt, so a reader who says yes is
- * subscribed immediately rather than being asked again after a registration
- * that might fail.
+ * prompt is requested first, inside the press, and the worker registers
+ * alongside it, so a reader who says yes is subscribed as soon as both are
+ * done rather than being asked again after a registration that might fail.
  */
 export async function enablePush(publicKey: string): Promise<PushState> {
   if (!pushSupported())
@@ -94,13 +94,30 @@ export async function enablePush(publicKey: string): Promise<PushState> {
     return { supported: true, permission: Notification.permission, subscribed: false, message: 'This instance has no push keys configured.' }
 
   try {
-    // Root scope, matching where the file is served from. A worker registered
-    // with a narrower scope receives nothing and reports success, which is the
-    // silent failure this whole feature is prone to.
-    const registration = await navigator.serviceWorker.register('/push-worker.js', { scope: '/' })
-    await navigator.serviceWorker.ready
+    /*
+     * The prompt is asked for before anything is awaited. A permission request
+     * has to happen inside the button press's user activation, and Safari and
+     * Firefox drop that activation across an `await`: asked after the worker
+     * registration, the prompt was refused outright or never shown. The
+     * registration is started in the same tick, so it still runs alongside the
+     * prompt and is ready by the time the reader has answered.
+     *
+     * Root scope, matching where the file is served from. A worker registered
+     * with a narrower scope receives nothing and reports success, which is the
+     * silent failure this whole feature is prone to.
+     */
+    const asking = Notification.requestPermission()
+    const registering = navigator.serviceWorker.register('/push-worker.js', { scope: '/' })
+      .then(async (registered) => {
+        await navigator.serviceWorker.ready
+        return registered
+      })
 
-    const permission = await Notification.requestPermission()
+    // Settled either way, so a refusal below that returns early does not leave
+    // a failed registration as an unhandled rejection.
+    registering.catch(() => {})
+
+    const permission = await asking
 
     if (permission !== 'granted') {
       return {
@@ -112,6 +129,8 @@ export async function enablePush(publicKey: string): Promise<PushState> {
           : 'Notifications were not enabled.',
       }
     }
+
+    const registration = await registering
 
     const subscription = await registration.pushManager.subscribe({
       // Required to be true by every browser, and the reason push cannot be

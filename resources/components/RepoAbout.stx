@@ -128,7 +128,7 @@ const languages = listFrom(typeof languagesJson === 'undefined' ? facts.language
       @endif
 
       @if (about.releaseCount > 1)
-        <a class="about-more" href="{{ about.releasesHref }}">+ {{ about.releaseCount - 1 }} releases</a>
+        <a class="about-more" href="{{ about.releasesHref }}">+ {{ about.releaseCount - 1 }} {{ about.releaseCount - 1 === 1 ? 'release' : 'releases' }}</a>
       @endif
     </section>
   @endif
@@ -166,7 +166,7 @@ const languages = listFrom(typeof languagesJson === 'undefined' ? facts.language
       </ul>
 
       @if (about.contributorCount > contributors.length)
-        <a class="about-more" href="{{ about.contributorsHref }}">+ {{ about.contributorCount - contributors.length }} contributors</a>
+        <a class="about-more" href="{{ about.contributorsHref }}">+ {{ about.contributorCount - contributors.length }} {{ about.contributorCount - contributors.length === 1 ? 'contributor' : 'contributors' }}</a>
       @else
         <a class="about-more" href="{{ about.contributorsHref }}">All contributors</a>
       @endif
