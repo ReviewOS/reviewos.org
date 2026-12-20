@@ -668,3 +668,10 @@ to prefer it to a badge nobody is looking at.
   parsed its `@handles`; a new issue, a new pull request, a review and a comment on a line of code
   stored them and told nobody. All five now go through `app/Notifications/mentions.ts`, and a
   comment on a line of code notifies the pull request's subscribers as a conversation comment does.
+
+## Second audit
+
+Fixes from the second whole-codebase audit, each with a test that failed before it.
+
+- [x] The digest decides open windows before reading rows, so recipients in quiet hours cannot stall everybody else's
+- [x] A held notification is sent to the current address, and only if the recipient can still read the repository

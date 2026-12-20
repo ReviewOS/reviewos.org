@@ -35,6 +35,32 @@ export const ATTACHMENT_ROOT = 'storage/attachments'
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 
 /**
+ * Files one request may store.
+ *
+ * A comment form takes a handful of screenshots; a request carrying hundreds
+ * is somebody filling the disk, one request at a time, at the price of one
+ * comment. The cap is generous for the first and makes the second slow enough
+ * that the hourly allowance below is what decides.
+ */
+export const MAX_ATTACHMENTS_PER_REQUEST = 10
+
+/**
+ * Bytes one account may upload in an hour, across every repository.
+ *
+ * Uploading needs only read access, which is right for a bug report and means
+ * any account can write to any public repository's attachment store - and,
+ * per file, up to `MAX_ATTACHMENT_BYTES` of it. Unbounded, that was several
+ * gigabytes an hour from one account to a disk the instance's owner pays for.
+ * Two hundred and fifty megabytes is ten maximum-size files, or hundreds of
+ * screenshots: nobody writing reports reaches it, and a loop does in minutes.
+ *
+ * Counted from the rows already stored, so there is no counter to keep in step
+ * and nothing new in the schema: what has been uploaded is the record of what
+ * has been uploaded.
+ */
+export const ATTACHMENT_BYTES_PER_HOUR = 250 * 1024 * 1024
+
+/**
  * The formats a browser may render in place, and the extension each one gets.
  *
  * An allowlist keyed by what the *file* is rather than by what its name claims,

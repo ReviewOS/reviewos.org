@@ -8,8 +8,8 @@
  * finishes on the instance that most needs it.
  *
  * So the backfill is a separate, resumable step. It walks each table in batches
- * of ids, joins to whichever parent holds the key, and writes only rows where
- * it is still null. Interrupt it and run it again: it picks up where it stopped
+ * of the rows a keyed parent can fill, and writes only rows where it is still
+ * null. Interrupt it and run it again: it picks up where it stopped
  * because "still null" is the cursor.
  *
  * The chains are declared rather than discovered. A foreign key says which
@@ -101,6 +101,25 @@ export async function backfillTable(connection: Connection, chain: ShardKeyChain
 
   try {
     for (;;) {
+      /*
+       * The batch is the next rows that *can* be filled, not the next rows
+       * that are null.
+       *
+       * It used to be the first `batch` null ids, of which only those with a
+       * keyed parent were written. An orphan - a parent deleted, or itself
+       * still null - stays null forever, so once the lowest null ids were
+       * all orphans every batch was the same orphans, moved nothing, and the
+       * loop took that for the end while fillable rows waited above them.
+       * Choosing the batch through the same join the update uses means each
+       * one moves every row it names, and an empty one really is the end.
+       */
+      const fillable = `SELECT b.${q('id')} FROM ${child} AS b
+                   JOIN ${parent} AS bp ON bp.${parentKey} = b.${localKey}
+                  WHERE b.${q('repository_id')} IS NULL
+                    AND bp.${q('repository_id')} IS NOT NULL
+                  ORDER BY b.${q('id')}
+                  LIMIT ${batch}`
+
       const statement = connection.adapter === 'mysql'
         // No `LIMIT` on a joined update - MySQL rejects it outright - and no
         // bare subquery on the table being written either, which is why the id
@@ -112,12 +131,7 @@ export async function backfillTable(connection: Connection, chain: ShardKeyChain
             WHERE c.${q('repository_id')} IS NULL
               AND p.${q('repository_id')} IS NOT NULL
               AND c.${q('id')} IN (
-                SELECT ${q('id')} FROM (
-                  SELECT ${q('id')} FROM ${child}
-                   WHERE ${q('repository_id')} IS NULL
-                   ORDER BY ${q('id')}
-                   LIMIT ${batch}
-                ) AS batch
+                SELECT ${q('id')} FROM (${fillable}) AS batch
               )`
         : `UPDATE ${child} AS c
               SET ${q('repository_id')} = p.${q('repository_id')}
@@ -125,20 +139,15 @@ export async function backfillTable(connection: Connection, chain: ShardKeyChain
             WHERE p.${parentKey} = c.${localKey}
               AND c.${q('repository_id')} IS NULL
               AND p.${q('repository_id')} IS NOT NULL
-              AND c.${q('id')} IN (
-                SELECT ${q('id')} FROM ${child}
-                 WHERE ${q('repository_id')} IS NULL
-                 ORDER BY ${q('id')}
-                 LIMIT ${batch}
-              )`
+              AND c.${q('id')} IN (${fillable})`
 
       const result = await sql.unsafe(statement) as unknown as { affectedRows?: number, count?: number }
       const moved = Number(result?.affectedRows ?? result?.count ?? 0)
 
       filled += moved
 
-      // A batch that moves nothing is the end: either every row has a value or
-      // the ones left have no parent to take one from.
+      // A batch that moves nothing is the end: the batch is only ever rows
+      // that can be filled, so an empty one means none are left.
       if (moved < 1)
         break
     }

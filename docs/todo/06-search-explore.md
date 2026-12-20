@@ -240,3 +240,10 @@ Deliberately separate. This is where forges either invest heavily or ship someth
 - [x] **Search pages came up short or empty when hits were filtered for visibility**, and the
   total counted hits the reader could not see. Pages are counted in readable hits, with
   `has_more`, and the search page links each hit to its issue or pull request.
+
+## Second audit
+
+Fixes from the second whole-codebase audit, each with a test that failed before it.
+
+- [x] A profile's activity feed hides events from repositories that have since gone private, not only ones private when they happened
+- [x] Search visibility reads grants for a whole page in a fixed number of queries, matching `permissionOn` for every kind of access

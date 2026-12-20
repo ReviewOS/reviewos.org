@@ -10,11 +10,14 @@
 import type { MalwarePolicy, MalwareScanner } from '../Security/malware'
 import type { AttachmentKind } from './storage'
 import { normalizeMalwarePolicy, repositoryMalwarePolicy, scanMalwareBytes } from '../Security/malware'
+import { dbTimestamp } from '../Support/sql'
 import {
+  ATTACHMENT_BYTES_PER_HOUR,
   attachmentBlobKey, attachmentUrl,
   kindFor,
   markdownFor,
   MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS_PER_REQUEST,
   newAttachmentKey,
   safeFilename,
   sniff,
@@ -27,6 +30,45 @@ export interface UploadedFile {
   mimetype?: string
   size?: number
   buffer?: ArrayBuffer
+}
+
+/**
+ * The framework's upload, as far as this file reads it.
+ *
+ * `request.file()` and `request.getFiles()` answer `@stacksjs/storage`'s
+ * `UploadedFile`, which has `name`, `mimeType` and an async `arrayBuffer()` -
+ * and none of the `buffer`, `originalName` or `mimetype` the shape above was
+ * written against. So every upload arrived looking empty: the API answered
+ * "No file was uploaded" to a request carrying one, and a file picked beside a
+ * comment was skipped without a word. Both shapes are accepted, and the
+ * framework's is read into the plain one before anything looks at it.
+ */
+export interface FrameworkUpload {
+  name?: string
+  mimeType?: string
+  size?: number
+  arrayBuffer?: () => Promise<ArrayBuffer>
+  getClientOriginalName?: () => string
+  getClientMimeType?: () => string
+}
+
+export async function readUpload(file: UploadedFile | FrameworkUpload | null | undefined): Promise<UploadedFile> {
+  if (!file)
+    return {}
+
+  const plain = file as UploadedFile
+  if (plain.buffer)
+    return plain
+
+  const framework = file as FrameworkUpload
+  const buffer = typeof framework.arrayBuffer === 'function' ? await framework.arrayBuffer() : undefined
+
+  return {
+    originalName: framework.name ?? framework.getClientOriginalName?.() ?? '',
+    mimetype: framework.mimeType ?? framework.getClientMimeType?.() ?? '',
+    size: buffer?.byteLength ?? Number(framework.size ?? 0),
+    buffer,
+  }
 }
 
 export type UploadResult =
@@ -88,16 +130,21 @@ export interface StoreAttachmentOptions {
 }
 
 export async function storeAttachment(
-  file: UploadedFile,
+  upload: UploadedFile | FrameworkUpload,
   repositoryId: number,
   uploaderId: number | null,
   options: StoreAttachmentOptions = {},
 ): Promise<UploadResult> {
+  const file = await readUpload(upload)
   const inspected = inspect(file)
   if (!inspected.ok)
     return inspected
 
   const { kind, bytes } = inspected
+
+  if (uploaderId && await overHourlyAllowance(uploaderId, bytes.byteLength))
+    return { ok: false, error: 'That is more than one account may upload in an hour. Try again later.', status: 429 }
+
   const key = newAttachmentKey()
   const filename = safeFilename(String(file.originalName ?? file.filename ?? ''), key, kind.extension)
 
@@ -163,17 +210,28 @@ export async function storeAttachment(
  */
 export async function appendAttachments(
   body: string,
-  files: readonly UploadedFile[],
+  files: ReadonlyArray<UploadedFile | FrameworkUpload>,
   repositoryId: number,
   uploaderId: number | null,
 ): Promise<{ body: string, attached: string[], refused: string[] }> {
   const attached: string[] = []
   const refused: string[] = []
   let out = body
+  let tried = 0
 
-  for (const file of files) {
-    if (!file?.buffer || (file.size ?? 0) === 0)
+  for (const upload of files) {
+    const file = await readUpload(upload)
+    if (!file.buffer || file.buffer.byteLength === 0)
       continue
+
+    // Past the cap, the rest are refused together rather than one by one: the
+    // comment still saves, and one sentence says why the others did not.
+    if (tried >= MAX_ATTACHMENTS_PER_REQUEST) {
+      refused.push(`Only ${MAX_ATTACHMENTS_PER_REQUEST} files can be attached at once.`)
+      break
+    }
+
+    tried += 1
 
     const stored = await storeAttachment(file, repositoryId, uploaderId)
 
@@ -189,4 +247,25 @@ export async function appendAttachments(
   }
 
   return { body: out, attached, refused }
+}
+
+/**
+ * Whether storing this many more bytes would take an account past its hour.
+ *
+ * Summed from the attachments it has already stored, which `uploader_id`'s
+ * foreign key index makes a narrow read. A rolling window rather than a
+ * calendar hour, so there is no boundary to wait for and spend twice across.
+ *
+ * Checked before the write, and two uploads in flight together can both pass
+ * it: the allowance bounds a loop, which is serial, and is not a ledger.
+ */
+export async function overHourlyAllowance(uploaderId: number, adding: number, nowMs: number = Date.now()): Promise<boolean> {
+  const row: any = await db
+    .selectFrom('attachments')
+    .select([db.fn.sum('byte_size').as('total')])
+    .where('uploader_id', '=', uploaderId)
+    .where('created_at', '>=', dbTimestamp(new Date(nowMs - 60 * 60 * 1000)))
+    .executeTakeFirst()
+
+  return Number(row?.total ?? 0) + adding > ATTACHMENT_BYTES_PER_HOUR
 }

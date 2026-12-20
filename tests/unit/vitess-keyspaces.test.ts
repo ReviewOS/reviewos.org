@@ -99,11 +99,30 @@ describe('the sequence tables', () => {
       expect(statement).toContain(`COMMENT='vitess_sequence'`)
   })
 
-  test('are seeded, and seeding twice does not reset the counter', () => {
+  test('are seeded, and seeding twice never moves a counter backwards', () => {
     // A second `buddy db:keyspaces` on a live cluster must not hand out ids
-    // somebody already has.
+    // somebody already has. It may move one forward, past rows written since.
     for (const statement of statements)
-      expect(statement).toContain('ON DUPLICATE KEY UPDATE next_id = next_id')
+      expect(statement).toMatch(/ON DUPLICATE KEY UPDATE next_id = GREATEST\(next_id, \d+\);/)
+  })
+
+  test('start past the rows a populated schema already holds', () => {
+    /*
+     * The keyspace is created on a schema in use, so every table already has
+     * ids. Seeded at 1, the first insert after the move reused one - and on a
+     * sharded table nothing even notices, because the duplicate lands on
+     * another shard.
+     */
+    const seeded = sequenceTables({ ...plan, nextIds: { pull_requests: 4812, review_threads: 77 } })
+    const pulls = seeded.find(statement => statement.includes('`pull_requests_seq`'))!
+    const threads = seeded.find(statement => statement.includes('`review_threads_seq`'))!
+    const runs = seeded.find(statement => statement.includes('`workflow_runs_seq`'))!
+
+    expect(pulls).toContain('VALUES (0, 4812, 1000)')
+    expect(pulls).toContain('GREATEST(next_id, 4812)')
+    expect(threads).toContain('VALUES (0, 77, 1000)')
+    // A table the plan knows nothing about starts where an empty one would.
+    expect(runs).toContain('VALUES (0, 1, 1000)')
   })
 })
 

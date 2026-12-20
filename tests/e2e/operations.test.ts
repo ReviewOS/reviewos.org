@@ -23,6 +23,8 @@ const created = {
   secondId: 0,
   strangerId: 0,
   strangerToken: '',
+  /** Same account, read-only: what an agent that only browses holds. */
+  reader: '',
   name: '',
   repositoryId: 0,
   mirrorId: 0,
@@ -150,7 +152,7 @@ beforeAll(async () => {
       return { id: Number(row?.id), handle }
     }
 
-    const issue = async (userId: number) => {
+    const issue = async (userId: number, grants: Array<[string, string]> = [['contents', 'write'], ['administration', 'write']]) => {
       const token = generateToken()
       const row: any = await db
         .insertInto('access_tokens')
@@ -167,7 +169,7 @@ beforeAll(async () => {
 
       const id = Number(row?.id)
 
-      for (const [scope, level] of [['contents', 'write'], ['administration', 'write']]) {
+      for (const [scope, level] of grants) {
         await db
           .insertInto('access_token_permissions')
           .values({ access_token_id: id, scope, level })
@@ -190,6 +192,8 @@ beforeAll(async () => {
     const second = await issue(created.userId)
     created.second = second.token
     created.secondId = second.id
+
+    created.reader = (await issue(created.userId, [['contents', 'read']])).token
 
     const stranger = await makeUser('opsx')
     created.strangerId = stranger.id
@@ -437,5 +441,69 @@ describe('cancelling it', () => {
 
     expect(again.status).toBe(200)
     expect(again.body?.operation?.status).toBe('cancelled')
+  })
+})
+
+describe('cancelling work started from a session', () => {
+  test('is refused to a token without the power that started it', async () => {
+    if (!available)
+      return
+
+    /*
+     * No token started it, so there is no "same token" to compare with - and
+     * that gap used to let any token of the account through. A read-only
+     * token is exactly what must not be able to stop a sync.
+     */
+    const id = await makeOperation({ access_token_id: null, status: 'running' })
+    const refused = await cancel(id, created.reader)
+
+    expect(refused.status).toBe(403)
+
+    const row: any = await (globalThis as any).db.selectFrom('operations').select(['cancel_requested_at']).where('uuid', '=', id).executeTakeFirst()
+    expect(row?.cancel_requested_at ?? null).toBeNull()
+  })
+
+  test('and allowed to one that could have started it', async () => {
+    if (!available)
+      return
+
+    const id = await makeOperation({ access_token_id: null })
+    const stopped = await cancel(id, created.second)
+
+    expect(stopped.status).toBe(200)
+    expect(stopped.body?.operation?.status).toBe('cancelled')
+  })
+})
+
+describe('a job finishing after the fact', () => {
+  test('does not bring a cancelled operation back', async () => {
+    if (!available)
+      return
+
+    const { markSucceeded } = await import('../../app/Api/progress')
+    const id = await makeOperation()
+    await cancel(id, created.first)
+
+    // The worker claimed it a moment too late and finished anyway.
+    const row: any = await (globalThis as any).db.selectFrom('operations').select(['id']).where('uuid', '=', id).executeTakeFirst()
+    await markSucceeded(Number(row.id), { changes: 1 })
+
+    const after = await status(id, created.first)
+    expect(after.body?.operation?.status).toBe('cancelled')
+  })
+
+  test('but a retry that succeeds still replaces the failure before it', async () => {
+    if (!available)
+      return
+
+    const { markFailed, markSucceeded } = await import('../../app/Api/progress')
+    const id = await makeOperation({ status: 'running' })
+    const row: any = await (globalThis as any).db.selectFrom('operations').select(['id']).where('uuid', '=', id).executeTakeFirst()
+
+    await markFailed(Number(row.id), 'the remote was down')
+    await markSucceeded(Number(row.id), { changes: 2 })
+
+    const after = await status(id, created.first)
+    expect(after.body?.operation?.status).toBe('succeeded')
   })
 })

@@ -77,6 +77,13 @@ export interface KeyspacePlan {
   owed: Array<{ table: string, parent: string }>
   /** Everything else: one unsharded keyspace, readable from every shard. */
   unsharded: string[]
+  /**
+   * The first id each sequenced table may hand out, read off the schema.
+   *
+   * Optional so a plan written by hand - the tests, a fresh cluster - still
+   * describes itself; a table missing from it starts at 1.
+   */
+  nextIds?: Record<string, number>
 }
 
 /** Every base table in the schema. */
@@ -141,12 +148,16 @@ export async function planKeyspaces(connection: Connection): Promise<KeyspacePla
     const unsharded = all.filter(table =>
       !keyed.has(table) && !seen.has(table) && !BOOKKEEPING.includes(table))
 
-    return {
+    const plan: KeyspacePlan = {
       // The owner table joins the sharded set: it routes on its own `id`.
       sharded: [...new Set([...[...keyed].filter(table => all.includes(table)), ...(all.includes(OWNER_TABLE) ? [OWNER_TABLE] : [])])].sort(),
       owed: owed.sort((a, b) => a.table.localeCompare(b.table)),
       unsharded: unsharded.filter(table => table !== OWNER_TABLE).sort(),
     }
+
+    plan.nextIds = await nextIds(sql, sequenced(plan))
+
+    return plan
   }
   finally {
     await sql.close().catch(() => {})
@@ -218,16 +229,56 @@ export function unshardedVSchema(plan: KeyspacePlan): VSchema {
  * as a count.
  */
 export function sequenceTables(plan: KeyspacePlan): string[] {
-  return [...plan.sharded, ...plan.owed.map(one => one.table)].sort().map(table => [
-    `CREATE TABLE IF NOT EXISTS \`${table}_seq\` (`,
-    '  `id` bigint NOT NULL,',
-    '  `next_id` bigint DEFAULT NULL,',
-    '  `cache` bigint DEFAULT NULL,',
-    '  PRIMARY KEY (`id`)',
-    ') COMMENT=\'vitess_sequence\';',
-    `INSERT INTO \`${table}_seq\` (id, next_id, cache) VALUES (0, 1, 1000)`,
-    '  ON DUPLICATE KEY UPDATE next_id = next_id;',
-  ].join('\n'))
+  return sequenced(plan).map((table) => {
+    /*
+     * Seeded past the rows that already exist, not at 1.
+     *
+     * This keyspace is created on a schema that has been in use, so every
+     * table already holds ids. A sequence starting at 1 hands the first insert
+     * after the move an id somebody already has, and on a sharded table the
+     * collision is not even caught: the duplicate lands on whichever shard
+     * its repository hashes to, beside a different row with the same id.
+     *
+     * `GREATEST` on a re-run, so running this again on a live cluster can
+     * move a counter forward past new rows and never back over handed-out
+     * ids. A gap costs nothing; a reused id costs a row.
+     */
+    const next = Math.max(1, Math.floor(Number(plan.nextIds?.[table] ?? 1)) || 1)
+
+    return [
+      `CREATE TABLE IF NOT EXISTS \`${table}_seq\` (`,
+      '  `id` bigint NOT NULL,',
+      '  `next_id` bigint DEFAULT NULL,',
+      '  `cache` bigint DEFAULT NULL,',
+      '  PRIMARY KEY (`id`)',
+      ') COMMENT=\'vitess_sequence\';',
+      `INSERT INTO \`${table}_seq\` (id, next_id, cache) VALUES (0, ${next}, 1000)`,
+      `  ON DUPLICATE KEY UPDATE next_id = GREATEST(next_id, ${next});`,
+    ].join('\n')
+  })
+}
+
+/** The tables that draw ids from a sequence, in the order they are written. */
+function sequenced(plan: KeyspacePlan): string[] {
+  return [...plan.sharded, ...plan.owed.map(one => one.table)].sort()
+}
+
+/** `MAX(id) + 1` for each table, read from the schema being planned. */
+async function nextIds(sql: ReturnType<typeof connect>, tables: readonly string[]): Promise<Record<string, number>> {
+  const next: Record<string, number> = {}
+
+  for (const table of tables) {
+    try {
+      const rows = await sql.unsafe(`SELECT COALESCE(MAX(\`id\`), 0) + 1 AS next FROM \`${table.replace(/`/g, '``')}\``) as Array<{ next: unknown }>
+      next[table] = Math.max(1, Number(rows[0]?.next ?? 1) || 1)
+    }
+    catch {
+      // A table with no `id` has nothing to collide with, and starts at 1.
+      next[table] = 1
+    }
+  }
+
+  return next
 }
 
 /**

@@ -1,4 +1,5 @@
 import { Action } from '@stacksjs/actions'
+import { oidcIssuer } from './issuer'
 
 /**
  * The discovery document a cloud provider reads before it will trust anything.
@@ -26,8 +27,10 @@ export default new Action({
     },
   },
 
-  async handle(request: RequestInstance) {
-    const issuer = issuerOf(request)
+  async handle() {
+    // Configured, not read off the request: see `./issuer` for why the Host
+    // header must never become the issuer of a publicly cached document.
+    const issuer = oidcIssuer()
 
     return new Response(JSON.stringify({
       issuer,
@@ -54,15 +57,3 @@ export default new Action({
     })
   },
 })
-
-/** Where this instance is, as the caller reached it. */
-function issuerOf(request: RequestInstance): string {
-  try {
-    const parsed = new URL(String(request?.url ?? ''))
-
-    return `${parsed.protocol}//${parsed.host}`
-  }
-  catch {
-    return 'http://localhost:3000'
-  }
-}

@@ -649,3 +649,12 @@ The Model Context Protocol is how an agent gets tools, and Stacks already ships 
 - [x] Reject known public forges locally before a CLI API call connects or attaches credentials. The wrong-instance diagnostic works offline; its regression uses an already-aborted signal instead of depending on GitHub latency.
 
 - [x] `reviewos rerun`, `reviewos cancel`, `reviewos sync` and `reviewos runs --sha`, so an agent can try a commit's CI again, stop a run, start a mirror's CI as soon as a commit lands upstream, and find the run for one commit, from a terminal.
+
+## Second audit
+
+Fixes from the second whole-codebase audit, each with a test that failed before it.
+
+- [x] The GitHub-compatible endpoints call the API in-process rather than fetching an origin built from the Host header (SSRF)
+- [x] The OIDC discovery issuer comes from configuration, not the request
+- [x] Cancelling an operation with a token needs the ability that started it, and a late success cannot undo a cancel
+- [x] Attachments honour fine-grained tokens, uploads read the framework's file shape, and uploads are capped per request and per hour

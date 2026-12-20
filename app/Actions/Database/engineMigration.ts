@@ -45,6 +45,15 @@ export interface TableReport {
   ok: boolean
   /** Why it was skipped, when it was. */
   skipped?: string
+  /**
+   * Timestamp columns whose fractional seconds the target cannot hold.
+   *
+   * Copied and compared at the target's precision, because that is what the
+   * target's schema says it stores - but named, so an operator sees that
+   * sub-second values were rounded off rather than finding out from an
+   * ordering that changed.
+   */
+  narrowed?: string[]
 }
 
 export interface MigrationReport {
@@ -176,19 +185,44 @@ export interface ColumnShape {
    * is where this was found - a handful of tables key on a string.
    */
   numeric: boolean
+  /**
+   * Fractional-second digits this column holds, 0 to 6.
+   *
+   * Zero for everything that is not a timestamp. Read from the schema rather
+   * than assumed, because the two engines' defaults are opposite: a Postgres
+   * `timestamp` keeps microseconds and a MySQL `datetime` keeps none.
+   */
+  fraction?: number
 }
 
 /** A table's columns, in a fixed order, with the ones that need care marked. */
 export async function columnsOf(sql: SQL, connection: Connection, table: string): Promise<ColumnShape[]> {
   const rows = connection.adapter === 'postgres'
-    ? await sql.unsafe(`SELECT column_name AS name, data_type AS type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position`, [table])
-    : await sql.unsafe(`SELECT column_name AS name, data_type AS type FROM information_schema.columns WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position`, [connection.database, table])
+    ? await sql.unsafe(`SELECT column_name AS name, data_type AS type, datetime_precision AS fraction FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position`, [table])
+    : await sql.unsafe(`SELECT column_name AS name, data_type AS type, datetime_precision AS fraction FROM information_schema.columns WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position`, [connection.database, table])
 
-  return (rows as Array<{ name: string, type: string }>).map(row => ({
+  return (rows as Array<{ name: string, type: string, fraction: unknown }>).map(row => ({
     name: String(row.name),
     temporal: /timestamp|datetime|^date$|^time/i.test(String(row.type)),
     numeric: /int|numeric|decimal|real|double|serial|float/i.test(String(row.type)),
+    fraction: /timestamp|datetime/i.test(String(row.type))
+      ? Math.min(6, Math.max(0, Number(row.fraction ?? 0) || 0))
+      : 0,
   }))
+}
+
+/**
+ * Put a session in UTC before anything is read or written through it.
+ *
+ * A zone-aware column - Postgres `timestamptz`, MySQL `timestamp` - is rendered
+ * as text in the *session's* zone, so a copy run from a session in another
+ * zone writes every such value shifted into a naive column on the other side.
+ * Both digests are computed from the same shifted text, so the report would
+ * call it a match. UTC is the convention every timestamp in this schema
+ * follows, and the one place to pin it is the session that reads it.
+ */
+export async function pinUtc(sql: SQL, connection: Connection): Promise<void> {
+  await sql.unsafe(connection.adapter === 'postgres' ? `SET TIME ZONE 'UTC'` : `SET time_zone = '+00:00'`)
 }
 
 /** How an engine quotes an identifier. */
@@ -206,8 +240,24 @@ export function selectList(connection: Connection, columns: readonly ColumnShape
     if (!column.temporal)
       return quote(column.name)
 
-    return connection.adapter === 'postgres'
-      ? `to_char(${quote(column.name)}, 'YYYY-MM-DD HH24:MI:SS') AS ${quote(column.name)}`
+    /*
+     * With as many fractional digits as both ends hold, cut rather than
+     * rounded: `migrateEngine` sets `fraction` to the smaller of the two
+     * columns' precisions, so the text written is text the target stores
+     * exactly, and the read-back compares like with like. It used to stop at
+     * whole seconds on both sides, which dropped microseconds a target could
+     * have kept and reported the loss as a match.
+     */
+    const digits = Math.min(6, Math.max(0, Number(column.fraction ?? 0) || 0))
+
+    if (connection.adapter === 'postgres') {
+      return digits > 0
+        ? `left(to_char(${quote(column.name)}, 'YYYY-MM-DD HH24:MI:SS.US'), ${20 + digits}) AS ${quote(column.name)}`
+        : `to_char(${quote(column.name)}, 'YYYY-MM-DD HH24:MI:SS') AS ${quote(column.name)}`
+    }
+
+    return digits > 0
+      ? `LEFT(DATE_FORMAT(${quote(column.name)}, '%Y-%m-%d %H:%i:%s.%f'), ${20 + digits}) AS ${quote(column.name)}`
       : `DATE_FORMAT(${quote(column.name)}, '%Y-%m-%d %H:%i:%s') AS ${quote(column.name)}`
   }).join(', ')
 }
@@ -371,6 +421,9 @@ export async function migrateEngine(options: MigrateOptions): Promise<MigrationR
   const target = connect(options.to)
 
   try {
+    await pinUtc(source, options.from)
+    await pinUtc(target, options.to)
+
     if (options.to.adapter === 'mysql') {
       // The load is not in foreign-key order and does not need to be: what
       // arrived is counted and hashed at the end of every table.
@@ -408,7 +461,20 @@ export async function migrateEngine(options: MigrateOptions): Promise<MigrationR
 
       const sourceColumns = await columnsOf(source, options.from, table)
       const targetColumns = await columnsOf(target, options.to, table)
-      const shared = sourceColumns.filter(column => targetColumns.some(one => one.name === column.name))
+      const narrowed: string[] = []
+      const shared = sourceColumns.flatMap((column) => {
+        const there = targetColumns.find(one => one.name === column.name)
+        if (!there)
+          return []
+
+        // Carried at the precision both ends hold, and named when that is
+        // less than the source had.
+        const fraction = Math.min(column.fraction ?? 0, there.fraction ?? 0)
+        if ((column.fraction ?? 0) > fraction)
+          narrowed.push(column.name)
+
+        return [{ ...column, fraction }]
+      })
       const names = shared.map(column => column.name)
 
       if (options.truncate) {
@@ -472,6 +538,7 @@ export async function migrateEngine(options: MigrateOptions): Promise<MigrationR
         sourceDigest: foldDigests(sourceHashes),
         targetDigest: foldDigests(targetHashes),
         ok: false,
+        ...(narrowed.length > 0 ? { narrowed } : {}),
       }
 
       report.ok = report.source === report.target && report.sourceDigest === report.targetDigest
@@ -508,6 +575,14 @@ export function describeMigration(report: MigrationReport): string[] {
     lines.push(table.skipped
       ? `  ${table.table}: ${table.skipped}`
       : `  ${table.table}: ${table.source} rows out, ${table.target} in${table.sourceDigest === table.targetDigest ? '' : ', and the values do not match'}`)
+  }
+
+  const narrowed = report.tables.filter(table => (table.narrowed ?? []).length > 0)
+  if (narrowed.length > 0) {
+    lines.push(`Fractional seconds the target cannot hold were cut from ${narrowed.length} table${narrowed.length === 1 ? '' : 's'}:`)
+
+    for (const table of narrowed)
+      lines.push(`  ${table.table}: ${(table.narrowed ?? []).join(', ')}`)
   }
 
   if (report.ok)

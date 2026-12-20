@@ -12,24 +12,47 @@
  * chance.
  */
 
-/** Top-level paths that are not owner profiles. */
+/**
+ * Top-level paths that are not owner profiles.
+ *
+ * Every page under `resources/views/` and every segment a root-mounted route
+ * file claims belongs here, because a static view outranks `[owner]` - so a
+ * user who took one of those names would have a profile nobody can open.
+ * `tests/unit/reserved-handles.test.ts` derives both lists from the tree and
+ * fails when a new page or route lands without its name here, which is how
+ * the fourteen that were missing got noticed.
+ */
 export const RESERVED_HANDLES = new Set([
   'about',
+  // The mirrored actions' git mount, `/actions/{host}/{owner}/{name}.git`.
+  'actions',
   'admin',
   'api',
   'assets',
+  // The atproto client metadata document, at a fixed root path.
+  'atproto',
+  // Served at the root so a link in somebody's markdown outlives renames.
+  'attachments',
   'blog',
+  'cli',
+  'compare',
   'contact',
   'dashboard',
+  'discover',
   'docs',
   'explore',
   'favicon.ico',
+  'features',
+  'for',
+  'forgot-password',
   // The git wire protocol's mount. See `GIT_MOUNT` in
   // `app/Actions/Git/storage.ts`: `/git/{owner}/{repository}.git` is how a
   // clone reaches the API process through the page server, and an owner called
   // `git` would make the two indistinguishable.
   'git',
   'help',
+  // The hooks' callback mount, `/internal/git/...`.
+  'internal',
   'issues',
   'login',
   'logout',
@@ -40,6 +63,7 @@ export const RESERVED_HANDLES = new Set([
   'privacy',
   'pulls',
   'register',
+  'reviews',
   'robots.txt',
   'search',
   'security',
@@ -49,8 +73,12 @@ export const RESERVED_HANDLES = new Set([
   'status',
   'support',
   'terms',
+  // Both halves of the one-click unsubscribe, whose URL is in every email.
+  'unsubscribe',
+  'unsubscribed',
   'user',
   'users',
+  'view',
 ])
 
 export type HandleRejection =

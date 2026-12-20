@@ -265,3 +265,9 @@ and `POST /api/user/atproto` - and what is not built is named at the end.
   can steer goes through the SSRF guard, https only, no redirects, size capped.
 - [x] **An identity could be linked without proof, and sign-in honoured the link.** The unproven
   `link` operation is gone; links come only from the OAuth callback.
+
+## Second audit
+
+Fixes from the second whole-codebase audit, each with a test that failed before it.
+
+- [x] An AT Protocol sign-in is bound to the browser that started it by an HttpOnly state cookie, closing a login CSRF

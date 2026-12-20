@@ -10,6 +10,18 @@
  * happen because the status could not be written is worse.
  */
 
+import type { OperationStatus } from './operations'
+
+/**
+ * The states a finishing job may write over.
+ *
+ * Not simply the unfinished ones: `failed` is here too, because `MirrorSyncJob`
+ * records a failure and rethrows so the queue retries it, and a retry that then
+ * succeeds is the true last word. `succeeded` and `cancelled` are absent - a
+ * client told either has been told something final.
+ */
+const FINISHABLE: OperationStatus[] = ['queued', 'running', 'failed']
+
 /** The work has been picked up. */
 export async function markRunning(operationId: number | null | undefined): Promise<void> {
   if (!operationId)
@@ -87,6 +99,14 @@ async function finish(
       .updateTable('operations')
       .set({ status, finished_at: new Date().toISOString(), ...extra })
       .where('id', '=', Number(operationId))
+      /*
+       * Never over a cancel or a success. This write was unconditional, so a
+       * job that ran on after a queued operation was cancelled under it - the
+       * two race, and the cancel can land first - finished by overwriting
+       * `cancelled` with `succeeded`, and a client that had already been told
+       * its cancel worked saw the operation come back to life.
+       */
+      .where('status', 'in', FINISHABLE)
       .execute()
   }
   catch {}

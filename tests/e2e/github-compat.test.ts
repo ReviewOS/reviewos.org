@@ -266,3 +266,50 @@ describe('everything else', () => {
     expect(answer.status).toBe(401)
   }, 120_000)
 })
+
+describe('where the call goes', () => {
+  test('never to the address in the Host header', async () => {
+    if (!available)
+      return
+
+    /*
+     * The inner call used to be a `fetch` to the origin of the incoming
+     * request, which is built from `Host` - so a caller naming an internal
+     * address had this server POST the bearer token there and read the answer
+     * back. A second server on a free port stands in for that address: if
+     * anything reaches it, the request was forwarded.
+     */
+    let reached = 0
+    const trap = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => {
+        reached += 1
+        return new Response(JSON.stringify({ error: 'the trap answered' }), { status: 500 })
+      },
+    })
+
+    try {
+      const sha = 'd4'.repeat(20)
+      const answer = await fetch(`http://127.0.0.1:${port}/api/gh/repos/${created.handle}/${created.name}/check-runs`, {
+        method: 'POST',
+        headers: {
+          'Host': `127.0.0.1:${trap.port}`,
+          'Authorization': `Bearer ${created.token}`,
+          'Content-Type': 'application/json',
+          'Accept': 'application/vnd.github+json',
+        },
+        body: JSON.stringify({ name: 'ci/host', head_sha: sha, status: 'completed', conclusion: 'success' }),
+      })
+      const body: any = await answer.json().catch(() => null)
+
+      expect(reached).toBe(0)
+      expect(answer.status).toBe(201)
+      // And the link it hands back is this instance's, not the one in the header.
+      expect(String(body?.html_url ?? '')).not.toContain(String(trap.port))
+    }
+    finally {
+      trap.stop(true)
+    }
+  }, 120_000)
+})

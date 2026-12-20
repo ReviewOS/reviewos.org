@@ -1,6 +1,8 @@
 import { Action } from '@stacksjs/actions'
+import { serverResponse } from '@stacksjs/router'
 import { schema } from '@stacksjs/validation'
 import { RATE_LIMIT_HEADERS } from '../../Api/documented'
+import { appUrl } from '../Atproto/client'
 
 /**
  * A small GitHub-shaped surface at `GITHUB_API_URL`, for the actions people
@@ -83,7 +85,7 @@ export default new Action({
        * `output.summary` are the two fields a check page shows, and the
        * annotations are the findings that land on the diff.
        */
-      const answer = await callSelf(request, '/api/repos/checks', token, {
+      const answer = await callSelf('/api/repos/checks', token, {
         owner,
         repository: repo,
         sha,
@@ -111,7 +113,7 @@ export default new Action({
         name: String(request.get('name') ?? 'check'),
         status: String(request.get('status') ?? 'completed'),
         conclusion: request.get('conclusion') ?? null,
-        html_url: `${origin(request)}/${owner}/${repo}/commit/${sha}`,
+        html_url: `${appUrl()}/${owner}/${repo}/commit/${sha}`,
       }, 201)
     }
 
@@ -122,7 +124,7 @@ export default new Action({
       if (!sha || !state)
         return response.json({ message: 'Invalid request.\n\n"state" wasn\'t supplied.' }, 422)
 
-      const answer = await callSelf(request, '/api/repos/checks', token, {
+      const answer = await callSelf('/api/repos/checks', token, {
         owner,
         repository: repo,
         sha,
@@ -160,7 +162,7 @@ export default new Action({
        * `#12` resolve either way - and it is why GitHub's habit of numbering
        * them together translates cleanly rather than needing a guess.
        */
-      const answer = await callSelf(request, '/api/repos/issues/comments', token, {
+      const answer = await callSelf('/api/repos/issues/comments', token, {
         owner,
         repo,
         number,
@@ -184,7 +186,7 @@ export default new Action({
      */
     return response.json({
       message: `This instance implements a small GitHub-compatible surface: check-runs, statuses, and issue comments. \`${resource || '(nothing)'}\` is not part of it.`,
-      documentation_url: `${origin(request)}/docs/api`,
+      documentation_url: `${appUrl()}/docs/api`,
     }, 404)
   },
 })
@@ -192,19 +194,29 @@ export default new Action({
 /**
  * Call this instance's own API, carrying the caller's credential.
  *
- * A round trip to ourselves per call, which is the same cost `app/Mcp/tools.ts`
+ * A trip through the router per call, which is the same cost `app/Mcp/tools.ts`
  * accepts for the same reason: the alternative is a second implementation of
  * who may write what, and the two would eventually disagree in the direction
  * that matters.
+ *
+ * **Dispatched in this process, never dialled.** This used to be a `fetch` to
+ * the origin of the incoming request, and that origin is the `Host` header -
+ * which the caller writes. These routes take no session and skip CSRF, so
+ * anybody could send `Host: 10.0.0.5:9200` and have this server POST JSON and
+ * the bearer token to an internal address of their choosing, then read the
+ * answer back in the error message: a request forgery that also scans ports.
+ * Handing the request to the router directly reaches exactly the routes this
+ * instance declares and nothing on the network at all. The URL still needs an
+ * origin, and it is the configured one, so anything downstream that builds a
+ * link from it builds the public address rather than whatever was typed.
  */
 async function callSelf(
-  request: any,
   path: string,
   token: string,
   body: Record<string, unknown>,
 ): Promise<{ status: number, body: unknown }> {
   try {
-    const answer = await fetch(`${origin(request)}${path}`, {
+    const answer = await serverResponse(new Request(`${appUrl()}${path}`, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${token}`,
@@ -212,7 +224,7 @@ async function callSelf(
         'Accept': 'application/json',
       },
       body: JSON.stringify(body),
-    })
+    }))
 
     return { status: answer.status, body: await answer.json().catch(() => null) }
   }
@@ -253,18 +265,6 @@ function numberInPath(request: any): number {
 
 function asRecord(value: unknown): Record<string, any> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : null
-}
-
-/** Where this instance is, from the request rather than from configuration. */
-function origin(request: any): string {
-  try {
-    const url = new URL(String(request.url ?? request.getUrl?.() ?? 'http://127.0.0.1'))
-
-    return `${url.protocol}//${url.host}`
-  }
-  catch {
-    return 'http://127.0.0.1'
-  }
 }
 
 /**

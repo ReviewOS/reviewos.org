@@ -415,3 +415,11 @@ Starts only after single-node MySQL is the default and stable.
   unique index of the same columns failed halfway. Fixed in Stacks (`ceffaf53d0`): a drop now
   waits for the last index created on its table, unless the name is reused or a column it covers
   changes. The December 2026 unique indexes still sit beside the old ones, which are now redundant.
+
+## Second audit
+
+Fixes from the second whole-codebase audit, each with a test that failed before it.
+
+- [x] The shard-key backfill skips orphaned rows instead of stalling on them
+- [x] Vitess sequences are seeded from each table's current maximum id and never move backwards
+- [x] The engine migration compares timestamps at the narrower precision, reports columns that lose digits, and pins both sessions to UTC

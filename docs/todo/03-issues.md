@@ -346,3 +346,9 @@ One pipeline, used by issues, pull requests, reviews, releases, and repository f
 - [x] **Editing a body is held to the limit writing it was.** Editing an issue or a comment, and
   opening or editing a pull request, had no length limit while posting did, so 65,536 characters
   was one PUT from meaning nothing.
+
+## Second audit
+
+Fixes from the second whole-codebase audit, each with a test that failed before it.
+
+- [x] Closing keywords in a pushed commit close an issue only once the commit reaches the default branch

@@ -22,15 +22,17 @@
  * browse pages. There is one answer to "may this person read this repository"
  * in this codebase, and search asks it rather than approximating it.
  *
- * The cost is a query per result page. That is the correct thing to spend: it
- * is bounded by the page size, it is the same read the repository page does
- * anyway, and the alternative is a leak nobody notices until it is a report.
+ * The cost is a handful of queries per result page, whatever its size. That is
+ * the correct thing to spend: the alternative is a leak nobody notices until
+ * it is a report.
  */
 
-import type { RepositoryVisibility } from '../../Permissions'
+import type { RepositoryPermission, RepositoryVisibility } from '../../Permissions'
+import type { RepositoryGrants } from '../Git/access'
 import { db } from '@stacksjs/database'
 import { canOnRepository } from '../../Permissions'
 import { permissionOn } from '../Git/access'
+import { effectiveTeams } from '../Team/resolve'
 
 /** A repository as the permission check needs it, however it was found. */
 export interface SearchableRepository {
@@ -71,6 +73,8 @@ export async function readableRepositoryIds(
     .where('id', 'in', ids)
     .execute()
 
+  const restricted: SearchableRepository[] = []
+
   for (const row of rows as any[]) {
     const repository: SearchableRepository = {
       id: Number(row.id),
@@ -79,11 +83,197 @@ export async function readableRepositoryIds(
       visibility: String(row.visibility) as RepositoryVisibility,
     }
 
-    if (await mayRead(repository, viewerId))
+    // Public is public, and the only shortcut taken - see `mayRead`.
+    if (repository.visibility === 'public')
+      allowed.add(repository.id)
+    else if (viewerId !== null)
+      restricted.push(repository)
+  }
+
+  if (restricted.length === 0 || viewerId === null)
+    return allowed
+
+  /*
+   * Every grant for the whole page at once, then the same `canOnRepository`
+   * per row that `mayRead` asks.
+   *
+   * This asked `permissionOn` row by row: five queries a repository, for up
+   * to the thousand hits one search may scan - so a reader who could see
+   * little of a large index turned one search into thousands of queries. The
+   * batch below is the same lookups keyed by repository and organization, and
+   * the test beside it holds its answer equal to `permissionOn`'s.
+   */
+  const grants = await grantsForRepositories(restricted, viewerId)
+
+  for (const repository of restricted) {
+    const held = grants.get(repository.id)
+    if (!held)
+      continue
+
+    const may = canOnRepository({
+      userId: viewerId,
+      visibility: repository.visibility,
+      ownerUserId: repository.owner_type === 'user' ? repository.owner_id : null,
+      ...held,
+    }, 'repository:read')
+
+    if (may)
       allowed.add(repository.id)
   }
 
   return allowed
+}
+
+/**
+ * What `permissionOn` answers, for many repositories and one person, in a fixed
+ * number of queries.
+ *
+ * The same sources with the same rules, and each rule is worth naming because
+ * the point is that none of them is approximated:
+ *
+ * - a collaborator row on the repository;
+ * - an *accepted* membership of the owning organization, withheld when the
+ *   organization requires a second factor the person does not hold - and if
+ *   the organization row cannot be read, treated as satisfied, as
+ *   `holdsRequiredFactor` does;
+ * - team grants only for somebody who stands in that organization, through
+ *   every team they joined there and each one's ancestors;
+ * - the site administrator flag.
+ *
+ * Lives beside its one caller rather than in `Git/access.ts` so the access
+ * module keeps a single definition to audit; the equivalence test is what
+ * keeps the two from drifting.
+ */
+export async function grantsForRepositories(
+  repositories: ReadonlyArray<Pick<SearchableRepository, 'id' | 'owner_type' | 'owner_id'>>,
+  userId: number,
+): Promise<Map<number, RepositoryGrants>> {
+  const answer = new Map<number, RepositoryGrants>()
+  if (repositories.length === 0)
+    return answer
+
+  const ids = [...new Set(repositories.map(repository => Number(repository.id)))]
+
+  const collaborators: any[] = await db
+    .selectFrom('repo_collaborators')
+    .select(['repository_id', 'permission'])
+    .where('user_id', '=', userId)
+    .where('repository_id', 'in', ids)
+    .execute()
+
+  // The first row per repository, as `executeTakeFirst` would have taken it.
+  const collaboratorOn = new Map<number, RepositoryPermission>()
+  for (const row of collaborators) {
+    if (!collaboratorOn.has(Number(row.repository_id)))
+      collaboratorOn.set(Number(row.repository_id), String(row.permission) as RepositoryPermission)
+  }
+
+  const user: any = await db
+    .selectFrom('users')
+    .select(['is_admin', 'two_factor_enabled'])
+    .where('id', '=', userId)
+    .executeTakeFirst()
+
+  const organizationIds = [...new Set(repositories
+    .filter(repository => repository.owner_type === 'organization')
+    .map(repository => Number(repository.owner_id)))]
+
+  const roleIn = new Map<number, 'owner' | 'admin' | 'member'>()
+
+  if (organizationIds.length > 0) {
+    const memberships: any[] = await db
+      .selectFrom('org_members')
+      .select(['organization_id', 'role'])
+      .where('user_id', '=', userId)
+      .where('organization_id', 'in', organizationIds)
+      .whereNotNull('joined_at')
+      .execute()
+
+    for (const row of memberships) {
+      const role = row.role as 'owner' | 'admin' | 'member' | null
+      if (role && !roleIn.has(Number(row.organization_id)))
+        roleIn.set(Number(row.organization_id), role)
+    }
+  }
+
+  // The second-factor requirement, for the organizations a role came from.
+  if (roleIn.size > 0) {
+    try {
+      const organizations: any[] = await db
+        .selectFrom('organizations')
+        .select(['id', 'require_two_factor'])
+        .where('id', 'in', [...roleIn.keys()])
+        .execute()
+
+      for (const organization of organizations) {
+        if (organization.require_two_factor && !user?.two_factor_enabled)
+          roleIn.delete(Number(organization.id))
+      }
+    }
+    catch {
+      // Satisfied, for the reason `holdsRequiredFactor` gives: a read error
+      // must not take an organization's whole access away.
+    }
+  }
+
+  // Teams, only where the person stands.
+  const teamsIn = new Map<number, Set<number>>()
+
+  if (roleIn.size > 0) {
+    const seats: any[] = await db
+      .selectFrom('team_members')
+      .select(['team_id'])
+      .where('user_id', '=', userId)
+      .execute()
+
+    if (seats.length > 0) {
+      const teams: any[] = await db
+        .selectFrom('teams')
+        .select(['id', 'parent_team_id', 'organization_id'])
+        .where('organization_id', 'in', [...roleIn.keys()])
+        .execute()
+
+      for (const organizationId of roleIn.keys()) {
+        const here = teams.filter(team => Number(team.organization_id) === organizationId)
+        const inHere = new Set(here.map(team => Number(team.id)))
+        const joined = seats.map(seat => Number(seat.team_id)).filter(teamId => inHere.has(teamId))
+
+        teamsIn.set(organizationId, new Set(effectiveTeams(
+          joined,
+          here.map(team => ({ id: Number(team.id), parentTeamId: team.parent_team_id === null ? null : Number(team.parent_team_id) })),
+        )))
+      }
+    }
+  }
+
+  const allTeams = [...new Set([...teamsIn.values()].flatMap(teams => [...teams]))]
+  const teamGrants: any[] = allTeams.length > 0
+    ? await db
+      .selectFrom('team_repositories')
+      .select(['team_id', 'repository_id', 'permission'])
+      .where('repository_id', 'in', ids)
+      .where('team_id', 'in', allTeams)
+      .execute()
+    : []
+
+  for (const repository of repositories) {
+    const organizationId = repository.owner_type === 'organization' ? Number(repository.owner_id) : null
+    const role = organizationId === null ? null : roleIn.get(organizationId) ?? null
+    const mine = organizationId === null ? undefined : teamsIn.get(organizationId)
+
+    answer.set(Number(repository.id), {
+      collaboratorPermission: collaboratorOn.get(Number(repository.id)) ?? null,
+      organizationRole: role,
+      teamPermissions: role && mine
+        ? teamGrants
+          .filter(grant => Number(grant.repository_id) === Number(repository.id) && mine.has(Number(grant.team_id)))
+          .map(grant => String(grant.permission) as RepositoryPermission)
+        : [],
+      isSiteAdmin: Boolean(user?.is_admin),
+    })
+  }
+
+  return answer
 }
 
 /**

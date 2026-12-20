@@ -1,7 +1,9 @@
 import { Action } from '@stacksjs/actions'
 import { canOnRepository } from '../../Permissions'
+import { tokenAllows, tokenReaches } from '../../TokenScopes'
 import { permissionOn } from '../Git/access'
-import { currentUser } from '../Identity/lookup'
+import { currentActor } from '../Identity/lookup'
+import { fineGrainedToken } from '../Repo/authorize'
 import { attachmentBlobKey, isAttachmentKey, kindFor } from './storage'
 
 /**
@@ -60,7 +62,22 @@ export default new Action({
     if (!repository)
       return response.json({ error: 'Not found' }, 404)
 
-    const user = await currentUser(request)
+    /*
+     * The caller, by whatever credential they brought.
+     *
+     * A browser brings a session, and `currentUser` alone answered that. A CLI
+     * or an agent brings a `ros_` token, and `currentUser` refuses to resolve
+     * one on purpose - so an attachment a script had just uploaded to a private
+     * repository answered it 404, which reads as the upload having been lost.
+     * The token is resolved the way `authorizeRepository` resolves it, and
+     * narrows the same way: it must reach this repository and carry
+     * `repository:read`, on top of its owner being able to read it.
+     */
+    const token = await fineGrainedToken(request)
+    if (token === 'rejected')
+      return response.json({ error: 'Unauthenticated' }, 401)
+
+    const { user } = await currentActor(request)
     const grants = await permissionOn(repository, user?.id ?? null)
 
     const mayRead = canOnRepository({
@@ -69,6 +86,10 @@ export default new Action({
       ownerUserId: repository.owner_type === 'user' ? Number(repository.owner_id) : null,
       ...grants,
     }, 'repository:read')
+      && (!token || (
+        tokenReaches(token.reach, { id: Number(repository.id), owner_type: repository.owner_type, owner_id: Number(repository.owner_id) })
+        && tokenAllows(token.grants, 'repository:read')
+      ))
 
     // Missing rather than forbidden, the same answer the repository itself
     // gives: "you are not allowed to see this" confirms it exists.

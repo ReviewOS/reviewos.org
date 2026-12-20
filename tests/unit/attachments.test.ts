@@ -7,7 +7,7 @@
 // by a client is a claim rather than a fact.
 
 import { describe, expect, test } from 'bun:test'
-import { inspect } from '../../app/Actions/Attachment/upload'
+import { appendAttachments, inspect, readUpload } from '../../app/Actions/Attachment/upload'
 import {
   attachmentPath,
   attachmentUrl,
@@ -15,6 +15,7 @@ import {
   kindFor,
   markdownFor,
   MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS_PER_REQUEST,
   newAttachmentKey,
   safeFilename,
   sniff,
@@ -181,5 +182,51 @@ describe('markdownFor', () => {
   test('escapes a bracket in the name', () => {
     expect(markdownFor({ contentType: 'image/png', extension: 'png', inline: true }, key, 'a[1].png'))
       .toContain('a\\[1\\].png')
+  })
+})
+
+describe('the upload a request hands over', () => {
+  /*
+   * `request.file()` answers the framework's `UploadedFile`: a `name`, a
+   * `mimeType`, an async `arrayBuffer()`. This file was written against a
+   * `buffer` property that shape never had, so every real upload looked empty
+   * - the API said "No file was uploaded" and a comment's attachment vanished.
+   */
+  test('is read from the framework\'s shape, not only the plain one', async () => {
+    const { uploadedFile } = await import('@stacksjs/storage/uploaded-file')
+    const bytes = file([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    const upload = uploadedFile(new File([bytes], 'shot.png', { type: 'image/png' }))
+
+    const read = await readUpload(upload as any)
+
+    expect(read.originalName).toBe('shot.png')
+    expect(read.mimetype).toBe('image/png')
+    expect(read.buffer?.byteLength).toBe(bytes.byteLength)
+
+    const inspected = inspect(read)
+    expect(inspected.ok).toBe(true)
+  })
+})
+
+describe('how many files one request may attach', () => {
+  test('stops at the cap and says so once', async () => {
+    /*
+     * Files no kind accepts, so each is refused by `inspect` before anything
+     * touches storage - which is what keeps this test off the disk and the
+     * database while still walking the loop the cap guards.
+     */
+    const junk = Array.from({ length: MAX_ATTACHMENTS_PER_REQUEST + 5 }, (_, index) => ({
+      originalName: `junk-${index}.exe`,
+      mimetype: 'application/x-msdownload',
+      size: 4,
+      buffer: new Uint8Array([0x4D, 0x5A, 0x90, 0x00]).buffer,
+    }))
+
+    const result = await appendAttachments('a body', junk, 1, null)
+
+    expect(result.body).toBe('a body')
+    expect(result.attached).toEqual([])
+    expect(result.refused.length).toBe(MAX_ATTACHMENTS_PER_REQUEST + 1)
+    expect(result.refused.at(-1)).toContain(`Only ${MAX_ATTACHMENTS_PER_REQUEST} files`)
   })
 })

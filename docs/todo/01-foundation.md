@@ -960,3 +960,11 @@ The half of this nobody builds, and the half that decides whether an instance is
   (read: statistics, accounts and settings; write: settings and job retries; admin: promoting,
   demoting and deprovisioning) is offered to administrators only, and checked after `is_admin`,
   never instead of it. Without it an administrator's token is still refused.
+
+## Second audit
+
+Fixes from the second whole-codebase audit, each with a test that failed before it.
+
+- [x] Members can leave an organization and decline an invitation, and an owner can withdraw one; the remove route no longer demands `members:manage` up front
+- [x] Owner counts and owner changes happen under a lock on the organization, so two owners cannot demote each other to none
+- [x] Reserved handles cover every top-level view and route segment, checked by a test that reads them from disk
