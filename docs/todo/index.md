@@ -20,9 +20,9 @@ grows, so a phase getting *longer* while it is worked on is normal and honest.
 | [03 - Issues](./03-issues.md) | Issues, comments, labels, milestones, markdown | Done (54/54) |
 | [04 - Reviews](./04-reviews.md) | Pull requests, reviews, diffs, merging, stacks | Done (122/122) |
 | [05 - Notifications and webhooks](./05-notifications-webhooks.md) | Delivery, subscriptions, webhooks | Done (60/60) |
-| [06 - Search and explore](./06-search-explore.md) | Indexing, search, discovery | Complete (25/25) |
+| [06 - Search and explore](./06-search-explore.md) | Indexing, search, discovery | Complete (26/26) |
 | [07 - Marketing and docs](./07-marketing-docs.md) | Landing page, documentation, self-hosting guide | Complete (85/85) |
-| [08 - Migration](./08-migration.md) | Importing from GitHub and other forges | Done (19/19) |
+| [08 - Migration](./08-migration.md) | Importing from GitHub and other forges | Done (20/20) |
 | [09 - Checks and CI](./09-checks-ci.md) | Checks, durable execution, runner providers, deployments | Started (156/157) |
 | [10 - Federation](./10-federation.md) | AT Protocol identity: resolution, linking and OAuth sign-in | Complete (20/20) |
 | [11 - Self-hosting and operations](./11-self-hosting-deploy.md) | Deployment, backups, upgrades, ops | Done (69/69) |
@@ -30,7 +30,7 @@ grows, so a phase getting *longer* while it is worked on is normal and honest.
 | [13 - Mirroring](./13-mirroring.md) | Mirror GitHub repositories, keep pushing upstream | Complete (68/68) |
 | [14 - The diff engine](./14-diff-engine.md) | Streaming, virtualization, worker highlighting, the perf bar | Complete (172/172) |
 | [15 - Pipelines](./15-pipelines.md) | Actions compatibility, step model, runner fleet, test intelligence | In progress (281/283) |
-| [16 - Single-node hardening](./16-hardening-scale.md) | Bounded buffers, backpressure, process ceilings, pantry-first infra | Complete (51/51) |
+| [16 - Single-node hardening](./16-hardening-scale.md) | Bounded buffers, backpressure, process ceilings, pantry-first infra | Complete (52/52) |
 | [17 - Database scale-out](./17-database.md) | Postgres to MySQL, Vitess for sharded instances | Complete (19/19) |
 | [18 - Storage scale-out](./18-scale-out.md) | Push WAL, blob store, ref ledger, repos as cache | Complete (38/38) |
 | [19 - Native repository tools](./19-native-tools.md) | Pantry registry, BunPress wiki, issue project boards | Complete (20/20) |

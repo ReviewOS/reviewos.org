@@ -327,3 +327,9 @@ infrastructure converges on that pattern, and the container path stops being the
 - [x] Poll for jobs every five seconds for the first idle minute and every fifteen seconds afterward, respecting fixed intervals and autoscaler timeouts.
 
 - [x] Check Git batch header fields and the scanner signature capture before using them under strict TypeScript indexing.
+
+## Second audit
+
+Fixes from the second whole-codebase audit, each with a test that failed before it.
+
+- [x] The throttle refuses an address that is out of budget without looking up the fresh bearer it sent

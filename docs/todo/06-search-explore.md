@@ -247,3 +247,4 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 
 - [x] A profile's activity feed hides events from repositories that have since gone private, not only ones private when they happened
 - [x] Search visibility reads grants for a whole page in a fixed number of queries, matching `permissionOn` for every kind of access
+- [x] Featured repositories take their language from the repository itself, by id, never from another repository with the same name

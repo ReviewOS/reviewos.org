@@ -82,7 +82,7 @@ export async function featured(): Promise<FeaturedRepository[]> {
 
     const rows = await db
       .selectFrom('repositories')
-      .select(['name', 'description', 'stars_count', 'owner_type', 'owner_id'])
+      .select(['id', 'name', 'description', 'stars_count', 'owner_type', 'owner_id'])
       .where('visibility', '=', 'public')
       .where('name', 'in', names)
       .execute()
@@ -98,7 +98,7 @@ export async function featured(): Promise<FeaturedRepository[]> {
     }
 
     // Languages in one more query, keyed by the repositories we actually kept.
-    const language = await primaryLanguages(db, [...found.values()].map(row => row.name))
+    const language = await primaryLanguages(db, [...found.values()].map(row => Number(row.id)))
 
     return FEATURED.flatMap((entry) => {
       const row = found.get(entry.slug.toLowerCase())
@@ -113,7 +113,7 @@ export async function featured(): Promise<FeaturedRepository[]> {
         name: String(row.name),
         description: row.description ?? null,
         stars: Number(row.stars ?? 0),
-        language: language.get(String(row.name)) ?? null,
+        language: language.get(Number(row.id)) ?? null,
         note: entry.note,
       }]
     })
@@ -161,10 +161,10 @@ async function ownerHandles(db: any, repositories: readonly any[]): Promise<Map<
  * has none, which renders as a card without a language chip rather than as an
  * error.
  */
-async function primaryLanguages(db: any, names: string[]): Promise<Map<string, string>> {
-  const found = new Map<string, string>()
+async function primaryLanguages(db: any, ids: number[]): Promise<Map<number, string>> {
+  const found = new Map<number, string>()
 
-  if (names.length === 0)
+  if (ids.length === 0)
     return found
 
   try {
@@ -181,14 +181,20 @@ async function primaryLanguages(db: any, names: string[]): Promise<Map<string, s
        * measure, and it hid a bug in the query instead.
        */
       .innerJoin('repositories', 'repositories.id', '=', 'repository_languages.repository_id')
-      .select(['repositories.name as name', 'repository_languages.language as language', 'repository_languages.bytes as bytes'])
-      .where('repositories.name', 'in', names)
+      /*
+       * By id, never by name. Matching on the name took the language of
+       * whichever repository anywhere on the instance shared it - private ones
+       * included, so a card could show a language read from code its viewer
+       * may not see, and two `api` repositories decided each other's chip.
+       */
+      .select(['repositories.id as id', 'repository_languages.language as language', 'repository_languages.bytes as bytes'])
+      .where('repositories.id', 'in', ids)
       .orderBy('repository_languages.bytes', 'desc')
       .execute()
 
     for (const row of rows) {
-      if (!found.has(String(row.name)))
-        found.set(String(row.name), String(row.language))
+      if (!found.has(Number(row.id)))
+        found.set(Number(row.id), String(row.language))
     }
   }
   catch {

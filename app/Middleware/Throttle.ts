@@ -80,7 +80,7 @@ export default new Middleware({
     request.__throttled = true
 
     const limit = limitFor(request)
-    const key = `${await credentialOf(request)}:${limit.max}:${limit.windowMs}`
+    const key = `${await credentialOf(request, limit)}:${limit.max}:${limit.windowMs}`
 
     const now = Date.now()
     const existing = buckets.get(key) ?? { used: 0, windowStartedMs: now }
@@ -229,23 +229,49 @@ export function parsePattern(pattern: string): Limit | null {
  * A bearer is keyed by a short digest rather than by the token itself, so the
  * secret is never a map key that something might later log.
  */
-async function credentialOf(request: any): Promise<string> {
+async function credentialOf(request: any, limit: Limit): Promise<string> {
   const header = String(request?.headers?.get?.('authorization') ?? '')
+  const fallback = bucketFor({
+    userId: Number((request as any)._authenticatedUser?.id) || null,
+    ip: addressOf(request),
+  })
 
   if (header.startsWith('Bearer ')) {
     const presented = header.slice('Bearer '.length).trim()
 
-    if (presented) {
+    /*
+     * An address already out of budget does not get its bearer looked up.
+     *
+     * The verdict cache only remembers bearers it has seen, so a flood that
+     * sends a fresh random value each time missed it on every request and
+     * paid for a token lookup - a database read and a hash - before being
+     * refused. The refusal was right and the work was the attack. A real
+     * token whose verdict is cached still gets its own bucket, whatever the
+     * address has spent.
+     */
+    if (presented && (knownBearer(presented) || !exhausted(fallback, limit))) {
       const bucket = await verifiedBearer(presented)
       if (bucket)
         return bucket
     }
   }
 
-  return bucketFor({
-    userId: Number((request as any)._authenticatedUser?.id) || null,
-    ip: addressOf(request),
-  })
+  return fallback
+}
+
+/** Whether this bucket has nothing left in its current window, without spending. */
+function exhausted(bucket: string, limit: Limit, now = Date.now()): boolean {
+  const existing = buckets.get(`${bucket}:${limit.max}:${limit.windowMs}`)
+
+  return existing ? !check(limit, existing, now).allowed : false
+}
+
+/** Whether a bearer's verdict is cached and current, so asking costs nothing. */
+function knownBearer(presented: string, now = Date.now()): boolean {
+  const digest = new Bun.CryptoHasher('sha256').update(presented).digest('hex').slice(0, 32)
+  const held = bearerVerdicts.get(digest)
+
+  return Boolean(held && held.until > now)
 }
 
 /** How long a bearer's verdict is trusted, valid or not. */
@@ -316,6 +342,11 @@ function addressOf(request: any): string | null {
 }
 
 /** Everything this has counted. Exported for tests, which need a clean slate. */
+/** Exported for tests: how many bearers have been looked up and remembered. */
+export function bearerLookups(): number {
+  return bearerVerdicts.size
+}
+
 export function resetBuckets(): void {
   buckets.clear()
   bearerVerdicts.clear()

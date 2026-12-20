@@ -6,7 +6,7 @@
 // credential-stuffing run against the sign-in endpoint was never limited.
 
 import { beforeEach, describe, expect, test } from 'bun:test'
-import throttle, { resetBuckets, verifiedBearer } from '../../app/Middleware/Throttle'
+import throttle, { bearerLookups, resetBuckets, verifiedBearer } from '../../app/Middleware/Throttle'
 
 function attempt(headers: Record<string, string>): any {
   const request: any = new Request('http://reviewos.test/api/auth/login', { method: 'POST', headers })
@@ -40,6 +40,23 @@ describe('an unverified bearer', () => {
       results.push(await refused(attempt({ 'authorization': `Bearer ${crypto.randomUUID()}`, 'x-forwarded-for': '203.0.113.9' })))
 
     expect(results).toEqual([false, false, true, true])
+  })
+})
+
+describe('an address that is out of budget', () => {
+  test('is refused without its fresh bearers being looked up', async () => {
+    // Each lookup is a database read and a hash, and a random bearer misses
+    // the verdict cache every time - so a flood refused for the address used
+    // to cost one lookup per request anyway, which was the attack.
+    const address = { 'x-forwarded-for': '203.0.113.77' }
+    await refused(attempt(address))
+    await refused(attempt(address))
+
+    const before = bearerLookups()
+    for (let i = 0; i < 5; i++)
+      expect(await refused(attempt({ ...address, authorization: `Bearer ${crypto.randomUUID()}` }))).toBe(true)
+
+    expect(bearerLookups()).toBe(before)
   })
 })
 

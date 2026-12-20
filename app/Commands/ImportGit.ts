@@ -1,4 +1,5 @@
 import type { CLI } from '@stacksjs/types'
+import { existsSync } from 'node:fs'
 import { mkdir, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import process from 'node:process'
@@ -45,7 +46,7 @@ export default function (cli: CLI) {
     })
 }
 
-async function importGit(url: string, options: any): Promise<void> {
+export async function importGit(url: string, options: any): Promise<void> {
   const name = String(options.name ?? '').trim() || nameFromUrl(url)
 
   if (!name)
@@ -73,6 +74,18 @@ async function importGit(url: string, options: any): Promise<void> {
   if (existing)
     throw new Error(`${ownerHandle}/${name} already exists here. Delete it first, or import under another name.`)
 
+  /*
+   * Nothing on disk at the destination, checked before the clone.
+   *
+   * The database said the name was free, but a directory can be there without
+   * a row - a repository whose row was removed by hand, or another name that
+   * resolves to the same path on a case-insensitive disk. The clone failed
+   * into it, and the cleanup below then deleted it: somebody's repository,
+   * removed by an import that never owned it.
+   */
+  if (existsSync(resolved.path!))
+    throw new Error(`Something already exists at ${resolved.path}. Move it aside, or import under another name.`)
+
   await mkdir(dirname(resolved.path!), { recursive: true })
 
   console.log(`Cloning ${url}`)
@@ -84,7 +97,8 @@ async function importGit(url: string, options: any): Promise<void> {
 
   if (!clone.ok) {
     // Removed before the failure is reported, so a retry is not blocked by a
-    // half-written directory that looks like a finished clone.
+    // half-written directory that looks like a finished clone. Ours to remove:
+    // the destination was checked empty above.
     await rm(resolved.path!, { recursive: true, force: true }).catch(() => undefined)
 
     throw new Error(`git clone failed: ${clone.stderr.slice(0, 400)}`)

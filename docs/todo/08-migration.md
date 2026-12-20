@@ -294,3 +294,9 @@ step in a migration.
 - [x] **Imported comments were deduplicated by upstream id across every repository**, so a second
   import could silently drop comments. They are matched within their own issue or thread.
 - [x] **A truncated upstream listing imported as if complete.** The import records the problem.
+
+## Second audit
+
+Fixes from the second whole-codebase audit, each with a test that failed before it.
+
+- [x] `buddy import:git` refuses a destination that already exists on disk, rather than deleting it when the clone fails
