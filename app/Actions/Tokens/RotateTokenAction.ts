@@ -61,7 +61,10 @@ export default new Action({
 
     const existing = await db
       .selectFrom('access_tokens')
-      .select(['id', 'user_id', 'name', 'selection', 'organization_id', 'expires_at', 'revoked_at'])
+      .select([
+        'id', 'user_id', 'name', 'selection', 'organization_id', 'expires_at', 'revoked_at',
+        'limit_pull_requests_per_hour', 'limit_comments_per_hour', 'limit_reviews_per_hour',
+      ])
       .where('id', '=', id)
       .executeTakeFirst()
 
@@ -125,6 +128,12 @@ export default new Action({
         selection: existing.selection,
         organization_id: existing.organization_id,
         expires_at: new Date(expiry.expiresAtMs).toISOString(),
+        // The hourly budgets go with it. A rotation that dropped them turned
+        // a token somebody had deliberately capped into an uncapped one, and
+        // rotating is what a careful owner does on a schedule.
+        limit_pull_requests_per_hour: existing.limit_pull_requests_per_hour ?? null,
+        limit_comments_per_hour: existing.limit_comments_per_hour ?? null,
+        limit_reviews_per_hour: existing.limit_reviews_per_hour ?? null,
       })
       .returning(['id'])
       .executeTakeFirst()

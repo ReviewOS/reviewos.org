@@ -3,7 +3,7 @@ import { schema } from '@stacksjs/validation'
 import { auditEvent } from '../../Audit/events'
 import { canInOrganization, wouldOrphanOrganization, type OrganizationRole } from '../../Permissions'
 import { auditFrom } from '../Git/audit'
-import { currentUser, organizationRoleOf } from '../Identity/lookup'
+import { currentUser, organizationMembershipOf, organizationRoleOf } from '../Identity/lookup'
 import { ownersWithin } from './owners'
 import { coerced } from '../inputs'
 import { accessTokenAllowsInOrganization, refuseOrganizationToken } from '../Tokens/guard'
@@ -58,7 +58,7 @@ export default new Action({
     if (nextRole === 'owner' && actorRole !== 'owner')
       return refuse(request, 'Only an owner can appoint another owner', 403)
 
-    const memberRole = await organizationRoleOf(organizationId, memberUserId)
+    const memberRole = await organizationMembershipOf(organizationId, memberUserId)
     if (!memberRole)
       return refuse(request, 'Not a member of this organization', 404)
 

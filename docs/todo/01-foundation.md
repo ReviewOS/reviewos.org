@@ -970,3 +970,15 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] Reserved handles cover every top-level view and route segment, checked by a test that reads them from disk
 - [x] Deleting an organization revokes its machine accounts' tokens and sessions
 - [x] A machine account's expiring-token warning goes to its organization's owners, not its unreachable inbox
+- [x] Social and single sign-on link a provider identity only to a local account that verified the address too; a new account keeps a provider address only when the provider verified it, and records it as verified
+- [x] Social sign-in on an instance with registration closed signs in linked identities and refuses to make new accounts (single sign-on provisioning is the operator's own provider and still creates them)
+- [x] Social, single sign-on and AT Protocol sign-ins ask for the account's TOTP code or passkey before any session exists, through the same challenge the password form uses
+- [x] The sign-in page shows a code field when the second factor is required, so an account with two-factor can sign in from a browser
+- [x] Disabling two-factor and reissuing recovery codes go through the second-factor lockout and replay record, and both two-factor and passkey routes are throttled
+- [x] Adding or removing a passkey needs the account's existing second factor; a passkey-only account confirms with an assertion from the new `challenge` operation
+- [x] A password reset revokes the account's ReviewOS access tokens, not only the framework's sessions
+- [x] Rotating a token keeps its hourly pull request, comment and review caps
+- [x] A pending invitation does not count as membership when a token is issued for an organization or scoped to its repositories
+- [x] An organization's two-factor requirement withholds the role from management as well as from repository access, and a passkey satisfies it
+- [x] Removing, re-roling or re-inviting a member asks whether they are one (`organizationMembershipOf`), not whether they hold their role now, so an owner can still manage a member who lacks the organization's required second factor
+- [x] Git access and search count a passkey toward an organization's second-factor requirement, as the web side already did

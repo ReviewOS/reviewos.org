@@ -99,7 +99,20 @@ export default new Action({
     if (!profile?.id)
       return fail('That provider did not identify you. Please try another method.')
 
-    const { userId } = await provisionFromSocial(name, profile)
+    const provisioned = await provisionFromSocial(name, profile)
+    if ('refused' in provisioned)
+      return fail(provisioned.refused)
+
+    const userId = provisioned.userId
+
+    // The account's own second factor, before any session exists. See
+    // `secondFactorChallenge`: the provider vouches for who this is, not for
+    // what this account asked to be proved here.
+    const { secondFactorChallenge } = await import('./LoginAction')
+    const challenged = await secondFactorChallenge(request, Number(userId), { next: stored.next, cookies: [forget] })
+    if (challenged)
+      return challenged
+
     const result: any = await Auth.loginUsingId(Number(userId))
     if (!result?.token)
       return fail('That sign-in could not be completed. Please try again.')

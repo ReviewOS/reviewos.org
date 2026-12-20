@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
 import { currentUser } from '../Identity/lookup'
+import { refuseAccessToken } from '../Tokens/guard'
 import { loadInbox } from './read'
 
 /**
@@ -33,6 +34,13 @@ export default new Action({
   },
 
   async handle(request: RequestInstance) {
+    // No access token, whatever it carries. See `app/Actions/Tokens/guard.ts`:
+    // the inbox names pull requests and issues across every repository the account
+    // can see, and a token reaching one repository would read all of them.
+    const tokenRefusal = await refuseAccessToken(request, 'An access token cannot read the notification inbox. It spans every repository the account can see, which is wider than any token\'s reach. Read it from a browser you are signed in to.')
+    if (tokenRefusal)
+      return tokenRefusal
+
     const user = await currentUser(request)
     if (!user)
       return response.json({ error: 'Unauthenticated' }, 401)

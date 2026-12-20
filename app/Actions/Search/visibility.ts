@@ -205,8 +205,16 @@ export async function grantsForRepositories(
         .where('id', 'in', [...roleIn.keys()])
         .execute()
 
+      // A passkey satisfies the requirement as well as an authenticator app,
+      // as everywhere else the requirement is checked. Asked only when some
+      // organization needs the answer.
+      const needsFactor = organizations.some(organization => organization.require_two_factor) && !user?.two_factor_enabled
+      const hasPasskey = needsFactor
+        ? Boolean(await db.selectFrom('passkeys').select(['id']).where('user_id', '=', userId).executeTakeFirst())
+        : false
+
       for (const organization of organizations) {
-        if (organization.require_two_factor && !user?.two_factor_enabled)
+        if (organization.require_two_factor && !user?.two_factor_enabled && !hasPasskey)
           roleIn.delete(Number(organization.id))
       }
     }

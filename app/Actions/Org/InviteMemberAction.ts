@@ -3,7 +3,7 @@ import { schema, isEnumInput } from '@stacksjs/validation'
 import { auditEvent } from '../../Audit/events'
 import { canInOrganization } from '../../Permissions'
 import { auditFrom } from '../Git/audit'
-import { currentUser, organizationRoleOf } from '../Identity/lookup'
+import { currentUser, organizationMembershipOf, organizationRoleOf } from '../Identity/lookup'
 import { normalizeHandle } from '../Identity/handles'
 import { coerced } from '../inputs'
 import { accessTokenAllowsInOrganization, refuseOrganizationToken } from '../Tokens/guard'
@@ -62,7 +62,7 @@ export default new Action({
       return refuse(request, 'No such user', 404)
 
     const inviteeId = Number(invitee.id)
-    const existing = await organizationRoleOf(organizationId, inviteeId)
+    const existing = await organizationMembershipOf(organizationId, inviteeId)
     if (existing)
       return refuse(request, 'Already a member', 409, { body: { role: existing } })
 

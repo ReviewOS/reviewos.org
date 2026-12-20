@@ -95,11 +95,15 @@ export async function issueAccessToken(input: IssueTokenInput): Promise<IssueTok
     // A token cannot reach an organization its owner does not belong to. The
     // per-request check would catch this later anyway; refusing at issue time
     // means nobody walks away holding a token that silently does nothing.
+    // Accepted memberships only: an invitation nobody has accepted is not a
+    // membership, as `organizationRoleOf` says, and a token issued on one
+    // would reach an organization its owner never joined.
     const membership = await db
       .selectFrom('org_members')
       .select(['id'])
       .where('organization_id', '=', organizationId)
       .where('user_id', '=', input.userId)
+      .whereNotNull('joined_at')
       .executeTakeFirst()
 
     if (!membership)
@@ -282,11 +286,13 @@ export async function readableRepositories(requested: readonly unknown[], userId
     if (String(row.owner_type) !== 'organization')
       continue
 
+    // Accepted only, for the reason given on the organization check above.
     const membership = await db
       .selectFrom('org_members')
       .select(['id'])
       .where('organization_id', '=', Number(row.owner_id))
       .where('user_id', '=', userId)
+      .whereNotNull('joined_at')
       .executeTakeFirst()
 
     if (membership)

@@ -244,7 +244,19 @@ async function holdsRequiredFactor(organizationId: number, userId: number): Prom
       .where('id', '=', userId)
       .executeTakeFirst()
 
-    return Boolean(user?.two_factor_enabled)
+    if (user?.two_factor_enabled)
+      return true
+
+    // A passkey is a second factor too, and the stronger one: an account whose
+    // only factor is a passkey is asked for it at every sign-in. Same rule as
+    // `satisfiesOrganizationFactor`, which the web side uses.
+    const passkey = await db
+      .selectFrom('passkeys')
+      .select(['id'])
+      .where('user_id', '=', userId)
+      .executeTakeFirst()
+
+    return Boolean(passkey)
   }
   catch {
     return true

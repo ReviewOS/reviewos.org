@@ -64,9 +64,13 @@ export async function provisionFromClaims(claims: OidcClaims, issuer: string): P
     // omission as a yes - which is the whole of the nOAuth takeover: an
     // unverified address at the provider signing in as the local account that
     // owns it.
-    const { accountForEmail } = await import('../Identity/emails')
+    //
+    // The local side has to have verified it too. An address somebody
+    // registered and never proved could be anybody's, and linking on it hands
+    // the real owner's provider identity to whoever typed it in first.
+    const { verifiedAccountForEmail } = await import('../Identity/emails')
     const local = email && claims.email_verified === true
-      ? await accountForEmail(email)
+      ? await verifiedAccountForEmail(email)
       : null
 
     if (local) {
@@ -118,8 +122,11 @@ export async function provisionFromClaims(claims: OidcClaims, issuer: string): P
  * it a local password.
  */
 async function createAccount(claims: OidcClaims): Promise<number> {
-  const email = String(claims.email ?? '').trim().toLowerCase()
-  const suggested = String(claims.preferred_username ?? '').trim() || email.split('@')[0] || `user${Date.now()}`
+  const claimed = String(claims.email ?? '').trim().toLowerCase()
+  const suggested = String(claims.preferred_username ?? '').trim() || claimed.split('@')[0] || `user${Date.now()}`
+  // Only an address the provider vouched for is written. An unverified one
+  // would reserve the address against its real owner's registration.
+  const email = claims.email_verified === true ? claimed : ''
 
   /*
    * The address is recorded only if it is genuinely free.
@@ -146,6 +153,7 @@ async function createAccount(claims: OidcClaims): Promise<number> {
       handle: await uniqueHandle(suggested),
       name: String(claims.name ?? '').trim() || suggested,
       email: !email || taken ? `sso-${await shortHash(String(claims.sub))}@unverified.invalid` : email,
+      email_verified_at: !email || taken ? null : new Date().toISOString(),
       // Not null on the column, and deliberately not a usable hash: `''` is not
       // a bcrypt digest, so the password form can never match it.
       password: '',

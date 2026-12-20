@@ -311,12 +311,30 @@ export async function guardedSecondFactor(
   code: string,
   passkey?: unknown,
 ): Promise<true | false | 'locked'> {
+  const check = await guardedSecondFactorCheck(user, code, passkey)
+
+  return check.locked ? 'locked' : check.ok
+}
+
+/**
+ * `guardedSecondFactor`, saying which factor answered.
+ *
+ * For the account-management callers that record it - disabling two-factor
+ * with a recovery code is worth a line in the audit log that a TOTP code is
+ * not. Same counter, same replay record: a caller that wants the detail must
+ * not get it by going round the guard to `verifySecondFactor`.
+ */
+export async function guardedSecondFactorCheck(
+  user: { id: number, two_factor_secret?: string | null },
+  code: string,
+  passkey?: unknown,
+): Promise<{ ok: boolean, locked?: boolean, usedRecoveryCode?: boolean, usedPasskey?: boolean }> {
   const userId = Number(user.id)
   const failuresKey = `auth:second-factor:failures:${userId}`
 
   const failures = Number(await cacheGet(failuresKey) ?? 0)
   if (failures >= SECOND_FACTOR_MAX_FAILURES)
-    return 'locked'
+    return { ok: false, locked: true }
 
   const offered = String(code ?? '').trim()
   const isTotp = /^\d{6}$/.test(offered)
@@ -332,7 +350,7 @@ export async function guardedSecondFactor(
   if (!check.ok) {
     await cacheSet(failuresKey, failures + 1, SECOND_FACTOR_LOCK_SECONDS)
 
-    return false
+    return { ok: false }
   }
 
   if (isTotp && !check.usedPasskey && !check.usedRecoveryCode)
@@ -341,7 +359,49 @@ export async function guardedSecondFactor(
   if (failures > 0)
     await cacheSet(failuresKey, 0, 1)
 
-  return true
+  return { ok: true, usedRecoveryCode: Boolean(check.usedRecoveryCode), usedPasskey: Boolean(check.usedPasskey) }
+}
+
+/** Whether this account has a second factor of either kind. */
+export async function hasSecondFactor(userId: number): Promise<boolean> {
+  const row = await db
+    .selectFrom('users')
+    .select(['two_factor_enabled'])
+    .where('id', '=', userId)
+    .executeTakeFirst()
+
+  if (row?.two_factor_enabled)
+    return true
+
+  const { hasPasskey } = await import('./PasskeyAction')
+
+  return await hasPasskey(userId)
+}
+
+/**
+ * The second factor, for a sign-in that did not come through the password form.
+ *
+ * Social, single sign-on and AT Protocol callbacks all end with "this is who
+ * it is", and each one used to go straight to `Auth.loginUsingId` - so an
+ * account that had turned on two-factor, or registered a passkey, was one
+ * linked GitHub account away from a sign-in that asked for neither. The
+ * provider proves who somebody is at the provider; the factor is what this
+ * account asked to be proved here.
+ *
+ * Returns the challenge to send when the account has a factor, the same
+ * signed cookie and redirect the password path sends, so the code is
+ * finished on the sign-in page exactly as it is after a password. Null when
+ * there is no factor and the caller may sign in.
+ */
+export async function secondFactorChallenge(
+  request: any,
+  userId: number,
+  options: { next?: string, cookies?: string[] } = {},
+): Promise<Response | null> {
+  if (!await hasSecondFactor(userId))
+    return null
+
+  return await challenge(request, userId, options)
 }
 
 async function cacheGet(key: string): Promise<unknown> {
@@ -412,18 +472,23 @@ const CHALLENGE_TTL_MS = 5 * 60 * 1000
  * is reached only after `Auth.attempt` succeeded. A challenge handed out
  * earlier would be an oracle for which addresses have accounts.
  */
-async function challenge(request: any, userId: number): Promise<Response> {
+async function challenge(request: any, userId: number, options: { next?: string, cookies?: string[] } = {}): Promise<Response> {
   const secure = isSecureRequest(request)
   const value = signChallenge(userId, Date.now() + CHALLENGE_TTL_MS)
   const cookie = sessionCookie(CHALLENGE_COOKIE, value, { maxAgeSeconds: CHALLENGE_TTL_MS / 1000, secure })
 
-  if (wantsHtml(request)) {
-    const next = safeRedirect(request.get('next'), '/reviews')
+  // Headers built up rather than written as a literal, because a callback
+  // passes cookies of its own to clear and a literal holds one `Set-Cookie`.
+  const headers = new Headers({ 'Cache-Control': 'no-store' })
+  headers.append('Set-Cookie', cookie)
+  for (const extra of options.cookies ?? [])
+    headers.append('Set-Cookie', extra)
 
-    return new Response(null, {
-      status: 303,
-      headers: { 'Location': `/login?code=required&next=${encodeURIComponent(next)}`, 'Set-Cookie': cookie },
-    })
+  if (wantsHtml(request)) {
+    const next = safeRedirect(options.next ?? request.get?.('next'), '/reviews')
+    headers.set('Location', `/login?code=required&next=${encodeURIComponent(next)}`)
+
+    return new Response(null, { status: 303, headers })
   }
 
   /*
@@ -440,14 +505,13 @@ async function challenge(request: any, userId: number): Promise<Response> {
   const { issueAuthenticationChallenge } = await import('./PasskeyAction')
   const passkeyOptions = await issueAuthenticationChallenge(userId).catch(() => null)
 
+  headers.set('Content-Type', 'application/json')
+
   return new Response(JSON.stringify({
     error: 'A two-factor code is required.',
     code_required: true,
     passkey_options: passkeyOptions,
-  }), {
-    status: 401,
-    headers: { 'Content-Type': 'application/json', 'Set-Cookie': cookie },
-  })
+  }), { status: 401, headers })
 }
 
 export const CHALLENGE_COOKIE = 'two-factor-challenge'

@@ -2,6 +2,7 @@ import { Action } from '@stacksjs/actions'
 import { schema, isEnumInput } from '@stacksjs/validation'
 import { setSubjectMute } from './muteSubject'
 import { currentUser } from '../Identity/lookup'
+import { refuseAccessToken } from '../Tokens/guard'
 import { MUTE_DURATIONS, muteExpiry } from './settings'
 import { coerced } from '../inputs'
 import { refuse, succeed } from '../Support/forge'
@@ -37,6 +38,13 @@ export default new Action({
   },
 
   async handle(request: RequestInstance) {
+    // No access token, whatever it carries. See `app/Actions/Tokens/guard.ts`:
+    // muting is an account setting, and a narrow token silencing what its owner
+    // hears about is a token hiding its own work.
+    const tokenRefusal = await refuseAccessToken(request, 'An access token cannot change notification settings. Do this from a browser you are signed in to.')
+    if (tokenRefusal)
+      return tokenRefusal
+
     const user = await currentUser(request)
     if (!user)
       return refuse(request, 'Unauthenticated', 401)

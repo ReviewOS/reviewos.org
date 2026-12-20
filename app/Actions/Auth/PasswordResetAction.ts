@@ -30,8 +30,10 @@ export const MIN_PASSWORD = 10
  *
  * Everything the token does is `@stacksjs/auth`'s `passwordResets`: it hashes
  * the token before storing it, expires it, rotates any outstanding one, revokes
- * every session and access token on success, and mails a notice that the
- * password changed. None of that is reimplemented here.
+ * every session and framework token on success, and mails a notice that the
+ * password changed. None of that is reimplemented here. The one addition is
+ * this instance's own `ros_` access tokens, which the framework does not know
+ * about and which are revoked here after it succeeds.
  *
  * `.skipCsrf()` is not used and is not needed - the form is served by this
  * product, so it carries a token like every other form.
@@ -99,6 +101,18 @@ export default new Action({
       return answer(request, 422, { error: result.message ?? 'That reset link is not valid or has expired' })
 
     /*
+     * This instance's own access tokens, which the framework does not know.
+     *
+     * `resetPassword` revokes the framework's sessions and tokens and stops
+     * there: a `ros_` token minted by whoever had the password kept working
+     * after the owner took the account back, which is the case a reset is for.
+     * Revoked rather than deleted, so the audit trail still says which token
+     * did what before the reset, and why it stopped.
+     */
+    if (account)
+      await revokeAccessTokensOf(account.id)
+
+    /*
      * Signed out everywhere, not signed in here. `resetPassword` revokes every
      * session and token, and it should: the usual reason to reset a password is
      * that somebody else may have had it. Handing back a fresh session at the
@@ -111,6 +125,27 @@ export default new Action({
     return answered
   },
 })
+
+/** Every live access token the account holds, revoked and audited one by one. */
+async function revokeAccessTokensOf(userId: number): Promise<void> {
+  const { revokeAccessToken } = await import('../Tokens/issue')
+  const live = await db
+    .selectFrom('access_tokens')
+    .select(['id', 'prefix'])
+    .where('user_id', '=', userId)
+    .whereNull('revoked_at')
+    .execute()
+
+  for (const token of live) {
+    await revokeAccessToken({
+      id: Number(token.id),
+      ownerId: userId,
+      prefix: token.prefix ? String(token.prefix) : null,
+      actorId: userId,
+      reason: 'password reset',
+    })
+  }
+}
 
 /** JSON for a client, a redirect for a browser. The pattern the auth actions share. */
 function answer(request: any, status: number, body: Record<string, unknown>, to?: string): Response {

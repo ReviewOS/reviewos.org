@@ -1,7 +1,7 @@
 import type { OrganizationAbility } from '../../Permissions'
 import type { InstanceAbility } from '../../TokenScopes'
 import type { AuthenticatedToken } from './authenticate'
-import { tokenAllowsInOrganization, tokenAllowsOnInstance, tokenReachesOrganization } from '../../TokenScopes'
+import { tokenAllows, tokenAllowsInOrganization, tokenAllowsOnInstance, tokenReachesOrganization } from '../../TokenScopes'
 import { fineGrainedToken } from '../Repo/authorize'
 import { refuse } from '../Support/forge'
 
@@ -85,6 +85,25 @@ export async function accessTokenAllowsInOrganization(
 
   return tokenReachesOrganization(token.reach, organizationId)
     && tokenAllowsInOrganization(token.grants, ability)
+}
+
+/**
+ * Whether the request may create a repository under its own account.
+ *
+ * A session may. A token may only when it reaches every repository and
+ * carries administration write, the permission GitHub asks for the same act:
+ * a token limited to two repositories, or to reading code, made one more
+ * repository it then could not even see.
+ */
+export async function accessTokenMayCreateRepository(request: RequestInstance): Promise<boolean> {
+  const token = await presentsAccessToken(request)
+  if (!token)
+    return true
+
+  if (token === 'rejected')
+    return false
+
+  return token.reach.selection === 'all' && tokenAllows(token.grants, 'repository:settings')
 }
 
 /** The refusal an organization endpoint sends when the token does not permit it. */

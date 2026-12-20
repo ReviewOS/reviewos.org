@@ -374,7 +374,9 @@ describe('turning it off', () => {
     if (!available)
       return
 
-    const answer = await twoFactor({ operation: 'disable', code: await currentCode(created.secret) })
+    // A recovery code rather than the current one: sign-in already spent this
+    // window's code, and a spent code is refused as a replay.
+    const answer = await twoFactor({ operation: 'disable', code: created.recoveryCodes[2]! })
 
     expect(answer.status).toBe(200)
     expect(isTrue(answer.body?.enabled)).toBe(false)

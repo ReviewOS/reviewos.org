@@ -188,6 +188,16 @@ export default new Action({
       .where('id', '=', Number(held.id))
       .execute()
 
+    // The account's own second factor, before a session exists: a linked
+    // identity proves who somebody is at their PDS, not what this account
+    // asked to be proved here. See `secondFactorChallenge`.
+    const { secondFactorChallenge } = await import('../Auth/LoginAction')
+    const challenged = await secondFactorChallenge(request, Number(held.user_id), {
+      cookies: [clearedCookie(ATPROTO_STATE_COOKIE, isSecureRequest(request))],
+    })
+    if (challenged)
+      return challenged
+
     const { Auth } = await import('@stacksjs/auth')
     const session: any = await Auth.loginUsingId(Number(held.user_id))
 

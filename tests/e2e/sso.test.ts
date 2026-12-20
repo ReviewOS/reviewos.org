@@ -380,7 +380,7 @@ describe('coming back', () => {
 
     const local: any = await db
       .insertInto('users')
-      .values({ handle: `existing${Date.now()}`, name: 'Already Here', email, password: 'x' })
+      .values({ handle: `existing${Date.now()}`, name: 'Already Here', email, password: 'x', email_verified_at: new Date().toISOString() })
       .returning(['id'])
       .executeTakeFirst()
 

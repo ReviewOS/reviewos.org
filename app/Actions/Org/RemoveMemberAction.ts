@@ -3,7 +3,7 @@ import { schema } from '@stacksjs/validation'
 import { auditEvent } from '../../Audit/events'
 import { canInOrganization, wouldOrphanOrganization } from '../../Permissions'
 import { auditFrom } from '../Git/audit'
-import { currentUser, organizationRoleOf } from '../Identity/lookup'
+import { currentUser, organizationMembershipOf, organizationRoleOf } from '../Identity/lookup'
 import { ownersWithin } from './owners'
 import { coerced } from '../inputs'
 import { accessTokenAllowsInOrganization, refuseOrganizationToken } from '../Tokens/guard'
@@ -51,7 +51,7 @@ export default new Action({
     if (!await accessTokenAllowsInOrganization(request, organizationId, 'members:manage'))
       return refuseOrganizationToken(request, 'members:manage')
 
-    const memberRole = await organizationRoleOf(organizationId, memberUserId)
+    const memberRole = await organizationMembershipOf(organizationId, memberUserId)
     if (!memberRole) {
       /*
        * An invitation not yet accepted. The people page offers "Cancel" on

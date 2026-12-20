@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
 import { currentUser } from '../Identity/lookup'
+import { refuseAccessToken } from '../Tokens/guard'
 import { dbTimestamp } from '../Support/sql'
 import { coerced, readFlag } from '../inputs'
 import { refuse } from '../Support/forge'
@@ -44,6 +45,13 @@ export default new Action({
   },
 
   async handle(request: RequestInstance) {
+    // No access token, whatever it carries. See `app/Actions/Tokens/guard.ts`:
+    // the inbox spans every repository the account can see, wider than any
+    // token's reach, and marking it read is its owner's business.
+    const tokenRefusal = await refuseAccessToken(request, 'An access token cannot manage the notification inbox. Do this from a browser you are signed in to.')
+    if (tokenRefusal)
+      return tokenRefusal
+
     const user = await currentUser(request)
     if (!user)
       return refuse(request, 'Unauthenticated', 401)

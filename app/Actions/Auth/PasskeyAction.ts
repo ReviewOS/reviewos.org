@@ -46,9 +46,12 @@ export default new Action({
   method: 'POST',
 
   validations: {
-    operation: { rule: schema.enum(['list', 'options', 'register', 'remove']) },
+    operation: { rule: schema.enum(['list', 'challenge', 'options', 'register', 'remove']) },
     id: { rule: coerced },
     credential: { rule: schema.string() },
+    // The account's existing second factor, for adding or removing a passkey.
+    code: { rule: schema.string() },
+    passkey: { rule: schema.string() },
   },
 
   async handle(request: RequestInstance) {
@@ -74,7 +77,26 @@ export default new Action({
       })
     }
 
+    /*
+     * Authentication options for the caller's own passkeys.
+     *
+     * So an account whose only second factor is a passkey can answer
+     * `confirmSecondFactor` below: removing or adding one asks for an
+     * assertion, and an assertion needs a challenge this server minted.
+     * Harmless to anybody holding only the session - answering it takes the
+     * authenticator.
+     */
+    if (operation === 'challenge')
+      return response.json({ passkey_options: await issueAuthenticationChallenge(user.id) })
+
     if (operation === 'options') {
+      // Adding a factor needs the factor the account already has. Gated here
+      // rather than at `register`, because `register` can only answer a
+      // challenge this leg minted - so no challenge, no registration.
+      const unconfirmed = await confirmSecondFactor(request, user.id)
+      if (unconfirmed)
+        return unconfirmed
+
       const { generateRegistrationOptions } = await import('@stacksjs/auth')
       const existing = await passkeysFor(user.id)
 
@@ -190,6 +212,27 @@ export default new Action({
       return response.json({ error: 'Which passkey?' }, 422)
 
     /*
+     * Removing a second factor needs a second factor.
+     *
+     * Otherwise a session left open on a shared machine is enough to strip
+     * every passkey from the account, and with them the step the next
+     * sign-in would have asked for. Asked only when there is something of
+     * theirs to remove: an id that is not theirs removes nothing either way.
+     */
+    const owned = await db
+      .selectFrom('passkeys')
+      .select(['id'])
+      .where('id', '=', id)
+      .where('user_id', '=', user.id)
+      .executeTakeFirst()
+
+    if (owned) {
+      const unconfirmed = await confirmSecondFactor(request, user.id)
+      if (unconfirmed)
+        return unconfirmed
+    }
+
+    /*
      * Scoped to the caller, so a passkey id guessed or read from somewhere else
      * removes nothing. This is the one destructive operation here and it takes
      * away a second factor, so the `user_id` on the delete is load-bearing.
@@ -213,6 +256,49 @@ export default new Action({
     return response.json({ removed: removed.length > 0 })
   },
 })
+
+/**
+ * The refusal to send when the account has a second factor and this request
+ * did not prove it, or null to carry on.
+ *
+ * Through `guardedSecondFactorCheck`, so these attempts count toward the same
+ * per-account lockout as a sign-in and a TOTP code spent here cannot be spent
+ * again. An account with no factor at all has nothing to prove: its first
+ * passkey is how it gets one.
+ */
+async function confirmSecondFactor(request: RequestInstance, userId: number): Promise<Response | null> {
+  const { guardedSecondFactorCheck, hasSecondFactor } = await import('./LoginAction')
+
+  if (!await hasSecondFactor(userId))
+    return null
+
+  const row = await db
+    .selectFrom('users')
+    .select(['id', 'two_factor_secret'])
+    .where('id', '=', userId)
+    .executeTakeFirst()
+
+  if (!row)
+    return response.json({ error: 'Unauthenticated' }, 401)
+
+  const check = await guardedSecondFactorCheck(
+    { id: Number(row.id), two_factor_secret: row.two_factor_secret },
+    String(request.get('code') ?? ''),
+    request.get('passkey') || undefined,
+  )
+
+  if (check.locked)
+    return response.json({ error: 'Too many wrong codes. Wait fifteen minutes and try again.' }, 429)
+
+  if (!check.ok) {
+    return response.json({
+      error: 'Confirm it is you first: a current code from your authenticator, a recovery code, or one of your passkeys.',
+      second_factor_required: true,
+    }, 403)
+  }
+
+  return null
+}
 
 /**
  * Whether this assertion is a valid second factor for this account.

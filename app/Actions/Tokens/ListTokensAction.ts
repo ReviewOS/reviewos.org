@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions'
 import { tokenState } from '../../TokenScopes'
 import { currentUser } from '../Identity/lookup'
+import { refuseAccessToken } from './guard'
 import { grantsForTokens } from './load'
 import { maskToken } from './secret'
 
@@ -18,6 +19,13 @@ export default new Action({
   method: 'GET',
 
   async handle(request: RequestInstance) {
+    // No access token, whatever it carries. See `app/Actions/Tokens/guard.ts`:
+    // the list is every credential the account holds, and a narrow token
+    // reading it learns what its owner can do and what to ask for next.
+    const tokenRefusal = await refuseAccessToken(request)
+    if (tokenRefusal)
+      return tokenRefusal
+
     const user = await currentUser(request)
     if (!user)
       return response.json({ error: 'Unauthenticated' }, 401)

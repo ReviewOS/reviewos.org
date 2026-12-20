@@ -426,7 +426,17 @@ describe('removing one', () => {
     if (!available)
       return
 
-    const answer = await post('/api/user/passkeys', { operation: 'remove', id: created.credentialId }, created.session)
+    // Removing a second factor takes a second factor, so a stolen session
+    // alone cannot strip the account down to its password.
+    const bare = await post('/api/user/passkeys', { operation: 'remove', id: created.credentialId }, created.session)
+    expect(bare.status).toBe(403)
+
+    const challenged = await post('/api/user/passkeys', { operation: 'challenge' }, created.session)
+    const answer = await post('/api/user/passkeys', {
+      operation: 'remove',
+      id: created.credentialId,
+      passkey: await assertion(challenged.body?.passkey_options),
+    }, created.session)
 
     expect(answer.body?.removed).toBe(true)
 

@@ -32,6 +32,8 @@ const created = {
 }
 
 let available = false
+/** Names the creation tests asked for, so cleanup removes exactly those. */
+const attemptedNames: string[] = []
 let port = 0
 let server: any = null
 
@@ -206,7 +208,30 @@ afterAll(async () => {
       if (repositories.length > 0)
         await db.deleteFrom('repositories').where('id', 'in', repositories).execute()
 
+      // Whatever the creation tests made, should one ever be let through: the
+      // rows by owner and the directories by the exact names the tests chose.
       if (created.userId) {
+        const { repositoryPath } = await import('../../app/Actions/Git/storage')
+        const { rm } = await import('node:fs/promises')
+        for (const name of attemptedNames) {
+          const made = repositoryPath(created.handle, name)
+          if (made.ok)
+            await rm(made.path!, { recursive: true, force: true })
+        }
+        // The owner's directory, only if those were all it held.
+        const owner = repositoryPath(created.handle, 'x')
+        if (owner.ok)
+          await (await import('node:fs/promises')).rmdir((await import('node:path')).dirname(owner.path!)).catch(() => undefined)
+        const made: any[] = await db.selectFrom('repositories').select(['id']).where('owner_type', '=', 'user').where('owner_id', '=', created.userId).execute()
+        for (const row of made) {
+          await db.deleteFrom('repository_labels').where('repository_id', '=', Number(row.id)).execute()
+          await db.deleteFrom('repositories').where('id', '=', Number(row.id)).execute()
+        }
+      }
+
+      if (created.userId) {
+        // Creating a repository subscribes its creator.
+        await db.deleteFrom('notification_subscriptions').where('user_id', '=', created.userId).execute()
         await db.deleteFrom('access_tokens').where('user_id', '=', created.userId).execute()
         await db.deleteFrom('users').where('id', '=', created.userId).execute()
       }
@@ -318,5 +343,51 @@ describe('the reach narrows it', () => {
     )
 
     expect(allowed).toBe(200)
+  })
+})
+
+/*
+ * Creating a repository asked only whether the person behind the token could,
+ * so a token narrowed to one repository, or to reading code, made new ones.
+ */
+describe('creating a repository with a token', () => {
+  async function create(token: string, body: Record<string, unknown>): Promise<number> {
+    const name = String(body.name)
+    attemptedNames.push(name)
+    const answer = await fetch(`http://127.0.0.1:${port}/api/repos`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    return answer.status
+  }
+
+  test('needs a token that reaches every repository', async () => {
+    if (!available)
+      return
+
+    expect(await create(created.narrow, { name: unique('narrow') })).toBe(403)
+  })
+
+  test('and carries administration write', async () => {
+    if (!available)
+      return
+
+    expect(await create(created.wide, { name: unique('wide') })).toBe(403)
+  })
+
+  test('and a default branch git would accept', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    await db.insertInto('access_token_permissions').values({ access_token_id: created.wideId, scope: 'administration', level: 'write' }).execute()
+    try {
+      expect(await create(created.wide, { name: unique('branch'), default_branch: '--orphan' })).toBe(422)
+      expect(await create(created.wide, { name: unique('branch'), default_branch: 'a/../b' })).toBe(422)
+    }
+    finally {
+      await db.deleteFrom('access_token_permissions').where('access_token_id', '=', created.wideId).where('scope', '=', 'administration').execute()
+    }
   })
 })

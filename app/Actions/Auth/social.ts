@@ -115,7 +115,7 @@ export function providerFor(name: unknown): ReturnType<typeof socialProvider> {
 export async function provisionFromSocial(
   provider: string,
   profile: { id: string, nickname: string | null, name: string, email: string | null, emailVerified?: boolean | null, avatar: string | null },
-): Promise<{ userId: number, created: boolean }> {
+): Promise<{ userId: number, created: boolean } | { refused: string }> {
   const issuer = `social:${provider}`
   const subject = String(profile.id)
   const now = dbTimestamp()
@@ -146,16 +146,35 @@ export async function provisionFromSocial(
   // and the old test read that silence as a yes: an address nobody verified
   // was enough to sign in to whichever local account owned it. The
   // framework's own `isVerifiedSocialEmail` draws the line in the same place.
-  const { accountForEmail } = await import('../Identity/emails')
-  const local = email && profile.emailVerified === true
-    ? await accountForEmail(email)
+  //
+  // And only to a local account that verified the address too. Both halves
+  // have to have proved the mailbox: a local row that merely typed it in is
+  // somebody who may have registered the address before its owner arrived,
+  // and linking would hand the owner's provider identity to them.
+  const verifiedAtProvider = profile.emailVerified === true
+  const { verifiedAccountForEmail } = await import('../Identity/emails')
+  const local = email && verifiedAtProvider
+    ? await verifiedAccountForEmail(email)
     : null
 
   let userId = local ? Number(local.id) : 0
   let created = false
 
   if (!userId) {
-    userId = await createAccount(profile, email)
+    /*
+     * A new account is registration, and a closed instance takes none.
+     *
+     * Without this, "Sign in with GitHub" was an open registration endpoint
+     * on an instance whose operator had closed registration - the same
+     * disguise `AtprotoCallbackAction` refuses to wear. A visitor whose
+     * identity is already linked, or whose verified address matches an
+     * account, still signs in: that is not a new account.
+     */
+    const { setting } = await import('../../Ops/settings')
+    if (await setting('registration') === 'closed')
+      return { refused: 'This instance is not accepting new accounts. Ask an administrator for an invitation, or sign in with an account you already have.' }
+
+    userId = await createAccount(profile, verifiedAtProvider ? email : '')
     created = true
   }
 
@@ -187,13 +206,21 @@ async function createAccount(
 
   const { createAccountWithEmail, emailIsTaken } = await import('../Identity/emails')
   const taken = email ? await emailIsTaken(email) : false
+  const usable = Boolean(email) && !taken
   const inserted = await createAccountWithEmail({
       handle,
       name: profile.name || handle,
       // A provider that asserts no address still gets an account. The column
       // is unique, so the placeholder is namespaced by the handle rather than
       // left empty, which would collide on the second such sign-in.
-      email: email && !taken ? email : `${handle}@users.noreply.reviewos.org`,
+      //
+      // `email` arrives empty unless the provider verified it. An unverified
+      // address written here would reserve it - nobody else could register
+      // it - on the strength of a string typed into a profile at the provider.
+      email: usable ? email : `${handle}@users.noreply.reviewos.org`,
+      // The provider proved the mailbox, which is the same proof the
+      // verification link asks for, so the address is recorded as verified.
+      email_verified_at: usable ? dbTimestamp() : null,
       password: crypto.randomUUID(),
       avatar_url: profile.avatar ?? null,
       created_at: dbTimestamp(),

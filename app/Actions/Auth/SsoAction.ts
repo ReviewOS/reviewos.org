@@ -127,6 +127,21 @@ async function finish(request: any, config: ReturnType<typeof ssoConfig> & objec
   const claims = await verifyIdToken(idToken, config, endpoints, handshake.nonce)
   const provisioned = await provisionFromClaims(claims, endpoints.issuer)
 
+  /*
+   * The account's own second factor, before a session exists.
+   *
+   * The provider's sign-in is the provider's policy; a factor somebody turned
+   * on here is theirs, and an identity provider that federates without one
+   * must not be the way round it. The handshake is spent either way.
+   */
+  const { secondFactorChallenge } = await import('./LoginAction')
+  const challenged = await secondFactorChallenge(request, provisioned.userId, {
+    next: handshake.next,
+    cookies: [clearedCookie(HANDSHAKE_COOKIE, isSecureRequest(request))],
+  })
+  if (challenged)
+    return challenged
+
   const { Auth } = await import('@stacksjs/auth')
   const issued: any = await Auth.loginUsingId(provisioned.userId, {
     userAgent: String(request?.headers?.get?.('user-agent') ?? '') || null,

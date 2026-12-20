@@ -660,3 +660,5 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] Attachments honour fine-grained tokens, uploads read the framework's file shape, and uploads are capped per request and per hour
 - [x] MCP tool calls reach the API in-process rather than fetching an origin built from the Host header (SSRF)
 - [x] The pull request answer's ETag covers the whole row and every review, so a client polling for an approval sees it arrive
+- [x] Access tokens cannot read the notification inbox, the dashboard feed or the token list, or change notification settings and push subscriptions; the review queue answers a token with only the pull requests in repositories it reaches and may read
+- [x] Creating a repository with a token needs one that reaches every repository and carries administration write, or for an organization the token's `repositories:create`; the default branch must be a name git accepts

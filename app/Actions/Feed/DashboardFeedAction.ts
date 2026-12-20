@@ -1,5 +1,6 @@
 import { Action } from '@stacksjs/actions'
 import { currentUser } from '../Identity/lookup'
+import { refuseAccessToken } from '../Tokens/guard'
 import { dashboardFeed, withHandles } from './read'
 import { coerced } from '../inputs'
 
@@ -31,6 +32,13 @@ export default new Action({
   },
 
   async handle(request: RequestInstance) {
+    // No access token, whatever it carries. See `app/Actions/Tokens/guard.ts`:
+    // the feed covers every repository the account can see, and a token reaching
+    // one repository would read activity in all of them.
+    const tokenRefusal = await refuseAccessToken(request, 'An access token cannot read the dashboard feed. It spans every repository the account can see, which is wider than any token\'s reach. Read it from a browser you are signed in to.')
+    if (tokenRefusal)
+      return tokenRefusal
+
     const user = await currentUser(request)
     if (!user)
       return response.json({ error: 'Unauthenticated' }, 401)

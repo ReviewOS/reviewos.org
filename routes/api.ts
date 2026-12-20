@@ -355,7 +355,10 @@ route.post('/user/sessions', 'Actions/Auth/SessionsAction').middleware('auth')
  * id - an endpoint that could turn off somebody else's second factor does not
  * exist here to be forgotten.
  */
-route.post('/user/two-factor', 'Actions/Auth/TwoFactorAction').middleware('auth')
+// Throttled because `disable` and `recovery-codes` check a code: the per-account
+// lockout in `guardedSecondFactor` bounds guesses at one account, and this
+// bounds one caller. Its own limit, so its own bucket.
+route.post('/user/two-factor', 'Actions/Auth/TwoFactorAction').middleware('auth').middleware('throttle:30,10m')
 
 /*
  * Single sign-on, both legs on one route.
@@ -376,7 +379,9 @@ route.get('/auth/sso', 'Actions/Auth/SsoAction')
  * here acts on the caller - an endpoint that could remove somebody else's
  * passkey would be an endpoint that removes a second factor.
  */
-route.post('/user/passkeys', 'Actions/Auth/PasskeyAction').middleware('auth')
+// Throttled for the same reason as two-factor: adding or removing a passkey
+// now checks the account's second factor.
+route.post('/user/passkeys', 'Actions/Auth/PasskeyAction').middleware('auth').middleware('throttle:40,10m')
 
 /*
  * Your own credential for an upstream forge, which is what makes write-through

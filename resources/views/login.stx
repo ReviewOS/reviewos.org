@@ -66,6 +66,19 @@ const next = safeRedirect(search.next, '/reviews')
 // Already signed in: say so rather than offering a form that would replace one
 // session with the same session.
 const alreadyIn = Boolean(viewer)
+
+/*
+ * The second step of a sign-in, when the account has a second factor.
+ *
+ * `LoginAction` answers a correct password from such an account with a signed
+ * challenge cookie and a redirect here carrying `code=required`. This page
+ * used to render the email and password form again, with nowhere to type the
+ * code, so nobody who had turned two-factor on could sign in from a browser.
+ * Social, single sign-on and AT Protocol sign-ins arrive here the same way.
+ * The second post carries the code and the cookie and deliberately no
+ * password: the challenge is what remembers the password was right.
+ */
+const needsCode = String(search.code ?? '') === 'required'
 </script>
 
 @layout('app')
@@ -98,6 +111,23 @@ const alreadyIn = Boolean(viewer)
           <p class="auth-notice" role="status">{{ notice }}</p>
         @endif
 
+        @if (needsCode)
+        <form method="post" action="/api/auth/login" class="auth-form">
+          <CsrfField />
+          <input type="hidden" name="next" value="{{ next }}">
+
+          <p class="auth-line muted">One more step. Enter the six-digit code from your authenticator app, or one of your recovery codes.</p>
+
+          <label class="field-label" for="code">Code</label>
+          <input id="code" class="field-input" type="text" name="code" required autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="32" autofocus>
+
+          <div class="field-actions">
+            <button type="submit" class="btn btn-primary" data-busy-label="Checking...">Continue</button>
+          </div>
+        </form>
+
+        <p class="auth-line muted">Not you, or took too long? <a href="/login">Start again</a>.</p>
+        @else
         <form method="post" action="/api/auth/login" class="auth-form">
           <CsrfField />
           <input type="hidden" name="next" value="{{ next }}">
@@ -124,6 +154,7 @@ const alreadyIn = Boolean(viewer)
             cannot get in" - are asked by different people. --}}
         <p class="auth-line muted">No account? <a href="/register">Create one</a>.</p>
         <p class="auth-line muted">Forgotten your password? <a href="/forgot-password">Reset it</a>.</p>
+        @endif
       @endif
     </div>
   </div>

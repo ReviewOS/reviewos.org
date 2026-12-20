@@ -316,6 +316,37 @@ export async function viewerFromCookies(
  * about what somebody may do.
  */
 export async function organizationRoleOf(organizationId: number, userId: number): Promise<'owner' | 'admin' | 'member' | null> {
+  const role = await organizationMembershipOf(organizationId, userId)
+
+  /*
+   * **An organization that requires a second factor withholds the role from
+   * somebody without one.**
+   *
+   * `permissionOn` already did this for repositories, so a member without
+   * two-factor could not push - and could still invite people, change roles,
+   * mint organization tokens, edit teams and delete the organization, because
+   * every one of those asks here. The requirement is "nobody acts for this
+   * organization without a second factor", and the management half was the
+   * half left open. Withheld rather than refused at sign-in, as the model
+   * says, so the account settings where the factor is turned on stay
+   * reachable.
+   */
+  if (role && !await satisfiesOrganizationFactor(organizationId, userId))
+    return null
+
+  return role
+}
+
+/**
+ * Whether somebody is an accepted member, whatever their second factor.
+ *
+ * For the callers asking "is this person in the organization" about somebody
+ * *else* - removing a member, changing their role, refusing a duplicate
+ * invitation - rather than "may this person act". A member without the
+ * required factor is still a member: an owner must be able to remove them,
+ * and inviting them again must not write a second row.
+ */
+export async function organizationMembershipOf(organizationId: number, userId: number): Promise<'owner' | 'admin' | 'member' | null> {
   const row = await db
     .selectFrom('org_members')
     .select(['role', 'joined_at'])
@@ -327,6 +358,51 @@ export async function organizationRoleOf(organizationId: number, userId: number)
     return null
 
   return (row.role as 'owner' | 'admin' | 'member' | undefined) ?? null
+}
+
+/**
+ * Whether this person meets the organization's second-factor requirement.
+ *
+ * Either factor counts. A passkey is the stronger of the two, and an account
+ * whose only factor is a passkey is asked for it at every sign-in, so
+ * refusing it here would push people from the better factor to the weaker
+ * one to satisfy a policy about having one.
+ *
+ * A read error counts as satisfied, as in `holdsRequiredFactor`: this is a
+ * policy on top of an authenticated person, and failing closed on a transient
+ * fault would take a whole organization's management away.
+ */
+export async function satisfiesOrganizationFactor(organizationId: number, userId: number): Promise<boolean> {
+  try {
+    const organization = await db
+      .selectFrom('organizations')
+      .select(['require_two_factor'])
+      .where('id', '=', organizationId)
+      .executeTakeFirst()
+
+    if (!organization?.require_two_factor)
+      return true
+
+    const user = await db
+      .selectFrom('users')
+      .select(['two_factor_enabled'])
+      .where('id', '=', userId)
+      .executeTakeFirst()
+
+    if (user?.two_factor_enabled)
+      return true
+
+    const passkey = await db
+      .selectFrom('passkeys')
+      .select(['id'])
+      .where('user_id', '=', userId)
+      .executeTakeFirst()
+
+    return Boolean(passkey)
+  }
+  catch {
+    return true
+  }
 }
 
 /**

@@ -3,7 +3,8 @@ import { schema } from '@stacksjs/validation'
 import { auditEvent } from '../../Audit/events'
 import { auditFrom } from '../Git/audit'
 import { currentUser } from '../Identity/lookup'
-import { issueRecoveryCodes, remainingRecoveryCodes, verifySecondFactor } from './twoFactor'
+import { issueRecoveryCodes, remainingRecoveryCodes } from './twoFactor'
+import { guardedSecondFactorCheck } from './LoginAction'
 import { refuseAccessToken } from '../Tokens/guard'
 
 /**
@@ -150,8 +151,15 @@ export default new Action({
        *
        * A recovery code works here, because somebody whose phone is gone is
        * precisely who needs to turn it off.
+       *
+       * Through the sign-in guard, not around it. Checked bare, this was the
+       * one place a stolen session could guess codes with no lockout, and a
+       * code read over a shoulder could be spent here after it signed in.
        */
-      const check = await verifySecondFactor(row, String(request.get('code') ?? ''))
+      const check = await guardedSecondFactorCheck(row, String(request.get('code') ?? ''))
+
+      if (check.locked)
+        return response.json({ error: LOCKED_MESSAGE }, 429)
 
       if (!check.ok)
         return response.json({ error: 'Enter a current code, or one of your recovery codes.' }, 422)
@@ -183,8 +191,14 @@ export default new Action({
     if (!enabled)
       return response.json({ error: 'Two-factor is not on, so there is nothing to recover.' }, 409)
 
-    // Reissuing needs the factor too, for the same reason disabling does.
-    if (!(await verifySecondFactor(row, String(request.get('code') ?? ''))).ok)
+    // Reissuing needs the factor too, for the same reason disabling does, and
+    // through the same guard.
+    const reissue = await guardedSecondFactorCheck(row, String(request.get('code') ?? ''))
+
+    if (reissue.locked)
+      return response.json({ error: LOCKED_MESSAGE }, 429)
+
+    if (!reissue.ok)
       return response.json({ error: 'Enter a current code, or one of your recovery codes.' }, 422)
 
     const codes = await issueRecoveryCodes(user.id)
@@ -202,6 +216,8 @@ export default new Action({
     })
   },
 })
+
+const LOCKED_MESSAGE = 'Too many wrong codes. Wait fifteen minutes and try again.'
 
 /**
  * What the authenticator app should call this instance.

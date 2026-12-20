@@ -1,5 +1,6 @@
 import { Action } from '@stacksjs/actions'
 import { currentUser } from '../Identity/lookup'
+import { refuseAccessToken } from '../Tokens/guard'
 import { pushToUser } from './push'
 import { pushIsConfigured } from './vapid'
 
@@ -30,6 +31,13 @@ export default new Action({
   method: 'POST',
 
   async handle(request: RequestInstance) {
+    // No access token, whatever it carries. See `app/Actions/Tokens/guard.ts`:
+    // it sends to every device the account subscribed, which is the account's
+    // business rather than any token's.
+    const tokenRefusal = await refuseAccessToken(request)
+    if (tokenRefusal)
+      return tokenRefusal
+
     const user = await currentUser(request)
     if (!user)
       return response.json({ error: 'Unauthenticated' }, 401)

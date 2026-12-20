@@ -1,5 +1,9 @@
+import type { AuthenticatedToken } from '../Tokens/authenticate'
+import type { QueueEntry } from './queue'
 import { Action } from '@stacksjs/actions'
+import { tokenAllows, tokenReaches } from '../../TokenScopes'
 import { currentUser } from '../Identity/lookup'
+import { presentsAccessToken } from '../Tokens/guard'
 import { reviewQueue, waitingReason } from './queue'
 
 /**
@@ -40,7 +44,26 @@ export default new Action({
      * a broken sort rather than as two `Date.now()` calls.
      */
     const now = Date.now()
-    const { waitingOnYou, waitingOnOthers } = await reviewQueue(user.id, now)
+    const queue = await reviewQueue(user.id, now)
+
+    /*
+     * Narrowed to the token's reach, when a token asked.
+     *
+     * The MCP server's `review_queue` tool calls this with the agent's token,
+     * and the queue is built from everything the *account* can see - so a
+     * token issued for one repository read titles, authors and ages from
+     * every repository its owner reviews in. Filtered rather than refused,
+     * because "what should I look at in the repositories I was given" is
+     * exactly the question an agent holding a narrow token should be able to
+     * ask. The same two checks `authorizeRepository` applies to reading one
+     * pull request: the repository is in reach, and the token may read it.
+     */
+    const token = await presentsAccessToken(request)
+    if (token === 'rejected')
+      return response.json({ error: 'Unauthenticated' }, 401)
+
+    const waitingOnYou = token ? await withinReach(queue.waitingOnYou, token) : queue.waitingOnYou
+    const waitingOnOthers = token ? await withinReach(queue.waitingOnOthers, token) : queue.waitingOnOthers
 
     const describe = (entry: Awaited<ReturnType<typeof reviewQueue>>['waitingOnYou'][number]) => ({
       ...entry,
@@ -65,3 +88,26 @@ export default new Action({
     })
   },
 })
+
+/** The entries whose repository this token reaches and may read. */
+async function withinReach(entries: readonly QueueEntry[], token: AuthenticatedToken): Promise<QueueEntry[]> {
+  if (entries.length === 0 || !tokenAllows(token.grants, 'repository:read'))
+    return []
+
+  const rows: any[] = await db
+    .selectFrom('pull_requests')
+    .innerJoin('repositories', 'repositories.id', '=', 'pull_requests.repository_id')
+    .select(['pull_requests.id as pull_request_id', 'repositories.id as id', 'repositories.owner_type as owner_type', 'repositories.owner_id as owner_id'])
+    .where('pull_requests.id', 'in', entries.map(entry => entry.pullRequestId))
+    .execute()
+
+  const reachable = new Set(rows
+    .filter(row => tokenReaches(token.reach, {
+      id: Number(row.id),
+      owner_type: String(row.owner_type) === 'organization' ? 'organization' : 'user',
+      owner_id: Number(row.owner_id),
+    }))
+    .map(row => Number(row.pull_request_id)))
+
+  return entries.filter(entry => reachable.has(entry.pullRequestId))
+}

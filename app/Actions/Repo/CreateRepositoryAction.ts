@@ -15,6 +15,8 @@ import { scaffoldFiles } from './scaffold'
 import { recordSize } from './size'
 import { coerced, readFlag } from '../inputs'
 import { refuse } from '../Support/forge'
+import { isValidRefName } from '../Git/push'
+import { accessTokenAllowsInOrganization, accessTokenMayCreateRepository, refuseOrganizationToken } from '../Tokens/guard'
 
 /**
  * Create a repository: the row and the bare repository on disk.
@@ -64,9 +66,18 @@ export default new Action({
       const role = await organizationRoleOf(owner.id, user.id)
       if (!canInOrganization(role, 'repositories:create'))
         return refuse(request, 'Forbidden', 403)
+
+      // The member may; the token they sent has to as well. A token narrowed
+      // to one repository, or to another organization, created repositories
+      // here because only the person behind it was asked.
+      if (!await accessTokenAllowsInOrganization(request, owner.id, 'repositories:create'))
+        return refuseOrganizationToken(request, 'repositories:create')
     }
     else if (owner.id !== user.id) {
       return refuse(request, 'Forbidden', 403)
+    }
+    else if (!await accessTokenMayCreateRepository(request)) {
+      return refuse(request, 'Creating a repository with a token needs one that reaches every repository and carries administration write', 403)
     }
 
     /*
@@ -125,7 +136,15 @@ export default new Action({
     if (!isEnumInput(visibility, ['public', 'private', 'internal']))
       return refuse(request, 'Unknown visibility', 422)
 
-    const defaultBranch = String(request.get('default_branch') ?? 'main')
+    /*
+     * A branch name git would accept, checked before it reaches `git init` and
+     * the row. It went in unchecked, so `../x` or `--orphan` became a default
+     * branch the clone, the browser and every merge then had to cope with.
+     */
+    const defaultBranch = String(request.get('default_branch') ?? '').trim() || 'main'
+
+    if (defaultBranch.startsWith('-') || !isValidRefName(`refs/heads/${defaultBranch}`))
+      return refuse(request, 'That default branch is not a name git accepts', 422)
 
     const created = await db
       .insertInto('repositories')
