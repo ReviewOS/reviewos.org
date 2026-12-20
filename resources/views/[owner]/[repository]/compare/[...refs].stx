@@ -43,8 +43,11 @@ const request = repoRow ? parseCompareRefs(refsRaw, String(repoRow.default_branc
 
 const onDisk = repositoryPath(owner, repositoryName)
 
+// No file list: this page draws its files from the patch below, and listing
+// them here as well ran a second rename-detecting diff over the same range for
+// an answer the page never read.
 const comparison = repoRow && request && onDisk.ok && onDisk.path
-  ? await compareRefs(onDisk.path, request.base, request.head)
+  ? await compareRefs(onDisk.path, request.base, request.head, 100, { files: false })
   : null
 
 /*

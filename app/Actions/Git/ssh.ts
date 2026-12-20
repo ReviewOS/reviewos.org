@@ -34,7 +34,7 @@ import { db } from '@stacksjs/database'
 import { fingerprintOf, generateHostKey, parsePrivateKey, parsePublicKey, serve } from '@stacksjs/ts-ssh'
 import { deployKeyFor, deployKeyMay, markDeployKeyUsed } from '../Keys/deploy'
 import { findRepositoryByPath, mayUseService, servablePathFor } from './access'
-import { gitEnvironment, serviceArgs } from './git'
+import { gitEnvironment, killGitTree, serviceArgs } from './git'
 import { acquireGitSlot } from './semaphore'
 import { repositoryPath } from './storage'
 
@@ -366,7 +366,16 @@ async function runGitCommand(command: Command, report: (error: unknown) => void)
       // header; here there is no header and the key is the identity.
       REVIEWOS_ACTOR_ID: userId === null ? '' : String(userId),
     }),
+    // Its own process group, so a kill reaches `pack-objects` and
+    // `index-pack` as well as the service that started them.
+    detached: process.platform !== 'win32',
   })
+
+  // Channel data that arrives after git has gone - a push still streaming
+  // when the service refused it - is written into a closed pipe, and the
+  // EPIPE comes back as an `error` on stdin. Unlistened, that is an uncaught
+  // exception in the process serving every other SSH session.
+  child.stdin.on('error', () => undefined)
 
   /*
    * The push direction, bounded. `ts-ssh` pushes channel data through a
@@ -385,7 +394,7 @@ async function runGitCommand(command: Command, report: (error: unknown) => void)
 
     if (child.stdin.writableLength > STDIN_WATERMARK) {
       command.writeStderr('The push arrived faster than the server could take it. Try again.\n')
-      child.kill('SIGKILL')
+      killGitTree(child)
       command.exit(1)
     }
   })
@@ -395,8 +404,12 @@ async function runGitCommand(command: Command, report: (error: unknown) => void)
   child.stderr.on('data', chunk => command.writeStderr(new Uint8Array(chunk)))
 
   // Released at exit too: see `spawnGitLimited` for the slot that leaked
-  // when only `close` released it.
-  child.on('exit', () => releaseSlot())
+  // when only `close` released it - and, as there, the rest of the group is
+  // swept first so a helper the leader left behind does not outlive the slot.
+  child.on('exit', () => {
+    killGitTree(child)
+    releaseSlot()
+  })
   child.on('error', (error) => {
     releaseSlot()
     report(error)

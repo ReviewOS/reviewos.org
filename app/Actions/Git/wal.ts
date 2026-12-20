@@ -35,7 +35,7 @@
 import type { RefUpdate } from './push'
 import { db } from '@stacksjs/database'
 import { blobStore } from './blobs'
-import { runGit, spawnGitLimited } from './git'
+import { killGitTree, runGit, spawnGitLimited } from './git'
 import type { QuarantineEnv } from './scan'
 
 /** One ref's movement, as the log records it. */
@@ -233,7 +233,10 @@ async function writeBundle(input: RecordPushInput, sequence: number): Promise<{ 
     if (!child)
       return null
 
-    const timer = setTimeout(() => child.kill('SIGKILL'), BUNDLE_TIMEOUT_MS)
+    // The whole group: `bundle create` packs through `pack-objects`, and a
+    // timeout that killed only the leader left the packer writing a bundle
+    // nobody would store.
+    const timer = setTimeout(() => killGitTree(child), BUNDLE_TIMEOUT_MS)
 
     /*
      * The exit promise is created *before* stdout is consumed, and that

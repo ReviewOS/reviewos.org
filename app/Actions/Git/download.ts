@@ -138,16 +138,28 @@ export function slugForFilename(value: string): string {
  *
  * Keyed on the commit and the format, which is what makes this a cache with no
  * invalidation: an archive of a commit cannot change, because a commit cannot.
- * A ref is deliberately *not* part of the key - two branches at the same commit
- * are the same bytes - and the ref only ever reaches the filename.
+ *
+ * **And on the repository and the archive prefix**, because the bytes are not
+ * the commit alone. Every entry sits under `archivePrefix(name, ref)`, so the
+ * repository's name and the ref are inside the archive. Keyed on the commit
+ * only, the first archive built for a commit was served to everybody after:
+ * `v1.0` unpacked into `widgets-main/`, and a public fork sharing a commit
+ * with a private repository handed out the private repository's name in
+ * every path of the download. The prefix goes in hashed, because a ref may
+ * hold characters a blob key may not; the repository id scopes it, so no
+ * cached archive is ever read across repositories.
  */
-export function archiveCacheKey(commit: string, format: ArchiveFormat): string {
+export function archiveCacheKey(commit: string, format: ArchiveFormat, scope: { repositoryId: number, prefix: string }): string {
   const clean = String(commit ?? '').trim().toLowerCase()
 
   if (!/^[0-9a-f]{40}$/.test(clean))
     throw new Error('An archive is cached against a full commit sha')
 
-  const suffix = format === 'zip' ? 'zip' : 'tar-gz'
+  if (!Number.isSafeInteger(scope.repositoryId) || scope.repositoryId <= 0)
+    throw new Error('An archive is cached against a repository')
 
-  return `archives/${clean.slice(0, 2)}/${clean.slice(2, 4)}/${clean}.${suffix}`
+  const suffix = format === 'zip' ? 'zip' : 'tar-gz'
+  const prefix = new Bun.CryptoHasher('sha256').update(scope.prefix).digest('hex').slice(0, 16)
+
+  return `archives/${scope.repositoryId}/${clean.slice(0, 2)}/${clean.slice(2, 4)}/${clean}.${prefix}.${suffix}`
 }

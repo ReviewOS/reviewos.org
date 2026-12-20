@@ -4,7 +4,8 @@ import { mkdir, rename } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { auditEvent } from '../../Audit/events'
 import { auditFrom } from '../Git/audit'
-import { runGit } from '../Git/git'
+import { isSafeRef, runGit } from '../Git/git'
+import { lfsPrefix, relocateLfsObjects } from '../Git/lfs'
 import { repositoryPath } from '../Git/storage'
 import { authorizeRepository } from './authorize'
 import { allowedWhileArchived, decideSettings } from './settings'
@@ -23,7 +24,8 @@ import { refuse, succeed } from '../Support/forge'
  * row is untouched and the repository still works under its old name, which is
  * a repository that is fine. The other order gives a row pointing at a
  * directory that is not there, which is a repository nobody can clone and
- * nobody can find to fix.
+ * nobody can find to fix. Every check that can refuse runs before the move,
+ * and anything that fails after it moves the directory back.
  */
 export default new Action({
   name: 'UpdateSettings',
@@ -84,6 +86,34 @@ export default new Action({
       return refuse(request, 'This repository is archived. Unarchive it first.', 409)
 
     const changes = { ...decision.changes }
+    const current = repositoryPath(owner, String(repository.name))
+
+    /*
+     * Everything that can refuse runs before anything moves.
+     *
+     * The default-branch check used to run after the rename, so a 422 for a
+     * branch that does not exist answered with the directory already under
+     * its new name and the row still under its old one - the split this
+     * endpoint exists to prevent, produced by a typo in an unrelated field.
+     * The branch is checked in the repository as it is now, since a rename
+     * does not change what branches it has.
+     *
+     * `show-ref --verify` rather than `rev-parse --verify`: rev-parse resolves
+     * revision expressions, so `main^0` "existed" and was stored as a branch
+     * name. show-ref takes a ref name and nothing else.
+     */
+    if (changes.default_branch) {
+      const branch = String(changes.default_branch)
+
+      if (!current.ok || !isSafeRef(branch))
+        return refuse(request, 'That branch name cannot be used', 422)
+
+      const exists = await runGit(current.path!, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])
+      if (!exists.ok)
+        return refuse(request, `This repository has no branch called ${branch}`, 422)
+    }
+
+    let renamed: { from: string, to: string } | null = null
 
     if (decision.renamedFrom) {
       const to = repositoryPath(owner, String(changes.name))
@@ -111,26 +141,49 @@ export default new Action({
         return refuse(request, `Could not rename the repository: ${error}`, 500)
       }
 
+      renamed = { from: from.path!, to: to.path! }
       changes.disk_path = to.relative
     }
 
-    // The default branch has to exist, or every clone checks out nothing and
-    // the repository page shows an empty tree. Set on HEAD as well as on the
-    // row, because HEAD is what a clone reads.
-    if (changes.default_branch) {
-      const path = repositoryPath(owner, String(changes.name ?? repository.name))
-      const branch = String(changes.default_branch)
+    // Anything that fails from here puts the directory back, so the row and
+    // the disk still agree on the name whichever way the request ends.
+    const rollBack = async (): Promise<void> => {
+      if (renamed)
+        await rename(renamed.to, renamed.from).catch(() => undefined)
+    }
 
-      if (path.ok) {
-        const exists = await runGit(path.path!, ['rev-parse', '--verify', `refs/heads/${branch}`])
-        if (!exists.ok)
-          return refuse(request, `This repository has no branch called ${branch}`, 422)
+    // HEAD as well as the row, because HEAD is what a clone reads. Its result
+    // is checked: ignoring it stored a default branch that clones never saw.
+    let previousHead: string | null = null
+    const livePath = renamed?.to ?? current.path
 
-        await runGit(path.path!, ['symbolic-ref', 'HEAD', `refs/heads/${branch}`])
+    if (changes.default_branch && livePath) {
+      const head = await runGit(livePath, ['symbolic-ref', '--quiet', 'HEAD'])
+      previousHead = head.ok ? head.stdout.trim() || null : null
+
+      const set = await runGit(livePath, ['symbolic-ref', 'HEAD', `refs/heads/${String(changes.default_branch)}`])
+      if (!set.ok) {
+        await rollBack()
+        return refuse(request, 'Could not change the default branch. Nothing was changed.', 500)
       }
     }
 
-    await db.updateTable('repositories').set(changes).where('id', '=', Number(repository.id)).execute()
+    try {
+      await db.updateTable('repositories').set(changes).where('id', '=', Number(repository.id)).execute()
+    }
+    catch (error) {
+      if (previousHead && livePath)
+        await runGit(livePath, ['symbolic-ref', 'HEAD', previousHead]).catch(() => undefined)
+      await rollBack()
+      return refuse(request, `Could not save the settings: ${error}`, 500)
+    }
+
+    // Large files follow the rename. They are keyed by owner and name, so left
+    // where they were every pointer in the renamed repository would resolve to
+    // nothing - and a new repository taking the old name would inherit them.
+    // After the row, because until then the old name is still the real one.
+    if (decision.renamedFrom)
+      await relocateLfsObjects(lfsPrefix(owner, decision.renamedFrom), lfsPrefix(owner, String(changes.name))).catch(() => undefined)
 
     /*
      * Visibility, and only visibility, out of everything this endpoint can

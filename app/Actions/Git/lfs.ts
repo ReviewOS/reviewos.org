@@ -46,7 +46,7 @@ export interface LfsObjectStoreOptions {
  * finds every one of them exactly where it left them.
  */
 export function blobObjectStore(owner: string, name: string, options: LfsObjectStoreOptions = {}): ObjectStoreLike {
-  const prefix = `lfs/${owner.toLowerCase()}/${stripGitSuffix(name).toLowerCase()}`
+  const prefix = lfsPrefix(owner, name)
   const keyFor = (oid: string): string => `${prefix}/${oid.slice(0, 2)}/${oid.slice(2, 4)}/${oid}`
   const policy = normalizeMalwarePolicy(options.policy)
 
@@ -162,6 +162,79 @@ export function storeFor(owner: string, name: string): ObjectStore {
 /** The path an object would have, for anything that needs to look. */
 export function storeRoot(owner: string, name: string): string {
   return resolve(frameworkPath.storagePath('lfs'), owner.toLowerCase(), stripGitSuffix(name).toLowerCase())
+}
+
+/**
+ * The blob-store prefix one repository's LFS objects live under.
+ *
+ * Keyed by owner and name, which is why anything that changes either has to
+ * move the objects with the repository: see `relocateLfsObjects`.
+ */
+export function lfsPrefix(owner: string, name: string): string {
+  return `lfs/${owner.toLowerCase()}/${stripGitSuffix(name).toLowerCase()}`
+}
+
+/** Where a deleted repository's LFS objects are kept, beside its retired bare repository. */
+export function retiredLfsPrefix(owner: string, name: string, now: number): string {
+  return `lfs-deleted/${owner.toLowerCase()}/${stripGitSuffix(name).toLowerCase()}.${now}`
+}
+
+/**
+ * Move every LFS object under one prefix to another.
+ *
+ * The objects are keyed by the repository's owner and name, and nothing that
+ * changed either touched them. A rename or a transfer moved the bare
+ * repository and left its large files behind, so every pointer in it resolved
+ * to a missing object; a delete left them in place, so the next repository
+ * created with that name inherited them - a stranger's files, served as its
+ * own. Keying by repository id would end both, and would also mean migrating
+ * every existing object's key; moving them is the change that needs no
+ * migration.
+ *
+ * Content-addressed, so an object already at the destination is the same
+ * bytes and the source copy is simply dropped. A driver that can rename
+ * (`move`) does; anything else copies and then deletes, so no object is ever
+ * in neither place. Returns how many could not be moved, for the caller to
+ * report; one failed object does not stop the rest.
+ */
+export async function relocateLfsObjects(fromPrefix: string, toPrefix: string): Promise<{ moved: number, failed: number }> {
+  if (fromPrefix === toPrefix)
+    return { moved: 0, failed: 0 }
+
+  const store = await blobStore()
+  const listed = await store.list(fromPrefix)
+  let moved = 0
+  let failed = 0
+
+  for (const { key } of listed) {
+    if (!key.startsWith(`${fromPrefix}/`))
+      continue
+
+    const target = `${toPrefix}${key.slice(fromPrefix.length)}`
+
+    try {
+      if (await store.stat(target)) {
+        await store.delete(key)
+      }
+      else if (store.move) {
+        await store.move(key, target)
+      }
+      else {
+        const body = await store.get(key)
+        if (!body)
+          continue
+        await store.put(target, body)
+        await store.delete(key)
+      }
+
+      moved += 1
+    }
+    catch {
+      failed += 1
+    }
+  }
+
+  return { moved, failed }
 }
 
 /** `repo.git` and `repo` name the same repository over the wire. */

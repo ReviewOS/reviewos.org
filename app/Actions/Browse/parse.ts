@@ -267,6 +267,67 @@ export function mergeChangeStatus(
   return merged
 }
 
+/**
+ * Read `git diff -z --raw --numstat`: both listings from one diff.
+ *
+ * Asking for them separately ran the same rename-detecting diff twice, and
+ * rename detection is the expensive part of a diff. One pass prints the raw
+ * records first and the numstat records after:
+ *
+ *     ":100644 100644 <a> <b> M\0path\0"            a raw change
+ *     ":100644 100644 <a> <b> R086\0old\0new\0"     a raw rename or copy
+ *     "12\t3\tpath\0" / "12\t3\t\0old\0new\0"        numstat, as `parseNumstat`
+ *
+ * A raw record starts with `:` and its status is the last field; the path
+ * records after a header are consumed by index, never inspected, so a file
+ * whose name starts with a colon is still a path.
+ */
+export function parseRawNumstat(stdout: string): ChangedFile[] {
+  const records = stdout.split('\0')
+  const statuses: Array<{ path: string, from: string | null, status: ChangedFile['status'] }> = []
+  const numstat: string[] = []
+
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index]
+    if (!record)
+      continue
+
+    if (record.startsWith(':')) {
+      const code = record.slice(record.lastIndexOf(' ') + 1)
+      const letter = code[0] ?? ''
+      const status = STATUS_LETTERS[letter] ?? 'unknown'
+
+      if (letter === 'R' || letter === 'C') {
+        const from = records[index + 1] ?? ''
+        const path = records[index + 2] ?? ''
+        index += 2
+        if (path)
+          statuses.push({ path, from: from || null, status })
+        continue
+      }
+
+      const path = records[index + 1] ?? ''
+      index += 1
+      if (path)
+        statuses.push({ path, from: null, status })
+      continue
+    }
+
+    // A numstat record, and for a rename its two path records with it, handed
+    // to the parser that already knows that shape.
+    const secondTab = record.indexOf('\t', record.indexOf('\t') + 1)
+    if (secondTab !== -1 && secondTab === record.length - 1) {
+      numstat.push(record, records[index + 1] ?? '', records[index + 2] ?? '')
+      index += 2
+      continue
+    }
+
+    numstat.push(record)
+  }
+
+  return mergeChangeStatus(parseNumstat(`${numstat.join('\0')}\0`), statuses)
+}
+
 export interface BlameLine {
   /** 1-based, as an editor counts. */
   number: number

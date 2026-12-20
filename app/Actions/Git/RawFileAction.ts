@@ -1,8 +1,8 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
-import { browseContext, browsePath } from '../Browse/context'
+import { browseContext, browsePath, serverBusy } from '../Browse/context'
 import { rawHeaders } from './download'
-import { spawnGit, spawnGitLimited } from './git'
+import { isUnavailable, runGit, spawnGitLimited } from './git'
 import { stdoutStream } from './stream'
 
 /**
@@ -51,18 +51,20 @@ export default new Action({
     // the stream has started there is no status left to change. Sequential
     // acquisitions, never nested: the type probe's slot is released before
     // the blob's is taken, which is the semaphore's structural deadlock rule.
-    const kind = await spawnGitLimited('interactive', diskPath, ['cat-file', '-t', `${ref}:${path}`])
-    if (!kind)
-      return response.json({ error: 'The server is busy. Try again shortly.' }, 503)
+    //
+    // Through `runGit`, so the probe has a timeout and says why it failed: the
+    // bespoke reader it replaces waited on `close` with no timeout at all, and
+    // read a busy or slow git as "not a blob", which answered 404.
+    const kind = await runGit(diskPath, ['cat-file', '-t', `${ref}:${path}`], { timeoutMs: 10_000, maxBytes: 64 })
+    if (isUnavailable(kind))
+      return serverBusy()
 
-    const type = await readAll(kind).catch(() => '')
-
-    if (type.trim() !== 'blob')
+    if (!kind.ok || kind.stdout.trim() !== 'blob')
       return response.json({ error: 'No such file at that ref' }, 404)
 
     const child = await spawnGitLimited('interactive', diskPath, ['cat-file', 'blob', `${ref}:${path}`])
     if (!child)
-      return response.json({ error: 'The server is busy. Try again shortly.' }, 503)
+      return serverBusy()
 
     // git tells us nothing about whether the blob is text until it has been
     // read, and the whole point here is not to read it. `--textconv` would, and
@@ -85,13 +87,3 @@ export default new Action({
     })
   },
 })
-
-/** Collect a short command's output. Only used for the type probe. */
-async function readAll(child: ReturnType<typeof spawnGit>): Promise<string> {
-  return await new Promise((resolvePromise) => {
-    let out = ''
-    child.stdout.on('data', chunk => out += chunk)
-    child.on('close', () => resolvePromise(out))
-    child.on('error', () => resolvePromise(''))
-  })
-}

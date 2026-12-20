@@ -8,16 +8,14 @@
  */
 
 import type { BlameLine, ChangedFile, CommitDetail, TreeEntry } from './parse'
-import { isSafeRevision, runGit } from '../Git/git'
+import { isSafeRevision, isUnavailable, runGit } from '../Git/git'
 import {
   COMMIT_FORMAT,
   parseTreeEntries,
-  mergeChangeStatus,
   parseAheadBehind,
   parseBlame,
   parseCommitDetail,
-  parseNameStatus,
-  parseNumstat,
+  parseRawNumstat,
 } from './parse'
 
 /** How large a file may be before the browser declines to render it. */
@@ -82,6 +80,11 @@ export interface TreeListing {
   error: string | null
   /** True when the listing was cut at the byte budget, for the view to say. */
   truncated: boolean
+  /**
+   * True when git could not run - the process ceiling was saturated or it
+   * timed out - so the caller answers 503 rather than "no such path".
+   */
+  unavailable?: boolean
 }
 
 /**
@@ -98,6 +101,9 @@ export async function listTree(repositoryPath: string, ref: string, path = ''): 
   const target = path ? `${ref}:${path}` : ref
   const result = await runGit(repositoryPath, ['ls-tree', '-z', '--long', target], { maxBytes: LISTING_BYTE_LIMIT })
 
+  if (isUnavailable(result))
+    return { ok: false, entries: [], error: 'The server is busy. Try again shortly.', truncated: false, unavailable: true }
+
   if (!result.ok)
     return { ok: false, entries: [], error: 'No such path at that ref', truncated: false }
 
@@ -112,6 +118,8 @@ export interface BlobContent {
   tooLarge: boolean
   binary: boolean
   error: string | null
+  /** True when git could not run, rather than the file not being there. See `TreeListing`. */
+  unavailable?: boolean
 }
 
 /**
@@ -125,7 +133,56 @@ export async function readBlob(repositoryPath: string, ref: string, path: string
   if (!isSafeRevision(ref))
     return { ok: false, text: null, size: 0, tooLarge: false, binary: false, error: 'Invalid ref' }
 
+  const busy: BlobContent = { ok: false, text: null, size: 0, tooLarge: false, binary: false, error: 'The server is busy. Try again shortly.', unavailable: true }
+
+  /*
+   * One git, not two. This was `cat-file -s` and then `cat-file blob`, two
+   * processes and two slots for every file view. `--batch` answers with the
+   * object's type and size in a header before its bytes, and the byte budget
+   * stops git once a too-large file has shown its size - so one process says
+   * what the object is, how big, and (when it fits) what is in it.
+   *
+   * A path holding a line break cannot be a `--batch` request, which is one
+   * per line; that rare file takes the two-step route.
+   */
+  if (/[\n\r]/.test(path))
+    return await readBlobInTwoSteps(repositoryPath, ref, path)
+
+  const result = await runGit(repositoryPath, ['cat-file', '--batch'], {
+    input: `${ref}:${path}\n`,
+    maxBytes: MAX_BLOB_BYTES + 256,
+  })
+
+  if (isUnavailable(result))
+    return busy
+
+  const headerEnd = result.stdout.indexOf('\n')
+  const header = headerEnd === -1 ? result.stdout : result.stdout.slice(0, headerEnd)
+  const [, type, sizeText] = header.split(' ')
+
+  if (!result.ok || type !== 'blob' || sizeText === undefined)
+    return { ok: false, text: null, size: 0, tooLarge: false, binary: false, error: 'No such file at that ref' }
+
+  const size = Number(sizeText)
+  if (size > MAX_BLOB_BYTES)
+    return { ok: true, text: null, size, tooLarge: true, binary: false, error: null }
+
+  // The body, without the newline `--batch` writes after every object.
+  const text = result.stdout.slice(headerEnd + 1).replace(/\n$/, '')
+
+  // A NUL byte is git's own heuristic for binary, and it is good enough: text
+  // files do not contain one.
+  if (text.includes('\0'))
+    return { ok: true, text: null, size, tooLarge: false, binary: true, error: null }
+
+  return { ok: true, text, size, tooLarge: false, binary: false, error: null }
+}
+
+/** The old route, kept for the one path shape `--batch` cannot name. */
+async function readBlobInTwoSteps(repositoryPath: string, ref: string, path: string): Promise<BlobContent> {
   const sizeResult = await runGit(repositoryPath, ['cat-file', '-s', `${ref}:${path}`])
+  if (isUnavailable(sizeResult))
+    return { ok: false, text: null, size: 0, tooLarge: false, binary: false, error: 'The server is busy. Try again shortly.', unavailable: true }
   if (!sizeResult.ok)
     return { ok: false, text: null, size: 0, tooLarge: false, binary: false, error: 'No such file at that ref' }
 
@@ -134,11 +191,11 @@ export async function readBlob(repositoryPath: string, ref: string, path: string
     return { ok: true, text: null, size, tooLarge: true, binary: false, error: null }
 
   const result = await runGit(repositoryPath, ['cat-file', 'blob', `${ref}:${path}`])
+  if (isUnavailable(result))
+    return { ok: false, text: null, size, tooLarge: false, binary: false, error: 'The server is busy. Try again shortly.', unavailable: true }
   if (!result.ok)
     return { ok: false, text: null, size, tooLarge: false, binary: false, error: 'Could not read file' }
 
-  // A NUL byte is git's own heuristic for binary, and it is good enough: text
-  // files do not contain one.
   if (result.stdout.includes('\0'))
     return { ok: true, text: null, size, tooLarge: false, binary: true, error: null }
 
@@ -227,11 +284,17 @@ export async function commitHistory(
   ref: string,
   path = '',
   limit = 50,
+  skip = 0,
 ): Promise<CommitSummary[]> {
   if (!isSafeRevision(ref)) return []
 
-  // %x00 between fields, %x1e (record separator) between commits.
-  const args = ['log', `-${Math.max(1, Math.min(limit, 200))}`, '--format=%H%x00%s%x00%an%x00%aI%x1e', ref]
+  // %x00 between fields, %x1e (record separator) between commits. `--skip`
+  // pages through one walk of one tip; see `CommitsAction` for why a page
+  // never restarts the walk from a commit in the middle of it.
+  const args = ['log', `-${Math.max(1, Math.min(limit, 200))}`, '--format=%H%x00%s%x00%an%x00%aI%x1e']
+  if (skip > 0)
+    args.push(`--skip=${Math.floor(skip)}`)
+  args.push(ref)
   if (path) args.push('--', path)
 
   const result = await runGit(repositoryPath, args)
@@ -284,19 +347,20 @@ export async function commitDetail(repositoryPath: string, revision: string): Pr
 
   // `--root` is what makes the very first commit in a repository show its files
   // rather than nothing: it has no parent to diff against, and without this git
-  // treats that as an empty change set.
-  const base = ['diff-tree', '-r', '--root', '-z', '-M', '--first-parent', commit.sha]
-
+  // treats that as an empty change set. `--diff-merges=first-parent`, not
+  // `--first-parent`: diff-tree prints nothing for a merge unless told how to
+  // diff one, so the merge page said a merge changed no files (and `-m`
+  // alone diffs against every parent, listing the merged-in side's files as
+  // well as this branch's).
+  //
+  // One diff, `--raw` and `--numstat` together. Two separate passes ran the
+  // same rename detection twice for every commit page.
+  //
   // Bounded like a comparison: an import commit's file list is otherwise as
   // long as the repository.
-  const [numstat, nameStatus] = await Promise.all([
-    runGit(repositoryPath, [...base, '--numstat'], { maxBytes: LISTING_BYTE_LIMIT }),
-    runGit(repositoryPath, [...base, '--name-status'], { maxBytes: LISTING_BYTE_LIMIT }),
-  ])
+  const listed = await runGit(repositoryPath, ['diff-tree', '-r', '--root', '-z', '-M', '--diff-merges=first-parent', '--raw', '--numstat', commit.sha], { maxBytes: LISTING_BYTE_LIMIT })
 
-  const files = numstat.ok
-    ? mergeChangeStatus(parseNumstat(stripDiffTreeHeader(completeRecords(numstat))), nameStatus.ok ? parseNameStatus(stripDiffTreeHeader(completeRecords(nameStatus))) : [])
-    : []
+  const files = listed.ok ? parseRawNumstat(stripDiffTreeHeader(completeRecords(listed))) : []
 
   return {
     ...commit,
@@ -304,7 +368,7 @@ export async function commitDetail(repositoryPath: string, revision: string): Pr
     additions: files.reduce((total, file) => total + file.additions, 0),
     deletions: files.reduce((total, file) => total + file.deletions, 0),
     isMerge,
-    truncated: numstat.truncated === true || nameStatus.truncated === true,
+    truncated: listed.truncated === true,
   }
 }
 
@@ -357,7 +421,22 @@ export interface Comparison {
  * imported history) and are reported rather than treated as an error: the
  * comparison is then simply everything on the head side.
  */
-export async function compareRefs(repositoryPath: string, base: string, head: string, limit = 100): Promise<Comparison> {
+export async function compareRefs(
+  repositoryPath: string,
+  base: string,
+  head: string,
+  limit = 100,
+  options: {
+    /**
+     * Whether to list the changed files. The compare page renders its file
+     * list from the patch it reads anyway, and asking here as well ran a
+     * second rename-detecting diff over the same range for an answer nobody
+     * read. Default true, for the API.
+     */
+    files?: boolean
+  } = {},
+): Promise<Comparison> {
+  const wantFiles = options.files !== false
   const empty = {
     ok: false,
     base,
@@ -390,7 +469,7 @@ export async function compareRefs(repositoryPath: string, base: string, head: st
   // is the head's whole history. `--root` on the diff covers the same case.
   const from = mergeBase ?? base
 
-  const [counts, log, numstat, nameStatus] = await Promise.all([
+  const [counts, log, listed] = await Promise.all([
     runGit(repositoryPath, ['rev-list', '--left-right', '--count', `${base}...${head}`]),
     runGit(repositoryPath, [
       'log',
@@ -398,13 +477,13 @@ export async function compareRefs(repositoryPath: string, base: string, head: st
       '--format=%H%x00%s%x00%an%x00%aI%x1e',
       mergeBase ? `${mergeBase}..${head}` : head,
     ]),
-    runGit(repositoryPath, ['diff', '-z', '-M', '--numstat', `${from}..${head}`], { maxBytes: LISTING_BYTE_LIMIT }),
-    runGit(repositoryPath, ['diff', '-z', '-M', '--name-status', `${from}..${head}`], { maxBytes: LISTING_BYTE_LIMIT }),
+    // One diff for both listings; see `parseRawNumstat`.
+    wantFiles
+      ? runGit(repositoryPath, ['diff', '-z', '-M', '--raw', '--numstat', `${from}..${head}`], { maxBytes: LISTING_BYTE_LIMIT })
+      : Promise.resolve(null),
   ])
 
-  const files = numstat.ok
-    ? mergeChangeStatus(parseNumstat(completeRecords(numstat)), nameStatus.ok ? parseNameStatus(completeRecords(nameStatus)) : [])
-    : []
+  const files = listed?.ok ? parseRawNumstat(completeRecords(listed)) : []
 
   const { ahead, behind } = counts.ok ? parseAheadBehind(counts.stdout) : { ahead: 0, behind: 0 }
 
@@ -420,7 +499,7 @@ export async function compareRefs(repositoryPath: string, base: string, head: st
     additions: files.reduce((total, file) => total + file.additions, 0),
     deletions: files.reduce((total, file) => total + file.deletions, 0),
     error: mergeBase ? null : 'These refs share no history',
-    truncated: numstat.truncated === true || nameStatus.truncated === true,
+    truncated: listed?.truncated === true,
   }
 }
 
@@ -450,6 +529,11 @@ export async function compareDiffText(
 
   const range = mode === 'merge-base' ? `${base}...${head}` : `${base}..${head}`
 
+  // The same guards `diffStream` passes, which this had half of: without
+  // `--no-textconv` a repository's own attributes could run a filter over
+  // every compare, and without the explicit prefixes a repository configuring
+  // `diff.noprefix` or `diff.mnemonicPrefix` hands the parser headers it does
+  // not read.
   const result = await runGit(repositoryPath, [
     'diff',
     '--unified=3',
@@ -457,7 +541,11 @@ export async function compareDiffText(
     '--find-copies',
     '--no-color',
     '--no-ext-diff',
+    '--no-textconv',
+    '--src-prefix=a/',
+    '--dst-prefix=b/',
     range,
+    '--',
   ], { timeoutMs: 60_000, maxBytes })
 
   if (!result.ok)
@@ -488,6 +576,8 @@ export interface BlameResult {
   lines: BlameLine[]
   truncated: boolean
   error: string | null
+  /** True when git could not run, rather than the file not being there. See `TreeListing`. */
+  unavailable?: boolean
 }
 
 /**
@@ -513,31 +603,43 @@ export async function blameFile(
 
   const capped = Math.max(1, Math.min(limit, MAX_BLAME_LINES))
 
-  const result = await runGit(repositoryPath, [
-    'blame',
-    '--porcelain',
-    '-L',
-    `1,${capped}`,
-    ref,
-    '--',
-    path,
-  ])
+  // One line past the cap, so a file of exactly `capped` lines is told apart
+  // from a longer one. `lines.length >= capped` called a 5,000-line file
+  // truncated when every line of it was there.
+  const blame = (end: number) => runGit(repositoryPath, ['blame', '--porcelain', '-L', `1,${end}`, ref, '--', path])
 
-  // git refuses a range past the end of a short file, which is not an error
-  // anybody asked about: retry unbounded, since the file is smaller than the
-  // cap by definition.
-  if (!result.ok) {
-    const whole = await runGit(repositoryPath, ['blame', '--porcelain', ref, '--', path])
-    if (!whole.ok)
-      return { ok: false, lines: [], truncated: false, error: 'No such file at that ref' }
+  let result = await blame(capped + 1)
 
-    const lines = parseBlame(whole.stdout)
-    return { ok: true, lines: lines.slice(0, capped), truncated: lines.length > capped, error: null }
+  /*
+   * Older git refuses a range past the end of a short file, naming how many
+   * lines it has; current git clamps the end itself and refuses only a file
+   * with none. Either way the retry is that exact range.
+   *
+   * It used to be an *unbounded* blame on any failure at all - a timeout
+   * included, so the slowest file in the repository was blamed twice, the
+   * second time with no cap, which is the one case the cap exists for.
+   */
+  if (!result.ok && !isUnavailable(result)) {
+    const short = /has only (\d+) lines?/.exec(result.stderr)
+
+    if (short) {
+      const available = Number(short[1])
+      if (available === 0)
+        return { ok: true, lines: [], truncated: false, error: null }
+
+      result = await blame(Math.min(available, capped + 1))
+    }
   }
+
+  if (isUnavailable(result))
+    return { ok: false, lines: [], truncated: false, error: 'The server is busy. Try again shortly.', unavailable: true }
+
+  if (!result.ok)
+    return { ok: false, lines: [], truncated: false, error: 'No such file at that ref' }
 
   const lines = parseBlame(result.stdout)
 
-  return { ok: true, lines, truncated: lines.length >= capped, error: null }
+  return { ok: true, lines: lines.slice(0, capped), truncated: lines.length > capped, error: null }
 }
 
 /** Shared by `commitHistory` and `compareRefs`, which ask for the same format. */

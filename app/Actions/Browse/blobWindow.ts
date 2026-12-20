@@ -18,7 +18,7 @@
  */
 
 import type { ResumeState } from './resume'
-import { isSafeRevision, runGit, spawnGitLimited } from '../Git/git'
+import { isSafeRevision, killGitTree, runGit, spawnGitLimited } from '../Git/git'
 import { ScopeWalk } from './resume'
 
 /**
@@ -236,7 +236,7 @@ export async function readBlobWindow(
     }
   }
   catch {
-    child.kill('SIGKILL')
+    killGitTree(child)
     return { ...empty, size: byteSize, error: 'Could not read file' }
   }
 

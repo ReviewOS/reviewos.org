@@ -29,10 +29,13 @@
  * prove chunks are pulled one at a time without spawning anything.
  */
 import type { ChildProcess } from 'node:child_process'
+import { killGitTree } from './git'
 
 export interface StreamableChild {
   stdout: AsyncIterable<Uint8Array> | null
   kill: (signal?: NodeJS.Signals | number) => unknown
+  /** Present on a real child: the process group `killGitTree` signals. */
+  pid?: number
 }
 
 /**
@@ -68,7 +71,10 @@ export function stdoutStream(child: StreamableChild): ReadableStream<Uint8Array>
       }
     },
     cancel() {
-      child.kill('SIGKILL')
+      // The whole group, not the leader: `archive` hands compression to
+      // `gzip` and a clone's bytes come from `pack-objects`, and killing only
+      // the pid this holds left those running for a reader who had gone.
+      killGitTree(child)
       // Let go of the pipe too, so the unread remainder is discarded rather
       // than held open behind an iterator nobody will advance again.
       void iterator.return?.()

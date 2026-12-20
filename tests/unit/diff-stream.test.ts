@@ -168,4 +168,30 @@ describe('streamCommitDiff', () => {
   test('refuses a revision that could be read as a flag', async () => {
     expect(await streamCommitDiff(bare, '--help')).toBeNull()
   })
+
+  test('shows the first commit of a bare repository', async () => {
+    // `<root>^!` collapsed to `diff <root>`, a diff against the work tree a
+    // bare repository does not have, so the very first commit never rendered.
+    const root = git(work, 'rev-list', '--max-parents=0', 'main').trim()
+    const stream = await streamCommitDiff(bare, root)!
+    const patch = await collect(stream)
+
+    expect((await stream.done).ok).toBe(true)
+    expect(patch).toContain('b/shared.ts')
+    expect(patch.startsWith('diff --git ')).toBe(true)
+  })
+
+  test('shows a merge as what it brought to the first parent', async () => {
+    // `diff <merge>^!` printed nothing for a merge at all.
+    git(work, 'checkout', '-q', '-b', 'merged', 'main')
+    git(work, 'merge', '-q', '--no-ff', '--no-edit', 'feature')
+    const merge = git(work, 'rev-parse', 'HEAD').trim()
+    git(work, 'push', '-q', 'origin', 'merged')
+    git(work, 'checkout', '-q', 'main')
+
+    const patch = await collect(await streamCommitDiff(bare, merge)!)
+
+    expect(patch).toContain('b/feature.ts')
+    expect(patch).not.toContain('landed-elsewhere.ts')
+  })
 })

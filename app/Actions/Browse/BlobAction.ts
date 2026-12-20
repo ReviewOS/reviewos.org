@@ -1,6 +1,6 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
-import { browseContext, browsePath } from './context'
+import { browseContext, browsePath, serverBusy } from './context'
 import { readBlob } from './load'
 
 /**
@@ -39,6 +39,10 @@ export default new Action({
 
     const { diskPath, ref } = browse.context
     const blob = await readBlob(diskPath, ref, path)
+
+    // Busy is not missing: see `serverBusy`.
+    if (blob.unavailable)
+      return serverBusy()
 
     if (!blob.ok)
       return response.json({ error: blob.error ?? 'Not found' }, 404)

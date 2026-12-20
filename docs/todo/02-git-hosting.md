@@ -939,3 +939,38 @@ took effect. `overrides` pins a single version.
       ask is either to install the globals on every path that runs app code or to stop declaring
       what is not always there - the second of which would have turned these seven latent runtime
       failures into seven type errors.
+
+## Audit, December 2026
+
+- [x] **Cancelling or timing out git left its children running.** Only the leader was signalled,
+  so `index-pack`, `upload-pack` helpers and SSH sessions outlived the request and its concurrency
+  slot. Git runs in its own process group and the whole group is killed (`killGitTree`).
+- [x] **The malware scan read every new blob into memory unbounded**, and a failure to list them
+  passed as a clean scan. It sizes blobs first, reads only what fits the budget, and reports a
+  failure as incomplete. Both scans now say when they stopped at the commit limit, so a pattern
+  scan refuses a push it could not finish.
+- [x] **A web edit could write into `.git` or a path with control characters**, and staging went
+  through a newline-delimited index that a crafted name could break. Paths are checked per segment
+  and staged with `-z`.
+- [x] **Renaming the default branch to an unsafe or missing name half-succeeded**, and a failed
+  rename after the directory moved left the repository unreachable. Names are checked, the branch
+  must exist, and every later failure moves the directory back.
+- [x] **Archives were cached by owner and name**, so a repository created under a deleted one's
+  name served its archives. Keys include the repository id.
+- [x] **LFS objects stayed under the old path when a repository was renamed or transferred**, and
+  a new repository under a deleted name inherited them. They move with it, and deletion moves them
+  aside.
+- [x] **Code search misread paths and lines containing `:`**, and the language filter missed files
+  directly under the search base. Output is NUL-separated, and the pathspec matches the base.
+- [x] **Commit paging drifted when the branch moved**, repeating or skipping commits. The cursor
+  pins the tip it started from.
+- [x] **Blame on a large file fell back to blaming all of it** when the capped range overran.
+- [x] **A saturated or timed-out git read answered 404.** Browse, raw and archive answer 503 with
+  `Retry-After`.
+- [x] **Compare loaded the full file list it never showed**, and commit detail ran two git passes
+  where one serves. One `--raw --numstat` pass, one `cat-file --batch`.
+- [x] **A client hanging up mid-push could crash the pump** on a broken pipe.
+- [x] **Git read the server user's global config**, including `textconv` drivers. It reads none.
+- [x] **A root commit showed no diff, and merge commits showed no files.**
+- [x] **A failed repository create left its directory behind**, blocking the name, and could
+  remove one it did not create.

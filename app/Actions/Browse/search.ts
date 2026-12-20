@@ -105,7 +105,22 @@ export const SEARCH_BYTE_LIMIT = 2 * 1024 * 1024
  * because everything after *that* is a path.
  */
 export function searchArgs(request: SearchRequest): string[] {
-  const args = ['grep', '--line-number', '--no-color']
+  /*
+   * `-z` and `--column`, which together make the output unambiguous.
+   *
+   * Without `-z` git C-quotes any path with a byte outside ASCII - a match in
+   * `src/naïve.ts` arrived as `"src/na\303\257ve.ts"`, and the link built from
+   * it was a 404 - and separates fields with `:` for a match and `-` for
+   * context, characters that occur in paths and constantly in code. A context
+   * line reading `foo:12:bar` was taken for a match on line 12. With `-z` the
+   * path is printed verbatim and the fields are NUL-separated; with
+   * `--column` a match carries one more field than a context line, so which
+   * is which is counted rather than guessed.
+   *
+   * `-I` skips binary files: their only output was a "Binary file matches"
+   * line nothing parsed, after git had read the whole file to produce it.
+   */
+  const args = ['grep', '-z', '--line-number', '--column', '-I', '--no-color']
 
   /*
    * `--fixed-strings` unless regex was asked for.
@@ -185,17 +200,21 @@ export function pathspecs(request: SearchRequest): string[] {
 
     const base = path.replace(/\/+$/, '')
 
-    return byLanguage.map(glob => `${base}/**/${glob}`)
+    // `src/*.ts`, not `src/**/*.ts`. In a plain (non-glob-magic) pathspec `*`
+    // already crosses `/`, and `**/` there is a literal `*` followed by `/`
+    // - it demanded at least one directory, so files directly under `src`
+    // were never searched.
+    return byLanguage.map(glob => base ? `${base}/${glob}` : glob)
   })
 }
 
 /**
- * Parse `git grep`'s output into matches.
+ * Parse `git grep -z --column`'s output into matches.
  *
- * The format is `path:line:text` for a match and `path-line-text` for a context
- * line, and a `--` line separates runs. The separator characters are why this
- * is parsed rather than split: a path can contain a colon, and so can the text,
- * so the split has to be leftmost-twice and no further.
+ * A match is `path NUL line NUL column NUL text`, a context line is
+ * `path NUL line NUL text`, and a `--` line separates runs. A path is printed
+ * verbatim (no quoting) and a text line of a file `-I` let through cannot hold
+ * a NUL, so the fields split cleanly and the count says which kind a line is.
  */
 export function parseMatches(output: string, limit = MAX_RESULTS, ref?: string): SearchMatch[] {
   const matches: SearchMatch[] = []
@@ -261,40 +280,24 @@ function stripRef(path: string, ref?: string): string {
 }
 
 /**
- * One output line, split at the separator pair that has a line number between.
+ * One output line, by its NUL-separated fields.
  *
- * `path:line:text` for a match and `path-line-text` for a context line - and
- * git escapes neither separator, so both occur in real paths and constantly in
- * real code. Splitting at the first two occurrences gets `src/a:b.ts:7:x`
- * wrong: it reads a path of `src/a` and a line of `b.ts`, fails to parse it,
- * and drops a genuine match.
- *
- * So the split is chosen by what is *between* the separators: the first pair
- * whose middle is a line number. That is unambiguous in practice, because a
- * path segment that is entirely digits and is followed by the rest of a line is
- * not a shape real output produces.
+ * The old colon-and-dash format had to be guessed at: the split was "the first
+ * separator pair with digits between", which a context line containing
+ * `:12:` satisfied - so code that happened to look like grep output became a
+ * match. Here four fields is a match and three is context, and nothing in a
+ * field can add one.
  */
 function parseLine(raw: string): { kind: 'match' | 'context', path: string, line: number, text: string } | null {
-  for (const [separator, kind] of [[':', 'match'], ['-', 'context']] as const) {
-    let first = raw.indexOf(separator)
+  const fields = raw.split('\0')
 
-    while (first > 0) {
-      const second = raw.indexOf(separator, first + 1)
+  if (fields.length < 3 || !fields[0] || !/^\d+$/.test(fields[1]!))
+    return null
 
-      if (second > first) {
-        const between = raw.slice(first + 1, second)
+  const line = Number(fields[1])
 
-        if (/^\d+$/.test(between)) {
-          return { kind, path: raw.slice(0, first), line: Number(between), text: raw.slice(second + 1) }
-        }
-      }
+  if (fields.length >= 4 && /^\d+$/.test(fields[2]!))
+    return { kind: 'match', path: fields[0], line, text: fields.slice(3).join('\0') }
 
-      if (second < 0)
-        break
-
-      first = raw.indexOf(separator, first + 1)
-    }
-  }
-
-  return null
+  return { kind: 'context', path: fields[0], line, text: fields.slice(2).join('\0') }
 }

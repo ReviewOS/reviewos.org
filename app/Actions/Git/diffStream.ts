@@ -16,7 +16,7 @@
  * nobody to read its output.
  */
 
-import { isSafeRevision, spawnGitLimited } from './git'
+import { isSafeRevision, killGitTree, spawnGitLimited } from './git'
 
 export interface DiffStreamOptions {
   /** Lines of unchanged context either side of a change. */
@@ -108,9 +108,23 @@ export async function streamCommitDiff(
   if (!isSafeRevision(sha))
     return null
 
-  // `--first-parent` keeps a merge commit from rendering as the whole merged
-  // branch, which is a diff nobody asked for and can be enormous.
-  return await streamDiffArgs(repositoryPath, ['--first-parent', `${sha}^!`], options)
+  /*
+   * `diff-tree` on the one commit, not `diff <sha>^!`.
+   *
+   * `<sha>^!` means "the commit, minus its parents", and a root commit has
+   * none - so it collapsed to `diff <sha>`, which compares a commit with the
+   * work tree, and a bare repository has no work tree: the first commit of
+   * every repository failed to render. On a merge it was no better: the
+   * range named both parents and `diff` printed nothing at all.
+   *
+   * `--root` diffs the first commit against the empty tree.
+   * `--diff-merges=first-parent` shows a merge as what it brought to this
+   * branch rather than the whole merged branch or nothing: diff-tree prints
+   * nothing for a merge by default, and `-m --first-parent` prints a diff
+   * against *every* parent. `--no-commit-id` keeps the commit's sha off the
+   * first line, where the patch parser would meet it.
+   */
+  return await streamDiffArgs(repositoryPath, [sha], options, ['diff-tree', '-p', '-r', '--root', '--no-commit-id', '--diff-merges=first-parent'])
 }
 
 /**
@@ -133,11 +147,12 @@ async function streamDiffArgs(
   repositoryPath: string,
   revisionArgs: string[],
   options: DiffStreamOptions,
+  command: string[] = ['diff'],
 ): Promise<DiffStreamResult> {
   const { context = 3, paths = [], detectRenames = true } = options
 
   const args = [
-    'diff',
+    ...command,
     // Colour codes would have to be stripped back out before parsing, and a
     // repository config can turn them on.
     '--no-color',
@@ -182,7 +197,7 @@ async function streamDiffArgs(
     if (killed || exited)
       return
     killed = true
-    child.kill('SIGKILL')
+    killGitTree(child)
   }
 
   const done = new Promise<{ ok: boolean, code: number, stderr: string }>((resolvePromise) => {

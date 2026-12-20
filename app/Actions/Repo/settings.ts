@@ -9,6 +9,7 @@
  * database and disk work against answers they did not have to work out.
  */
 
+import { isSafeRef } from '../Git/git'
 import { isSafeSegment } from '../Git/storage'
 import { MALWARE_POLICIES } from '../Security/malware'
 import { isNotFalse } from '../Support/sql'
@@ -143,7 +144,12 @@ export function decideSettings(
 
     // A branch name, not a ref: `refs/heads/main` here would produce
     // `refs/heads/refs/heads/main` the moment anything prefixed it.
-    if (!branch || branch.startsWith('refs/') || !isSafeSegment(branch.split('/')[0] ?? ''))
+    //
+    // The whole name is checked, not its first segment. Checking `feature`
+    // let `feature/x^0` through, `rev-parse --verify` resolved the revision
+    // expression happily, and a name no branch can have was stored as the
+    // default and written into HEAD.
+    if (!branch || branch.startsWith('refs/') || !isSafeSegment(branch.split('/')[0] ?? '') || !isSafeRef(branch) || branch.endsWith('.lock') || branch.endsWith('.'))
       return { ok: false, error: 'That branch name cannot be used', status: 422 }
 
     changes.default_branch = branch

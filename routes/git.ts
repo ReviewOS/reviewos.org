@@ -1,7 +1,7 @@
 import { route } from '@stacksjs/router'
 import { basicAuthSecret, findRepositoryByPath, mayUseService, pushActorFor, servablePathFor, tokenFromBasicAuth } from '../app/Actions/Git/access'
 import { recordTokenUse } from '../app/Actions/Tokens/authenticate'
-import { serviceArgs, spawnGitLimited } from '../app/Actions/Git/git'
+import { killGitTree, serviceArgs, spawnGitLimited } from '../app/Actions/Git/git'
 import { cacheStdout, stdoutStream } from '../app/Actions/Git/stream'
 import { gitRequestBody, UnsupportedGitContentEncoding } from '../app/Actions/Git/requestBody'
 import { GATE_ENDPOINT, HOOK_ENDPOINT, hookSecret, repositoryByGitDir, repositoryPaths } from '../app/Actions/Git/hooks'
@@ -1077,10 +1077,32 @@ async function streamService(request: any, path: string, service: 'upload-pack' 
   }
   else if (body) {
     const reader = body.getReader()
+    /*
+     * Whether git's stdin can still take bytes. A `drain` only ever comes
+     * from a pipe that is open: when git exits mid-push (a refused pack, a
+     * hook rejecting the ref, a kill) the pipe closes with the buffer still
+     * full, `drain` never fires, and the await below held the pump - and the
+     * request body behind it - for as long as the connection stayed up. So
+     * the wait is raced against the pipe going away, and the pump stops
+     * there rather than reading a body nobody will write.
+     */
+    let stdinGone = false
+    const gone = new Promise<void>((resolveGone) => {
+      const mark = () => {
+        stdinGone = true
+        resolveGone()
+      }
+      child.stdin.once('close', mark)
+      child.stdin.once('error', mark)
+      child.once('close', mark)
+    })
     const pump = async () => {
       for (;;) {
+        if (stdinGone)
+          break
+
         const { done, value } = await reader.read()
-        if (done)
+        if (done || stdinGone)
           break
 
         // `write()` answering false means git is indexing slower than the
@@ -1088,11 +1110,15 @@ async function streamService(request: any, path: string, service: 'upload-pack' 
         // this, a fast push of a large packfile buffers unboundedly in this
         // process while git catches up.
         if (!child.stdin.write(value))
-          await new Promise<void>(resolveDrain => child.stdin.once('drain', resolveDrain))
+          await Promise.race([new Promise<void>(resolveDrain => child.stdin.once('drain', resolveDrain)), gone])
       }
-      child.stdin.end()
+
+      if (stdinGone)
+        await reader.cancel().catch(() => undefined)
+      else
+        child.stdin.end()
     }
-    pump().catch(() => child.kill('SIGKILL'))
+    pump().catch(() => killGitTree(child))
   }
   else {
     child.stdin.end()

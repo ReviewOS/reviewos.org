@@ -78,6 +78,13 @@ export interface BlobStore {
 
   /** Every key under a prefix. Used by expiry sweeps and the WAL reconciler. */
   list: (prefix: string) => Promise<BlobStat[]>
+
+  /**
+   * Move a blob to a new key, replacing whatever is there, when the driver
+   * can do it without copying the bytes. Optional: a caller without it copies
+   * and deletes, which every driver can do.
+   */
+  move?: (from: string, to: string) => Promise<void>
 }
 
 /**
@@ -250,6 +257,13 @@ export class LocalBlobStore implements BlobStore {
 
   async delete(key: string): Promise<void> {
     await rm(this.pathFor(key), { force: true })
+  }
+
+  /** A rename: the same filesystem, so no byte of a large object is copied. */
+  async move(from: string, to: string): Promise<void> {
+    const destination = this.pathFor(to)
+    await mkdir(dirname(destination), { recursive: true })
+    await rename(this.pathFor(from), destination)
   }
 
   /** Ordered bounded migration page; completed directory subtrees are pruned. */

@@ -4,6 +4,7 @@ import { mkdir, rename } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { auditEvent } from '../../Audit/events'
 import { auditFrom } from '../Git/audit'
+import { lfsPrefix, relocateLfsObjects, retiredLfsPrefix } from '../Git/lfs'
 import { repositoryPath } from '../Git/storage'
 import { authorizeRepository } from './authorize'
 import { recountForks } from './counters'
@@ -66,7 +67,8 @@ export default new Action({
       return refuse(request, `Type ${owner}/${repository.name} to confirm`, 422)
 
     const from = repositoryPath(owner, repository.name)
-    const retired = retiredPath(owner, repository.name, Date.now())
+    const retiredAt = Date.now()
+    const retired = retiredPath(owner, repository.name, retiredAt)
 
     if (!from.ok || !retired)
       return refuse(request, 'That repository cannot be deleted by name', 422)
@@ -140,6 +142,13 @@ export default new Action({
         }, 'Repository deleted')
       }
     }
+
+    // The large files are moved aside with it, beside nothing that serves
+    // them. Left under `lfs/{owner}/{name}` they were never deleted at all, and
+    // the next repository created with this name answered LFS downloads with
+    // the deleted one's objects. Moved rather than removed, for the reason the
+    // bare repository is: a delete here is meant to be recoverable.
+    await relocateLfsObjects(lfsPrefix(owner, repository.name), retiredLfsPrefix(owner, repository.name, retiredAt)).catch(() => undefined)
 
     return succeed(request, {
       deleted: `${owner}/${repository.name}`,

@@ -206,6 +206,39 @@ describe('isSafePath', () => {
   test('a file called gitignore is not the git directory', () => {
     expect(isSafePath('.gitignore')).toBe(true)
   })
+
+  test('control characters are not, because they separate git input records', () => {
+    // The injection: a newline ends the `--index-info` record early and the
+    // rest of the "path" becomes a second record staging a file nobody named.
+    expect(isSafePath(`a\n100644 ${'1'.repeat(40)}\t.github/workflows/ci.yml`)).toBe(false)
+    expect(isSafePath('a\tb')).toBe(false)
+    expect(isSafePath('a\rb')).toBe(false)
+    expect(isSafePath('a\x7Fb')).toBe(false)
+  })
+
+  test('a git directory anywhere in the path, in any case, is not', () => {
+    expect(isSafePath('sub/.git/config')).toBe(false)
+    expect(isSafePath('.GIT/config')).toBe(false)
+    expect(isSafePath('sub/.gitkeep')).toBe(true)
+  })
+})
+
+describe('createCommit staging', () => {
+  test('a path with spaces and unicode stages as exactly one file', async () => {
+    const parent = await branchSha(bare, 'main')
+    const result = await createCommit(bare, {
+      branch: 'main',
+      parentSha: parent,
+      message: 'unicode path',
+      author,
+      files: { 'docs/naïve file.md': 'hello\n' },
+    })
+
+    expect(result.ok).toBe(true)
+
+    const listed = await runGit(bare, ['ls-tree', '-r', '-z', '--name-only', 'refs/heads/main', '--', 'docs'])
+    expect(listed.stdout.split('\0').filter(Boolean)).toEqual(['docs/naïve file.md'])
+  })
 })
 
 describe('branchSha', () => {

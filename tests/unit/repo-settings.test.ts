@@ -77,6 +77,11 @@ describe('decideSettings', () => {
     expect(decideSettings(current, { default_branch: 'release/1.0' }).ok).toBe(true)
     expect(decideSettings(current, { default_branch: 'refs/heads/main' }).ok).toBe(false)
     expect(decideSettings(current, { default_branch: '' }).ok).toBe(false)
+    // The whole name is checked, not only its first segment: these resolve as
+    // revisions and are no branch's name.
+    expect(decideSettings(current, { default_branch: 'feature/x^0' }).ok).toBe(false)
+    expect(decideSettings(current, { default_branch: 'main~1' }).ok).toBe(false)
+    expect(decideSettings(current, { default_branch: 'feature/x.lock' }).ok).toBe(false)
   })
 
   test('takes the two flags', () => {

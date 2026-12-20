@@ -1,6 +1,6 @@
 import { Action } from '@stacksjs/actions'
 import { schema, isEnumInput } from '@stacksjs/validation'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { canInOrganization } from '../../Permissions'
 import { numberSetting, setting } from '../../Ops/settings'
@@ -142,9 +142,31 @@ export default new Action({
       .executeTakeFirst()
 
     const repositoryId = Number(created?.id)
+    let madeDirectory = false
 
     try {
       await mkdir(dirname(resolved.path!), { recursive: true })
+
+      /*
+       * The repository's own directory, created exclusively: not recursive,
+       * so it fails if anything is already there.
+       *
+       * `git init --bare` on an existing repository is a reinitialization and
+       * succeeds, so a directory left behind - a delete whose move aside
+       * failed, a crashed creation, a restore - was adopted whole: the new,
+       * empty repository opened with somebody else's branches, history and
+       * hooks. A leftover is refused, and an operator decides what it is.
+       */
+      try {
+        await mkdir(resolved.path!)
+        madeDirectory = true
+      }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+          throw new RepositoryDirectoryExists()
+        throw error
+      }
+
       const init = await initBare(resolved.path!, defaultBranch)
       if (!init.ok)
         throw new Error(init.stderr || 'git init failed')
@@ -160,6 +182,13 @@ export default new Action({
     }
     catch (error) {
       await db.deleteFrom('repositories').where('id', '=', repositoryId).execute()
+      // Only the directory this request made, by the exact path it made it
+      // at, so a retry is not refused by the half-initialised remains of this
+      // one. Never a leftover it found: that is not this request's to remove.
+      if (madeDirectory)
+        await rm(resolved.path!, { recursive: true, force: true }).catch(() => undefined)
+      if (error instanceof RepositoryDirectoryExists)
+        return refuse(request, 'Something is already stored under that repository name. An administrator has to clear it first.', 409)
       throw error
     }
 
@@ -227,3 +256,10 @@ export default new Action({
   },
 })
 
+/** A directory is already where a new repository would go. */
+class RepositoryDirectoryExists extends Error {
+  constructor() {
+    super('A repository directory already exists at that path')
+    this.name = 'RepositoryDirectoryExists'
+  }
+}

@@ -1,6 +1,6 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
-import { browseContext } from '../Browse/context'
+import { browseContext, serverBusy } from '../Browse/context'
 import {
   archiveContentType,
   archiveCacheKey,
@@ -11,7 +11,7 @@ import {
   headerSafeName,
 } from './download'
 import { blobStore } from './blobs'
-import { runGit, spawnGitLimited } from './git'
+import { isUnavailable, runGit, spawnGitLimited } from './git'
 import { cacheStdout } from './stream'
 
 /**
@@ -52,12 +52,14 @@ export default new Action({
     if (!format)
       return response.json({ error: 'An archive is zip or tar.gz' }, 422)
 
-    const { diskPath, ref, name } = browse.context
+    const { diskPath, ref, name, repository } = browse.context
 
     // Resolved before streaming starts, because once bytes are going out there
     // is no status code left to change: a bad ref would otherwise download as a
     // zero-byte archive that reports success.
     const resolved = await runGit(diskPath, ['rev-parse', '--verify', `${ref}^{commit}`])
+    if (isUnavailable(resolved))
+      return serverBusy(30)
     if (!resolved.ok)
       return response.json({ error: 'No such ref' }, 404)
 
@@ -69,15 +71,17 @@ export default new Action({
      * A fleet building the same commit asks for the same archive over and
      * over, and every one of those is `git archive` walking a tree and
      * compressing it - the most expensive read this server serves, repeated
-     * for an answer that cannot change. An archive is keyed by commit and
-     * format, so it is immutable by construction and a cache of it needs no
-     * invalidation at all.
+     * for an answer that cannot change. An archive is keyed by repository,
+     * commit, format and the prefix its entries sit under (see
+     * `archiveCacheKey`), so it is immutable by construction and a cache of
+     * it needs no invalidation at all.
      *
      * A miss falls through to git, exactly as before, and the result is
      * stored on the way out.
      */
     const commit = resolved.stdout.trim()
-    const cacheKey = archiveCacheKey(commit, format)
+    const prefix = archivePrefix(name, ref)
+    const cacheKey = archiveCacheKey(commit, format, { repositoryId: Number(repository.id), prefix })
     const store = await blobStore()
     const cached = await store.get(cacheKey).catch(() => null)
 
@@ -97,8 +101,8 @@ export default new Action({
     const child = await spawnGitLimited('heavy', diskPath, [
       'archive',
       `--format=${gitArchiveFormat(format)}`,
-      `--prefix=${archivePrefix(name, ref)}`,
-      resolved.stdout.trim(),
+      `--prefix=${prefix}`,
+      commit,
     ])
 
     if (!child) {

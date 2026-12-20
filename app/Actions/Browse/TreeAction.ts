@@ -1,6 +1,6 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
-import { browseContext, browsePath } from './context'
+import { browseContext, browsePath, serverBusy } from './context'
 import { listTree } from './load'
 
 /**
@@ -39,6 +39,10 @@ export default new Action({
 
     const { diskPath, ref } = browse.context
     const listing = await listTree(diskPath, ref, path)
+
+    // Busy is not missing: see `serverBusy`.
+    if (listing.unavailable)
+      return serverBusy()
 
     if (!listing.ok)
       return response.json({ error: listing.error ?? 'No such path at that ref' }, 404)

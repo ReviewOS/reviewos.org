@@ -1,6 +1,6 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
-import { browseContext, browsePath } from './context'
+import { browseContext, browsePath, serverBusy } from './context'
 import { blameFile, MAX_BLAME_LINES } from './load'
 
 /**
@@ -42,6 +42,9 @@ export default new Action({
     const limit = Number.isFinite(requested) ? requested : MAX_BLAME_LINES
 
     const blamed = await blameFile(diskPath, ref, path, limit)
+
+    if (blamed.unavailable)
+      return serverBusy()
 
     if (!blamed.ok)
       return response.json({ error: blamed.error ?? 'Not found' }, 404)

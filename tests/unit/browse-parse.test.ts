@@ -11,7 +11,8 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { blameFile, commitDetail, compareDiffText, compareRefs, wholeFiles } from '../../app/Actions/Browse/load'
+import { blameFile, commitDetail, commitHistory, compareDiffText, compareRefs, readBlob, wholeFiles } from '../../app/Actions/Browse/load'
+import { parseRawNumstat } from '../../app/Actions/Browse/parse'
 import {
   mergeChangeStatus,
   parseAheadBehind,
@@ -365,6 +366,83 @@ describe('against a real repository', () => {
 
     expect(blamed.lines).toHaveLength(3)
     expect(blamed.truncated).toBe(false)
+  })
+
+  test('a file of exactly the cap is not called truncated, and one line more is', async () => {
+    // `lines.length >= capped` said a three-line file blamed with a cap of
+    // three was cut, when every line of it was there.
+    const exact = await blameFile(join(bare, '.git'), 'main', 'b.txt', 3)
+    expect(exact.lines).toHaveLength(3)
+    expect(exact.truncated).toBe(false)
+
+    const short = await blameFile(join(bare, '.git'), 'main', 'b.txt', 2)
+    expect(short.lines.map(line => line.text)).toEqual(['one', 'two'])
+    expect(short.truncated).toBe(true)
+  })
+
+  test('a file is read in one pass, with its size, and binary is still binary', async () => {
+    const text = await readBlob(join(bare, '.git'), 'main', 'b.txt')
+    expect(text).toMatchObject({ ok: true, text: 'one\ntwo\nthree\n', size: 14, binary: false, tooLarge: false })
+
+    const binary = await readBlob(join(bare, '.git'), 'main', 'logo.bin')
+    expect(binary).toMatchObject({ ok: true, text: null, size: 5, binary: true })
+
+    expect(await readBlob(join(bare, '.git'), 'main', 'missing.txt')).toMatchObject({ ok: false, error: 'No such file at that ref' })
+    // A directory is an object at that path, and not a file.
+    expect(await readBlob(join(bare, '.git'), 'main', '')).toMatchObject({ ok: false })
+  })
+
+  test('a compare can skip the file list the compare page never reads', async () => {
+    const comparison = await compareRefs(join(bare, '.git'), firstSha, 'main', 100, { files: false })
+
+    expect(comparison.ok).toBe(true)
+    expect(comparison.files).toEqual([])
+    expect(comparison.commits.map(commit => commit.subject)).toEqual(['rename and add'])
+  })
+
+  test('one raw-and-numstat pass lists the same files as the two it replaced', async () => {
+    const comparison = await compareRefs(join(bare, '.git'), firstSha, 'main')
+    const byPath = Object.fromEntries(comparison.files.map(file => [file.path, file]))
+
+    expect(byPath['b.txt']).toMatchObject({ status: 'renamed', from: 'a.txt', additions: 1, deletions: 0 })
+    expect(byPath['new.txt']).toMatchObject({ status: 'added', additions: 1 })
+  })
+
+  test('a merge commit lists what it brought to the first parent', async () => {
+    // `diff-tree --first-parent` alone prints nothing for a merge, so a merge
+    // commit page said the merge changed no files.
+    git(bare, 'checkout', '-q', '-b', 'merging', 'main')
+    git(bare, 'merge', '-q', '--no-ff', '--no-edit', 'topic')
+    const merge = git(bare, 'rev-parse', 'HEAD').trim()
+
+    const commit = await commitDetail(join(bare, '.git'), merge)
+
+    expect(commit!.isMerge).toBe(true)
+    expect(commit!.files.map(file => file.path)).toEqual(['topic.txt'])
+  })
+
+  test('paging with --skip continues one walk, so a merge loses no commits', async () => {
+    // Restarting `git log` from the first commit of the next page walks only
+    // that commit's ancestors, which drops the other parent's commits.
+    const all = await commitHistory(join(bare, '.git'), 'merging', '', 50)
+    const first = await commitHistory(join(bare, '.git'), 'merging', '', 2)
+    const rest = await commitHistory(join(bare, '.git'), 'merging', '', 50, 2)
+
+    expect([...first, ...rest].map(commit => commit.sha)).toEqual(all.map(commit => commit.sha))
+    expect(all.map(commit => commit.subject)).toContain('topic work')
+  })
+})
+
+describe('parseRawNumstat', () => {
+  test('a path starting with a colon after a raw header is a path', () => {
+    const output = [
+      `:000000 100644 ${'0'.repeat(40)} ${'1'.repeat(40)} A`,
+      ':odd',
+      '2\t0\t:odd',
+      '',
+    ].join('\0')
+
+    expect(parseRawNumstat(output)).toEqual([{ path: ':odd', from: null, status: 'added', additions: 2, deletions: 0, binary: false }])
   })
 })
 

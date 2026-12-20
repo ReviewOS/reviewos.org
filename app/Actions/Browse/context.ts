@@ -21,9 +21,8 @@
 
 import type { GitRepositoryRow } from '../Git/access'
 import type { AuthenticatedToken } from '../Tokens/authenticate'
-import { findRepositoryByPath, mayUseService, tokenFromBasicAuth } from '../Git/access'
+import { findRepositoryByPath, mayUseService, servablePathFor, tokenFromBasicAuth } from '../Git/access'
 import { isSafeRevision } from '../Git/git'
-import { repositoryPath } from '../Git/storage'
 import { currentUser } from '../Identity/lookup'
 import { authenticateToken } from '../Tokens/authenticate'
 
@@ -32,6 +31,7 @@ export interface BrowseContext {
   /** Absolute path to the bare repository. */
   diskPath: string
   owner: string
+  /** The repository's own name, as the row spells it - not the URL's. */
   name: string
   /** The requested ref, or the repository's default branch. */
   ref: string
@@ -76,8 +76,20 @@ export async function browseContext(request: RequestInstance): Promise<BrowseRes
   if (!(await mayUseService(repository, viewerId, 'upload-pack', token)))
     return { ok: false, error: 'Not found', status: 404 }
 
-  const resolved = repositoryPath(owner, name)
-  if (!resolved.ok)
+  /*
+   * The path from the row's spelling of the name, through `servablePathFor`.
+   *
+   * The URL's spelling found the row - the name column's collation is
+   * case-insensitive - and was then used to build the disk path, which on a
+   * case-sensitive filesystem is a different directory: `/acme/Widgets` found
+   * `widgets` and handed git `acme/Widgets.git`, which is not there. It also
+   * skipped `ensureLocal`, so a repository not yet on this node 404'd here
+   * while the clone path materialized it (`storage.ts`: anything about to hand
+   * a path to git asks there).
+   */
+  const canonical = String(repository.name)
+  const diskPath = await servablePathFor(owner, canonical)
+  if (!diskPath)
     return { ok: false, error: 'Not found', status: 404 }
 
   const requested = String(request.get('ref') ?? '').trim()
@@ -90,7 +102,7 @@ export async function browseContext(request: RequestInstance): Promise<BrowseRes
 
   return {
     ok: true,
-    context: { repository, diskPath: resolved.path!, owner, name, ref, viewerId },
+    context: { repository, diskPath, owner, name: canonical, ref, viewerId },
   }
 }
 
@@ -139,4 +151,20 @@ export function browsePath(raw: unknown): string | null {
     return null
 
   return path
+}
+
+/**
+ * The answer when git could not run rather than could not find.
+ *
+ * A saturated process ceiling or a timed-out git is the server, not the
+ * repository, and every browse action used to report it as 404 - a path that
+ * exists answered "no such file" under load, which a client caches and a
+ * person believes. 503 with `Retry-After` is the truthful answer, and the one
+ * a client knows to retry.
+ */
+export function serverBusy(retryAfterSeconds = 5): Response {
+  return new Response(JSON.stringify({ error: 'The server is busy. Try again shortly.' }), {
+    status: 503,
+    headers: { 'Content-Type': 'application/json', 'Retry-After': String(retryAfterSeconds) },
+  })
 }

@@ -88,6 +88,13 @@ export async function createCommit(repositoryPath: string, input: CommitInput): 
     // which a bare repository does not have; `--index-info` handles additions
     // and removals alike (mode 0 removes) and takes them all in one process
     // rather than one per file.
+    //
+    // NUL-terminated (`-z`). Newline-terminated records made the path the one
+    // field that could end a record early: a path containing
+    // `\n100644 <sha>\t.github/workflows/ci.yml` staged a second file nobody
+    // named, and the repair agent hands this model-written paths. `isSafePath`
+    // now refuses control characters too; the framing means a path that got
+    // past it still could not become a record of its own.
     const entries: string[] = []
 
     for (const [path, content] of Object.entries(input.files)) {
@@ -110,8 +117,8 @@ export async function createCommit(repositoryPath: string, input: CommitInput): 
     if (entries.length > 0) {
       const staged = await runGit(
         repositoryPath,
-        ['update-index', '--add', '--remove', '--index-info'],
-        { input: `${entries.join('\n')}\n`, env },
+        ['update-index', '-z', '--add', '--remove', '--index-info'],
+        { input: `${entries.join('\0')}\0`, env },
       )
 
       if (!staged.ok)
@@ -203,7 +210,15 @@ export function isSafePath(path: string): boolean {
   if (!path || path.length > 4096)
     return false
 
-  if (path.startsWith('/') || path.includes('\0') || path.includes('\\'))
+  if (path.startsWith('/') || path.includes('\\'))
+    return false
+
+  // Control characters, not just NUL. A newline or tab is a record or field
+  // separator in every line-oriented git input this feeds (`--index-info`
+  // most of all), so a path carrying one could stage a file it did not name.
+  // No tool anybody uses produces such a filename on purpose.
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1F\x7F]/.test(path))
     return false
 
   const segments = path.split('/')
@@ -211,7 +226,10 @@ export function isSafePath(path: string): boolean {
   if (segments.some(segment => segment === '' || segment === '.' || segment === '..'))
     return false
 
-  return segments[0] !== '.git'
+  // Any `.git` component, in any case: git refuses those anywhere in a tree
+  // (and a case-insensitive checkout treats `.GIT` as the same directory), so
+  // the first segment alone was the narrowest form of the rule.
+  return !segments.some(segment => segment.toLowerCase() === '.git')
 }
 
 /**

@@ -28,7 +28,62 @@ export interface GitResult {
    * failure would make every bounded caller drop the bytes it budgeted for.
    */
   truncated?: boolean
+  /**
+   * Why git produced no answer, when the reason is the server rather than the
+   * repository. Without it a caller sees `ok: false` and can only guess, and
+   * every browse action guessed "no such file": a box under load answered 404
+   * for paths that exist, which a client caches and a person believes. Set
+   * only for these two; a git refusal leaves it undefined.
+   */
+  reason?: 'saturated' | 'timeout'
 }
+
+/**
+ * Whether a failed result was the server being busy rather than the repository
+ * saying no, so an action can answer 503 with `Retry-After` instead of 404.
+ */
+export function isUnavailable(result: Pick<GitResult, 'ok' | 'reason'>): boolean {
+  return !result.ok && (result.reason === 'saturated' || result.reason === 'timeout')
+}
+
+/**
+ * Kill a git child and every helper it started.
+ *
+ * `child.kill()` signals one pid. Git does its heavy work in helpers -
+ * `upload-pack` runs `pack-objects`, `archive` runs `gzip`, `clone` runs
+ * `index-pack` - so killing only the leader left the helper running with
+ * nobody reading it, holding CPU and disk the slot no longer accounted for,
+ * and on this host orphans of exactly that shape have ended in a watchdog
+ * panic. Children spawned here get their own process group (`detached`), so
+ * the group id is the leader's pid and one signal reaches all of them.
+ *
+ * ESRCH means the group is already gone, which is the outcome being asked
+ * for. Any other failure falls back to the single pid rather than doing
+ * nothing.
+ */
+export function killGitTree(child: { pid?: number, kill: (signal?: NodeJS.Signals | number) => unknown }): void {
+  if (process.platform !== 'win32' && child.pid) {
+    try {
+      process.kill(-child.pid, 'SIGKILL')
+
+      return
+    }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH')
+        return
+    }
+  }
+
+  try {
+    child.kill('SIGKILL')
+  }
+  catch {
+    // Already gone.
+  }
+}
+
+/** Whether children are spawned into their own process group on this platform. */
+const GROUPED = process.platform !== 'win32'
 
 /**
  * Refs that git will not let you write, and that this application will not ask
@@ -151,6 +206,14 @@ export function gitEnvironment(extra: Record<string, string> = {}): Record<strin
     // git prompt: a hung credential prompt would hold the request open.
     GIT_TERMINAL_PROMPT: '0',
     GIT_CONFIG_NOSYSTEM: '1',
+    // And never the server account's own `~/.gitconfig` either. Skipping the
+    // system file and reading the user's one left the same hole one directory
+    // over: whoever administers the box can set `diff.external`, a textconv
+    // driver, `core.fsmonitor` or a credential helper there, and every
+    // repository on the forge would then be read through it. Nothing here
+    // relies on global config (no `safe.directory`, no identity: the identity
+    // is set above), so the file is simply not read.
+    GIT_CONFIG_GLOBAL: '/dev/null',
   }
 }
 
@@ -196,7 +259,7 @@ export async function runGit(repositoryPath: string, args: string[], options: {
 } = {}): Promise<GitResult> {
   const { input, timeoutMs = 30_000, env = {}, maxBytes = RUN_GIT_MAX_BYTES, priority = 'interactive' } = options
 
-  const expired = (): GitResult => ({ ok: false, stdout: '', stderr: 'git deadline expired before starting the process', code: -1 })
+  const expired = (): GitResult => ({ ok: false, stdout: '', stderr: 'git deadline expired before starting the process', code: -1, reason: 'timeout' })
   const remaining = options.deadline === undefined ? undefined : options.deadline - performance.now()
   if (remaining !== undefined && (!Number.isFinite(remaining) || remaining <= 0))
     return expired()
@@ -204,7 +267,7 @@ export async function runGit(repositoryPath: string, args: string[], options: {
   const releaseSlot = await acquireGitSlot(priority, remaining === undefined ? undefined : Math.min(ACQUIRE_TIMEOUT_MS, Math.ceil(remaining)))
 
   if (!releaseSlot)
-    return { ok: false, stdout: '', stderr: `git not started: too many concurrent ${priority} git processes`, code: -1 }
+    return { ok: false, stdout: '', stderr: `git not started: too many concurrent ${priority} git processes`, code: -1, reason: 'saturated' }
 
   const executionTimeoutMs = options.deadline === undefined ? timeoutMs : Math.min(timeoutMs, Math.ceil(options.deadline - performance.now()))
   if (executionTimeoutMs <= 0) {
@@ -222,14 +285,13 @@ export async function runGit(repositoryPath: string, args: string[], options: {
    * explosion that takes a scraper down.
    */
   const startedNs = Bun.nanoseconds()
-  const subcommand = String(args.find(argument => !argument.startsWith('-')) ?? 'unknown')
+  const subcommand = gitSubcommand(args)
 
   return await new Promise<GitResult>((resolvePromise) => {
     // Git starts helpers (clone starts index-pack). Give this invocation its
     // own process group so a timeout cannot leave a helper writing into scratch
     // after the caller has released its slot or retired that workspace.
-    const grouped = process.platform !== 'win32'
-    const child = spawn('git', ['--git-dir', repositoryPath, ...args], { env: gitEnvironment(env), detached: grouped })
+    const child = spawn('git', ['--git-dir', repositoryPath, ...args], { env: gitEnvironment(env), detached: GROUPED })
 
     const record = () => {
       // The slot is held exactly as long as the child could be running, and
@@ -254,20 +316,14 @@ export async function runGit(repositoryPath: string, args: string[], options: {
       if (settled || interrupted) return
       interrupted = result
       clearTimeout(timer)
-      try {
-        if (grouped && child.pid) process.kill(-child.pid, 'SIGKILL')
-        else child.kill('SIGKILL')
-      }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') child.kill('SIGKILL')
-      }
+      killGitTree(child)
       // Settle on close, after Git and its helpers have closed their pipes.
       // The caller must not reclaim their workspace while they can still write.
     }
 
     const timer = setTimeout(() => {
       if (!settled) {
-        interrupt({ ok: false, stdout, stderr: `${stderr}\ngit timed out after ${executionTimeoutMs}ms`, code: -1 })
+        interrupt({ ok: false, stdout, stderr: `${stderr}\ngit timed out after ${executionTimeoutMs}ms`, code: -1, reason: 'timeout' })
       }
     }, executionTimeoutMs)
 
@@ -328,10 +384,42 @@ export async function runGit(repositoryPath: string, args: string[], options: {
     })
 
     if (input !== undefined) {
+      // A git that exits before reading all of its input (a bad argument, a
+      // timeout kill) closes the pipe under the write, and the EPIPE arrives as
+      // an `error` event on stdin. With no listener that event is an uncaught
+      // exception and takes the process down; the child's own exit code is
+      // what reports the failure, so the write error has nothing to add.
+      child.stdin.on('error', () => undefined)
       child.stdin.write(input)
       child.stdin.end()
     }
   })
+}
+
+/**
+ * The subcommand of a git argument list, for the metric label.
+ *
+ * The first argument not starting with `-` was the old rule, and `-c` broke
+ * it: `['-c', 'core.quotePath=false', 'grep', ...]` was labelled
+ * `core.quotePath=false`, and `serviceArgs` puts a `-c` in front of every
+ * upload-pack. Options that take a separate value are skipped with it.
+ */
+export function gitSubcommand(args: string[]): string {
+  const takesValue = new Set(['-c', '-C', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'])
+
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index]!
+
+    if (takesValue.has(argument)) {
+      index += 1
+      continue
+    }
+
+    if (!argument.startsWith('-'))
+      return argument
+  }
+
+  return 'unknown'
 }
 
 /**
@@ -344,7 +432,16 @@ export async function runGit(repositoryPath: string, args: string[], options: {
  * ceiling, and exists for it to build on.
  */
 export function spawnGit(repositoryPath: string, args: string[], env: Record<string, string> = {}) {
-  return spawn('git', ['--git-dir', repositoryPath, ...args], { env: gitEnvironment(env) })
+  // Its own process group, the same as `runGit`, so `killGitTree` can take the
+  // helpers down with it: a cancelled clone used to kill `upload-pack` and leave
+  // `pack-objects` packing for nobody.
+  const child = spawn('git', ['--git-dir', repositoryPath, ...args], { env: gitEnvironment(env), detached: GROUPED })
+
+  // A caller writing a request body into a git that already died gets EPIPE
+  // as an `error` on stdin, and an unhandled one is an uncaught exception.
+  child.stdin?.on('error', () => undefined)
+
+  return child
 }
 
 /**
@@ -374,10 +471,19 @@ export async function spawnGitLimited(
   // only ends once somebody reads it to the end: a clone whose client walked
   // away (a cancelled CI run, mid-checkout) killed git with output still
   // unread, so `close` never came and the slot never returned. Eight of those
-  // and every transfer answered 503 until the server restarted. Once git has
-  // exited it holds no CPU, disk or memory of its own, which is all the slot
-  // ever stood for; whatever output remains is already in this process.
-  child.on('exit', release)
+  // and every transfer answered 503 until the server restarted.
+  //
+  // But the leader exiting is not the work being done: a helper it started
+  // (`pack-objects` under `upload-pack`) can outlive it, and releasing then
+  // handed the slot to a new process while the old helper still held the CPU.
+  // So at exit the rest of the group is swept first. A leader that exits
+  // normally has already waited for its helpers, so the sweep finds nothing;
+  // one that was killed takes its helpers with it, and only then is the slot
+  // free for somebody else.
+  child.on('exit', () => {
+    killGitTree(child)
+    release()
+  })
   child.on('close', release)
   child.on('error', release)
 
@@ -490,7 +596,10 @@ export async function mirrorClone(from: string, to: string, options: {
     return { ok: false, stdout: '', stderr: 'git not started: too many concurrent background git processes', code: -1 }
 
   return await new Promise<GitResult>((resolvePromise) => {
-    const child = spawn('git', mirrorCloneArgs(from, to), { env: gitEnvironment() })
+    // Grouped, so the timeout below reaches `index-pack` and the remote
+    // helper as well as `clone` itself: killing only the leader left them
+    // writing into a destination the caller is about to clean up.
+    const child = spawn('git', mirrorCloneArgs(from, to), { env: gitEnvironment(), detached: GROUPED })
 
     let stderr = ''
     let settled = false
@@ -499,9 +608,9 @@ export async function mirrorClone(from: string, to: string, options: {
       if (settled)
         return
       settled = true
-      child.kill('SIGKILL')
+      killGitTree(child)
       releaseSlot()
-      resolvePromise({ ok: false, stdout: '', stderr: `${stderr}\ngit clone timed out after ${timeoutMs}ms`, code: -1 })
+      resolvePromise({ ok: false, stdout: '', stderr: `${stderr}\ngit clone timed out after ${timeoutMs}ms`, code: -1, reason: 'timeout' })
     }, timeoutMs)
 
     child.stderr.setEncoding('utf8')

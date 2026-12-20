@@ -27,9 +27,8 @@
 import type { MalwareScanner } from '../Security/malware'
 import type { Finding, SecretPattern } from './secrets'
 import { Buffer } from 'node:buffer'
-import process from 'node:process'
 import { scanMalwareBytes } from '../Security/malware'
-import { isFullSha, runGit } from './git'
+import { isFullSha, killGitTree, runGit, spawnGitLimited } from './git'
 import { ZERO_SHA } from './push'
 import { assertConfiguredScanBudget, CONFIGURED_SCAN_BUDGET_MS, ConfiguredPatternError } from './patterns'
 import { scanDiff } from './secrets'
@@ -122,7 +121,12 @@ export async function scanUpdate(
 
   const args = [
     'log',
-    `--max-count=${SCAN_COMMIT_LIMIT}`,
+    // One past the limit, so a push that reaches it can be told from one that
+    // ends exactly at it. Asking for the limit itself dropped every older
+    // commit without a word: a 150-commit push was scanned as its newest
+    // hundred and reported complete, and the fifty it skipped are where a
+    // credential added and later "removed" lives.
+    `--max-count=${SCAN_COMMIT_LIMIT + 1}`,
     '--patch',
     // No colour, no renames, no context: the added lines are all that is read,
     // and context lines are patch text nobody scans.
@@ -163,15 +167,29 @@ export async function scanUpdate(
     env: options.quarantine as Record<string, string> | undefined,
   })
 
+  const pastCommitLimit = result.ok && countLoggedCommits(result.stdout) > SCAN_COMMIT_LIMIT
+  const truncated = result.truncated === true || pastCommitLimit
+
   if (configured) {
     assertConfiguredScanBudget(deadline)
-    if (!result.ok || result.truncated)
+    if (!result.ok || truncated)
       throw new ConfiguredPatternError(new Error('Configured credential scan could not read the complete patch'))
   }
   if (!result.ok)
     return { findings: [], truncated: false }
 
-  return { findings: scanDiff(result.stdout, options.extra, deadline), truncated: result.truncated === true }
+  return { findings: scanDiff(result.stdout, options.extra, deadline), truncated }
+}
+
+/**
+ * How many commits a default-format `git log --patch` printed.
+ *
+ * Each starts with `commit <sha>` at the start of a line. Nothing else in the
+ * output can: message lines are indented, and with `--unified=0` every patch
+ * line starts with `diff`, `index`, `---`, `+++`, `@@`, `+` or `-`.
+ */
+export function countLoggedCommits(stdout: string): number {
+  return stdout.match(/^commit [0-9a-f]{40}/gm)?.length ?? 0
 }
 
 /**
@@ -291,12 +309,13 @@ export async function scanMalwareUpdate(
 
   const revArgs = [
     'rev-list',
-    `--max-count=${SCAN_COMMIT_LIMIT}`,
+    // One past the limit, for the same reason as `scanUpdate`: at exactly the
+    // limit, the blobs of every older commit were never listed and the result
+    // still said it was complete.
+    `--max-count=${SCAN_COMMIT_LIMIT + 1}`,
+    // With object names, so a finding names the file rather than a hash.
     '--objects',
-    '--no-object-names',
   ]
-  // Note: we WANT object paths so findings report the exact file path, so omit --no-object-names.
-  revArgs.pop()
 
   let input: string | undefined
   if (isFullSha(before) && before !== ZERO_SHA) {
@@ -307,20 +326,33 @@ export async function scanMalwareUpdate(
     input = [after, ...(options.excludeRefs ?? []).map(ref => `^${ref}`)].join('\n')
   }
 
+  const env = options.quarantine as Record<string, string> | undefined
+  const incomplete = (scannedBlobs = 0, scannedBytes = 0, findings: MalwareBlobFinding[] = []): MalwareScanResult =>
+    ({ findings, scannedBlobs, scannedBytes, truncated: true })
+
   const listResult = await runGit(repositoryPath, revArgs, {
     timeoutMs: 20_000,
     input,
     maxBytes: 2 * 1024 * 1024,
     priority: 'background',
-    env: options.quarantine as Record<string, string> | undefined,
+    env,
   })
 
+  // A list that could not be read is a scan that did not happen. It used to
+  // come back as "no findings, complete", which is the answer a clean push
+  // gets.
   if (!listResult.ok)
-    return { findings: [], scannedBlobs: 0, scannedBytes: 0, truncated: false }
+    return incomplete()
 
   const candidates = new Map<string, string>()
   let truncated = listResult.truncated === true
+  let commits = 0
   for (const rawLine of listResult.stdout.split('\n')) {
+    // A commit is printed bare, a tree or blob with its path after a space.
+    if (rawLine.length === 40 && isFullSha(rawLine)) {
+      commits += 1
+      continue
+    }
     if (rawLine.length < 42)
       continue
     const space = rawLine.indexOf(' ')
@@ -337,66 +369,83 @@ export async function scanMalwareUpdate(
     }
   }
 
+  if (commits > SCAN_COMMIT_LIMIT)
+    truncated = true
+
   if (candidates.size === 0)
     return { findings: [], scannedBlobs: 0, scannedBytes: 0, truncated }
 
-  const oids = [...candidates.keys()]
-  const batchInput = `${oids.join('\n')}\n`
-  const env: Record<string, string | undefined> = {
-    ...process.env,
-    ...(options.quarantine ?? {}),
-  }
-
-  const proc = Bun.spawn(['git', '--git-dir', repositoryPath, 'cat-file', '--batch'], {
-    stdin: new Blob([batchInput]),
-    stdout: 'pipe',
-    stderr: 'pipe',
+  /*
+   * Sizes first, bytes second.
+   *
+   * The old shape asked `cat-file --batch` for every candidate and read the
+   * whole answer into memory before looking at a single size, so the per-blob
+   * and total budgets were checked against bytes already held: a push of five
+   * hundred large blobs put gigabytes into this process to discover that it
+   * was over a 64 MiB budget. `--batch-check` answers with sizes alone, the
+   * budgets pick the blobs, and only those are read.
+   */
+  const checked = await runGit(repositoryPath, ['cat-file', '--batch-check'], {
+    timeoutMs: 20_000,
+    input: `${[...candidates.keys()].join('\n')}\n`,
+    maxBytes: 1024 * 1024,
+    priority: 'background',
     env,
   })
 
-  const rawOut = new Uint8Array(await new Response(proc.stdout).arrayBuffer())
-  const exitCode = await proc.exited
-  if (exitCode !== 0)
-    return { findings: [], scannedBlobs: 0, scannedBytes: 0, truncated }
+  if (!checked.ok || checked.truncated)
+    return incomplete()
 
-  const findings: MalwareBlobFinding[] = []
-  let scannedBlobs = 0
-  let scannedBytes = 0
-  let pos = 0
-
-  while (pos < rawOut.length) {
-    // Find header newline
-    let nl = pos
-    while (nl < rawOut.length && rawOut[nl] !== 0x0A)
-      nl++
-    if (nl >= rawOut.length)
-      break
-
-    const header = Buffer.from(rawOut.subarray(pos, nl)).toString('utf8')
-    pos = nl + 1
-
-    const [oid, objType, sizeText] = header.split(' ')
-    if (!oid || !objType || objType === 'missing' || sizeText === undefined)
+  const selected: Array<{ oid: string, size: number }> = []
+  let plannedBytes = 0
+  for (const line of checked.stdout.split('\n')) {
+    const [oid, objType, sizeText] = line.split(' ')
+    if (!oid || objType !== 'blob' || sizeText === undefined)
       continue
 
     const size = Number.parseInt(sizeText, 10)
-    if (!Number.isSafeInteger(size) || size < 0 || pos + size > rawOut.length)
-      break
-
-    const body = rawOut.subarray(pos, pos + size)
-    pos += size + 1 // trailing LF after object payload
-
-    if (objType !== 'blob')
+    if (!Number.isSafeInteger(size) || size < 0)
       continue
 
     if (size > maxBlobBytes) {
       truncated = true
       continue
     }
-    if (scannedBytes + size > totalByteLimit) {
+    if (plannedBytes + size > totalByteLimit) {
       truncated = true
       break
     }
+
+    plannedBytes += size
+    selected.push({ oid, size })
+  }
+
+  if (selected.length === 0)
+    return { findings: [], scannedBlobs: 0, scannedBytes: 0, truncated }
+
+  const raw = await readBatch(repositoryPath, selected, env)
+  if (!raw)
+    return incomplete()
+
+  const findings: MalwareBlobFinding[] = []
+  let scannedBlobs = 0
+  let scannedBytes = 0
+  let pos = 0
+
+  for (const { oid, size } of selected) {
+    // `<oid> blob <size>\n<bytes>\n`, in the order asked, sizes as checked.
+    const nl = raw.indexOf(0x0A, pos)
+    if (nl === -1)
+      return incomplete(scannedBlobs, scannedBytes, findings)
+
+    const header = raw.subarray(pos, nl).toString('utf8')
+    pos = nl + 1
+
+    if (header !== `${oid} blob ${size}` || pos + size > raw.length)
+      return incomplete(scannedBlobs, scannedBytes, findings)
+
+    const body = raw.subarray(pos, pos + size)
+    pos += size + 1
 
     const filePath = candidates.get(oid) ?? oid
     scannedBlobs++
@@ -418,6 +467,78 @@ export async function scanMalwareUpdate(
   }
 
   return { findings, scannedBlobs, scannedBytes, truncated }
+}
+
+/** How long reading the selected blobs may take before the scan is called incomplete. */
+const MALWARE_READ_TIMEOUT_MS = 20_000
+
+/**
+ * Read exactly the blobs the budget selected, or null.
+ *
+ * Through `spawnGitLimited`, so it holds a `background` slot and gets the same
+ * environment every other git child does - the bare `Bun.spawn` it replaces
+ * had neither, so a push storm could start any number of these and each one
+ * read the server account's git config. The answer's length is known before
+ * the first byte (the sizes came from `--batch-check`), so it is read into
+ * one buffer of that size and anything past it is a failure, not more memory.
+ *
+ * Null means the scan did not complete - saturation, a timeout, git failing,
+ * output that was not what was asked for - and the caller reports it as
+ * truncated so the incomplete-scan policy decides, rather than the old
+ * `findings: []` which read as a clean push.
+ */
+async function readBatch(
+  repositoryPath: string,
+  selected: ReadonlyArray<{ oid: string, size: number }>,
+  env: Record<string, string> | undefined,
+): Promise<Buffer | null> {
+  const expected = selected.reduce((total, { oid, size }) => total + Buffer.byteLength(`${oid} blob ${size}\n`) + size + 1, 0)
+
+  const child = await spawnGitLimited('background', repositoryPath, ['cat-file', '--batch'], env ?? {})
+  if (!child)
+    return null
+
+  return await new Promise<Buffer | null>((resolvePromise) => {
+    const buffer = Buffer.allocUnsafe(expected)
+    let filled = 0
+    let failed = false
+
+    const fail = () => {
+      if (failed)
+        return
+      failed = true
+      killGitTree(child)
+    }
+
+    const timer = setTimeout(fail, MALWARE_READ_TIMEOUT_MS)
+
+    // Read and dropped: a pipe nobody drains fills, and git blocks on it.
+    child.stderr.resume()
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (failed)
+        return
+      if (filled + chunk.length > expected) {
+        fail()
+        return
+      }
+      chunk.copy(buffer, filled)
+      filled += chunk.length
+    })
+
+    child.on('error', () => {
+      clearTimeout(timer)
+      failed = true
+      resolvePromise(null)
+    })
+
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      resolvePromise(!failed && code === 0 && filled === expected ? buffer : null)
+    })
+
+    child.stdin.end(`${selected.map(({ oid }) => oid).join('\n')}\n`)
+  })
 }
 
 export function malwareReportLines(findings: readonly MalwareBlobFinding[], truncated = false): string[] {
