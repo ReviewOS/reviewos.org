@@ -207,20 +207,27 @@ const feedRows = feed.entries.map(entry => ({
  * a self-hosted forge for one team it is a wall of empty boxes. Three counts
  * that say what somebody actually did are more information in less space.
  */
-const summary = account
+// Counted by the database, for the three verbs shown and nothing else. This
+// read up to two thousand rows of every verb and counted three of them here,
+// so anybody with more than two thousand events had numbers that stopped
+// growing and said nothing about having stopped.
+const summary: any[] = account
   ? await db
       .selectFrom('activity_events')
-      .select(['verb'])
+      .select(['verb', db.fn.count('id').as('times')])
       .where('actor_id', '=', Number(account.id))
       .where(...(isSelf ? ['id', '>', 0] as const : ['is_public', '=', true] as const))
-      .limit(2000)
+      .where('verb', 'in', ['opened_pull_request', 'reviewed', 'opened_issue'])
+      .groupBy('verb')
       .execute()
   : []
 
+const timesFor = (verb: string): number => Number(summary.find((row: any) => String(row.verb) === verb)?.times) || 0
+
 const counts = {
-  pullRequests: summary.filter((row: any) => String(row.verb) === 'opened_pull_request').length,
-  reviews: summary.filter((row: any) => String(row.verb) === 'reviewed').length,
-  issues: summary.filter((row: any) => String(row.verb) === 'opened_issue').length,
+  pullRequests: timesFor('opened_pull_request'),
+  reviews: timesFor('reviewed'),
+  issues: timesFor('opened_issue'),
 }
 
 const displayName = String(account?.name || organization?.name || handle)

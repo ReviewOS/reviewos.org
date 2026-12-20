@@ -285,3 +285,12 @@ step in a migration.
   command, so the test runs the real thing: an export whose only caller is a CLI
   entry point is an export nothing exercises, and this is the feature whose
   entire purpose is being trustworthy.
+
+## Audit, December 2026
+
+- [x] **A GitLab or Gitea import cloned from GitHub** whenever the clone base was configured, and
+  sent the GitHub token to every forge. The clone comes from the forge being imported, and each
+  forge gets its own token (`GITHUB_TOKEN`, `GITLAB_TOKEN`, `GITEA_TOKEN`).
+- [x] **Imported comments were deduplicated by upstream id across every repository**, so a second
+  import could silently drop comments. They are matched within their own issue or thread.
+- [x] **A truncated upstream listing imported as if complete.** The import records the problem.

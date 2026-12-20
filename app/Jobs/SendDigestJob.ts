@@ -1,8 +1,11 @@
 import type { EmailTemplateReference } from '@stacksjs/email'
 import { Job } from '@stacksjs/queue'
+import type { Schedule } from '../Actions/Notification/delivery'
+import { localTimeIn, parseDays, parseEventList } from '../Actions/Notification/clock'
+import { deliveryDecision } from '../Actions/Notification/delivery'
 import { batchNotifications } from '../Actions/Notification/recipients'
-import { deliveryFor } from '../Actions/Notification/settings'
-import { dbTimestamp } from '../Actions/Support/sql'
+import { dbTimestamp, portable } from '../Actions/Support/sql'
+import { db } from '@stacksjs/database'
 
 /**
  * Send what was held, as one message per thread.
@@ -61,6 +64,23 @@ const GIVE_UP_AFTER_MS = 3 * 24 * 60 * 60 * 1000
  */
 const TRIED_AND_FAILED = 'the digest could not be sent'
 
+/**
+ * How long a sweep's claim on its rows lasts.
+ *
+ * Rows are claimed before they are sent, so two sweeps that overlap - a slow
+ * one still mailing when the scheduler starts the next - cannot both pick up
+ * the same rows and send everyone their digest twice. The claim is a token in
+ * `metadata` plus the time in `updated_at`, rather than a `sending` status,
+ * because the status column is an enum in both engines and a value it does not
+ * have would fail every sweep until a migration ran. A sweep that dies mid-run
+ * leaves its claim behind, and after this long the next sweep takes it over:
+ * held rather than dropped applies to a crashed worker too.
+ */
+const CLAIM_LEASE_MS = 15 * 60 * 1000
+
+/** The prefix of a claim token, so a claim is recognisable in the table. */
+const CLAIM_PREFIX = 'digest-claim:'
+
 export default new Job({
   name: 'SendDigestJob',
   description: 'Send held notifications, grouped by thread',
@@ -75,145 +95,306 @@ export default new Job({
     const windowMs = Math.max(1, Number(payload?.windowMinutes ?? 30)) * 60_000
     const now = Date.now()
 
+    /*
+     * Email with nowhere to go, settled before anything is read.
+     *
+     * These used to be counted as failed and skipped over without being
+     * touched, so they stayed pending, were read first on every sweep because
+     * they were oldest, and - with the two thousand row limit below - would in
+     * time fill the whole read and stop every other digest on the instance.
+     * An empty address is not going to fill itself in; `skipped` with the
+     * reason is the honest record.
+     */
+    let retired = 0
+
+    try {
+      const unaddressable = await db
+        .updateTable('notification_deliveries')
+        .set({ status: 'skipped', error: 'no address on file', updated_at: dbTimestamp() })
+        .where('status', '=', 'pending')
+        .where('channel', '=', 'email')
+        .where('recipient', '=', '')
+        .executeTakeFirst()
+
+      retired = Number((unaddressable as any)?.numUpdatedRows ?? 0)
+    }
+    catch (error) {
+      // Not worth the sweep. The rows stay pending and the next one retries.
+      console.error('[digest] could not settle unaddressable rows:', error)
+    }
+
     const pending = await db
       .selectFrom('notification_deliveries')
-      .select(['id', 'user_id', 'channel', 'recipient', 'subject', 'body', 'created_at', 'error'])
+      .select(['id', 'user_id', 'channel', 'recipient', 'subject', 'body', 'created_at', 'error', 'metadata', 'updated_at'])
       .where('status', '=', 'pending')
-      // Email only. Push is not wired up, and a digest push would be an
-      // interruption about a list, which is the opposite of what the channel is
-      // for. Its rows stay pending rather than being marked sent by something
-      // that did not send them.
-      .where('channel', '=', 'email')
+      /*
+       * Email and push. Push used to be left out on the grounds that a digest
+       * push is an interruption about a list - but `SendNotificationJob` holds
+       * push rows exactly as it holds email ones, for quiet hours as well as for
+       * a digest preference, and nothing else ever read them. Leaving them out
+       * did not avoid a list-shaped push, it dropped every held push silently.
+       * One push per thread, collapsed by its link, is what a held push becomes.
+       */
+      .where('channel', 'in', ['email', 'push'])
       .orderBy('created_at', 'asc')
       .limit(2000)
       .execute()
 
     if (pending.length === 0)
-      return { ok: true, sent: 0, held: 0 }
+      return { ok: true, sent: 0, held: 0, skipped: retired }
 
-    // Whose window is open right now, asked once per person rather than once
-    // per row: a reader with forty held notifications is the ordinary case.
-    const open = new Map<number, boolean>()
+    // A row another sweep is holding is not this sweep's to send, nor to count
+    // as held: it is mid-flight.
+    const unclaimed = pending.filter(row => !liveClaim(row, now))
 
-    for (const row of pending) {
-      const userId = Number(row.user_id)
-      if (open.has(userId))
-        continue
+    // Whose window is open right now: one read for everybody in the batch, not
+    // one per person. A sweep over two thousand rows from four hundred people
+    // used to be four hundred queries before the first message went out.
+    const open = await openWindows([...new Set(unclaimed.map(row => Number(row.user_id)))], now)
 
-      try {
-        const outcome = await deliveryFor({
-          userId,
-          channel: 'email',
-          // The digest itself is not one of the nine events, so it cannot break
-          // through a schedule the way a named event can. A digest that ignored
-          // quiet hours would defeat the setting it exists to serve.
-          event: 'digest',
-          subjects: [],
-          nowMs: now,
-        })
+    const ready = unclaimed.filter(row => open.get(Number(row.user_id)))
 
-        open.set(userId, outcome.decision === 'send')
-      }
-      catch {
-        // A recipient whose settings cannot be read is left held rather than
-        // mailed. The next sweep tries again; the alternative is sending at an
-        // hour they asked to be left alone because a query failed.
-        open.set(userId, false)
-      }
-    }
+    if (ready.length === 0)
+      return { ok: true, sent: 0, held: unclaimed.length, skipped: retired }
 
-    const ready = pending.filter(row => open.get(Number(row.user_id)))
-
-    const batches = batchNotifications(
-      ready.map(row => ({
-        userId: Number(row.user_id),
-        event: String(row.subject ?? ''),
-        // The link is the thread. Grouping by it means two notifications that
-        // send the reader to the same screen are one trip, which is the same
-        // rule the inbox collapses by.
-        subjectKey: String(row.body ?? ''),
-        at: Date.parse(String(row.created_at ?? '')) || now,
-      })),
-      windowMs,
-    )
+    const token = `${CLAIM_PREFIX}${crypto.randomUUID()}`
+    const claimed = await claim(ready.map(row => Number(row.id)), token, now)
 
     let sent = 0
     let failed = 0
     let abandoned = 0
+    let skipped = retired
 
-    for (const batch of batches) {
-      const rows = ready.filter(row =>
-        Number(row.user_id) === batch.userId
-        && String(row.body ?? '') === batch.subjectKey
-        && withinBatch(row, batch, now))
+    try {
+      // Grouped per channel as well as per person and thread, so a held push
+      // and a held email about the same pull request are two deliveries on the
+      // two channels they were held for.
+      for (const channel of ['email', 'push'] as const) {
+        const own = claimed.filter(row => String(row.channel) === channel)
 
-      if (rows.length === 0)
-        continue
+        const batches = batchNotifications(
+          own.map(row => ({
+            userId: Number(row.user_id),
+            event: String(row.subject ?? ''),
+            // The link is the thread. Grouping by it means two notifications that
+            // send the reader to the same screen are one trip, which is the same
+            // rule the inbox collapses by.
+            subjectKey: String(row.body ?? ''),
+            at: Date.parse(String(row.created_at ?? '')) || now,
+          })),
+          windowMs,
+        )
 
-      const address = String(rows[0]?.recipient ?? '')
-      if (!address) {
-        failed += 1
-        continue
-      }
+        for (const batch of batches) {
+          const rows = own.filter(row =>
+            Number(row.user_id) === batch.userId
+            && String(row.body ?? '') === batch.subjectKey
+            && withinBatch(row, batch, now))
 
-      const ok = await deliver(address, batch.subjectKey, rows.map(row => String(row.subject ?? '')))
+          if (rows.length === 0)
+            continue
 
-      if (!ok) {
-        failed += 1
+          const ids = rows.map(row => Number(row.id))
+          const titles = rows.map(row => String(row.subject ?? ''))
 
-        const ids = rows.map(row => Number(row.id))
-        const tried = rows.every(row => String(row.error ?? '') === TRIED_AND_FAILED)
-        const oldest = Math.min(...rows.map(row => Date.parse(String(row.created_at ?? '')) || now))
+          const outcome = channel === 'email'
+            ? await deliverEmail(String(rows[0]?.recipient ?? ''), batch.subjectKey, titles)
+            : await deliverPush(batch.userId, batch.subjectKey, titles)
 
-        /*
-         * Tried before, and old enough that it is not going to work.
-         *
-         * Marked `failed` rather than left pending, because pending means "the
-         * next sweep will try this" and the next sweep will fail too - forever,
-         * for every sweep, ahead of everything newer. The row and its reason
-         * stay in the table; what stops is the retrying.
-         */
-        if (tried && now - oldest > GIVE_UP_AFTER_MS) {
-          await db
-            .updateTable('notification_deliveries')
-            .set({ status: 'failed', error: `${TRIED_AND_FAILED}, and it is too old to keep trying`, updated_at: dbTimestamp() })
-            .where('id', 'in', ids)
-            .execute()
+          if (outcome.ok) {
+            await settle(ids, token, { status: 'sent', sent_at: dbTimestamp() })
+            sent += 1
+            continue
+          }
 
-          abandoned += rows.length
-          continue
+          // Permanently not going to happen - no address, no push keys on this
+          // instance, no browser subscribed. Retrying would reach the same answer
+          // on every sweep, ahead of everything newer.
+          if (outcome.permanent) {
+            await settle(ids, token, { status: 'skipped', error: outcome.error })
+            skipped += rows.length
+            continue
+          }
+
+          failed += 1
+
+          const tried = rows.every(row => String(row.error ?? '') === TRIED_AND_FAILED)
+          const oldest = Math.min(...rows.map(row => Date.parse(String(row.created_at ?? '')) || now))
+
+          /*
+           * Tried before, and old enough that it is not going to work.
+           *
+           * Marked `failed` rather than left pending, because pending means "the
+           * next sweep will try this" and the next sweep will fail too - forever,
+           * for every sweep, ahead of everything newer. The row and its reason
+           * stay in the table; what stops is the retrying.
+           */
+          if (tried && now - oldest > GIVE_UP_AFTER_MS) {
+            await settle(ids, token, { status: 'failed', error: `${TRIED_AND_FAILED}, and it is too old to keep trying` })
+            abandoned += rows.length
+            continue
+          }
+
+          /*
+           * Otherwise left pending on purpose, with the attempt recorded. A
+           * failed digest that marked its rows sent would lose every notification
+           * in it, and the whole point of holding rather than dropping is that
+           * nothing is lost. The `error` is what makes the *next* sweep able to
+           * tell a row that has been failing from one that has never been tried.
+           */
+          await settle(ids, token, { error: TRIED_AND_FAILED })
         }
-
-        /*
-         * Otherwise left pending on purpose, with the attempt recorded. A
-         * failed digest that marked its rows sent would lose every notification
-         * in it, and the whole point of holding rather than dropping is that
-         * nothing is lost. The `error` is what makes the *next* sweep able to
-         * tell a row that has been failing from one that has never been tried.
-         */
-        if (!tried) {
-          await db
-            .updateTable('notification_deliveries')
-            .set({ error: TRIED_AND_FAILED, updated_at: dbTimestamp() })
-            .where('id', 'in', ids)
-            .execute()
-        }
-
-        continue
       }
-
-      await db
-        .updateTable('notification_deliveries')
-        .set({ status: 'sent', sent_at: dbTimestamp() })
-        .where('id', 'in', rows.map(row => Number(row.id)))
-        .execute()
-
-      sent += 1
+    }
+    finally {
+      // Whatever this sweep claimed and did not settle goes back, so the next
+      // sweep does not have to wait out the lease for rows nobody is sending.
+      await release(token)
     }
 
-    return { ok: true, sent, failed, abandoned, held: pending.length - ready.length }
+    return { ok: true, sent, failed, abandoned, skipped, held: unclaimed.length - ready.length }
   },
 })
+
+/** Whether a row is claimed by a sweep whose lease has not run out. */
+export function liveClaim(row: { metadata?: unknown, updated_at?: unknown }, nowMs: number): boolean {
+  const metadata = String(row.metadata ?? '')
+
+  if (!metadata.startsWith(CLAIM_PREFIX))
+    return false
+
+  const touched = Date.parse(String(row.updated_at ?? ''))
+
+  // No time on a claim is treated as live rather than stale: taking over a
+  // claim that is still being sent is the double send this exists to stop.
+  return Number.isNaN(touched) || nowMs - touched < CLAIM_LEASE_MS
+}
+
+/**
+ * Take the rows, atomically, and answer with the ones this sweep now holds.
+ *
+ * One conditional `UPDATE`: a row is taken only if it is still pending and
+ * nobody holds a live claim on it, so of two overlapping sweeps exactly one
+ * gets each row. Then the rows are read back *by token*, never by the ids
+ * asked for - the ids include whatever the other sweep won.
+ *
+ * Raw SQL because the claim needs an `OR`, and the query builder drops
+ * expression callbacks silently - the defect `Repo/counters.ts` describes.
+ */
+async function claim(ids: readonly number[], token: string, nowMs: number): Promise<any[]> {
+  const claimed: any[] = []
+
+  for (let index = 0; index < ids.length; index += 500) {
+    const chunk = ids.slice(index, index + 500)
+    const placeholders = chunk.map((_, offset) => `$${offset + 4}`).join(', ')
+
+    await db.unsafe(
+      portable(`UPDATE "notification_deliveries" SET "metadata" = $1, "updated_at" = $2
+        WHERE "status" = 'pending'
+          AND ("metadata" IS NULL OR "metadata" NOT LIKE '${CLAIM_PREFIX}%' OR "updated_at" IS NULL OR "updated_at" < $3)
+          AND "id" IN (${placeholders})`),
+      [token, dbTimestamp(new Date(nowMs)), dbTimestamp(new Date(nowMs - CLAIM_LEASE_MS)), ...chunk],
+    ).execute()
+  }
+
+  claimed.push(...await db
+    .selectFrom('notification_deliveries')
+    .select(['id', 'user_id', 'channel', 'recipient', 'subject', 'body', 'created_at', 'error'])
+    .where('metadata', '=', token)
+    .where('status', '=', 'pending')
+    .execute())
+
+  return claimed
+}
+
+/** Write an outcome onto rows this sweep holds, and let go of them. */
+async function settle(ids: readonly number[], token: string, values: Record<string, unknown>): Promise<void> {
+  await db
+    .updateTable('notification_deliveries')
+    .set({ ...values, metadata: null, updated_at: dbTimestamp() })
+    .where('id', 'in', [...ids])
+    .where('metadata', '=', token)
+    .execute()
+}
+
+/** Let go of anything this sweep still holds. Never throws. */
+async function release(token: string): Promise<void> {
+  try {
+    await db
+      .updateTable('notification_deliveries')
+      .set({ metadata: null })
+      .where('metadata', '=', token)
+      .execute()
+  }
+  catch (error) {
+    // The lease expires on its own; this only saves the next sweep the wait.
+    console.error('[digest] could not release its claim:', error)
+  }
+}
+
+/**
+ * Whose delivery window is open now, for everybody at once.
+ *
+ * The same answer `deliveryFor` gives for a digest - no subjects, so no mutes;
+ * the digest is not one of the named events, so nothing breaks through - read
+ * for every recipient in one query instead of one query per recipient. A
+ * missing schedule row means unconstrained, exactly as it does there.
+ *
+ * A recipient whose settings cannot be read is left held rather than mailed.
+ * The next sweep tries again; the alternative is sending at an hour they asked
+ * to be left alone because a query failed.
+ */
+async function openWindows(userIds: readonly number[], nowMs: number): Promise<Map<number, boolean>> {
+  const open = new Map<number, boolean>()
+  const rows = new Map<number, any>()
+
+  try {
+    for (let index = 0; index < userIds.length; index += 500) {
+      const found = await db
+        .selectFrom('notification_schedules')
+        .select(['user_id', 'days', 'starts_at', 'ends_at', 'timezone', 'breaks_through', 'do_not_disturb_until'])
+        .where('user_id', 'in', userIds.slice(index, index + 500))
+        .execute()
+
+      for (const row of found)
+        rows.set(Number(row.user_id), row)
+    }
+  }
+  catch {
+    for (const userId of userIds)
+      open.set(userId, false)
+
+    return open
+  }
+
+  for (const userId of userIds)
+    open.set(userId, windowOpen(rows.get(userId) ?? null, nowMs))
+
+  return open
+}
+
+/** One recipient's schedule row, asked whether a digest may go out now. */
+export function windowOpen(row: Record<string, unknown> | null, nowMs: number): boolean {
+  try {
+    const schedule: Schedule | null = row
+      ? { days: parseDays(String(row.days ?? '')), startsAt: Number(row.starts_at ?? 0), endsAt: Number(row.ends_at ?? 0) }
+      : null
+
+    const dnd = row?.do_not_disturb_until ? Date.parse(String(row.do_not_disturb_until)) : null
+
+    return deliveryDecision({
+      channel: 'email',
+      now: localTimeIn(String(row?.timezone ?? 'UTC'), nowMs),
+      schedule,
+      muted: false,
+      doNotDisturbUntilMs: dnd === null || Number.isNaN(dnd) ? null : dnd,
+      breaksThrough: parseEventList(String(row?.breaks_through ?? '')).includes('digest'),
+    }).decision === 'send'
+  }
+  catch {
+    return false
+  }
+}
 
 /**
  * The HTML half, or an empty string.
@@ -243,17 +424,33 @@ function withinBatch(row: any, batch: { from: number, to: number }, fallback: nu
   return at >= batch.from && at <= batch.to
 }
 
+/** What one delivery attempt came to. `permanent` means retrying cannot change it. */
+interface Attempt {
+  ok: boolean
+  permanent?: boolean
+  error?: string
+}
+
+/** The headline for a batch: the first title, and how many more. */
+function headline(titles: readonly string[]): string {
+  const first = titles[0] ?? 'Notifications'
+
+  return titles.length > 1 ? `${first} (and ${titles.length - 1} more)` : first
+}
+
 /**
  * One digest, as plain text.
  *
  * The subject says how many and about what, because a subject line reading
  * "Notifications" is one nobody opens and one every filter treats the same.
  */
-async function deliver(address: string, url: string, titles: readonly string[]): Promise<boolean> {
-  const first = titles[0] ?? 'Notifications'
-  const subject = titles.length > 1
-    ? `${first} (and ${titles.length - 1} more)`
-    : first
+async function deliverEmail(address: string, url: string, titles: readonly string[]): Promise<Attempt> {
+  // Settled before the sweep reads anything, so this is a row written while
+  // the sweep ran. Same answer either way.
+  if (!address)
+    return { ok: false, permanent: true, error: 'no address on file' }
+
+  const subject = headline(titles)
 
   try {
     const { mail } = await import('@stacksjs/email')
@@ -281,14 +478,57 @@ async function deliver(address: string, url: string, titles: readonly string[]):
     if (result?.success === false) {
       console.error('[digest] could not send:', result?.message)
 
-      return false
+      return { ok: false, error: String(result?.message ?? 'the mail driver refused it') }
     }
 
-    return true
+    return { ok: true }
   }
   catch (error) {
     console.error('[digest] could not send:', error)
 
-    return false
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
   }
+}
+
+/**
+ * One push for a thread's held notifications.
+ *
+ * Tagged by the link, so it replaces rather than stacks on anything already
+ * shown about the same thread - the same collapse `SendNotificationJob` asks
+ * for. The three answers match that job's too: an instance with no push keys
+ * and a recipient with no browser are permanent, a browser refusing is worth
+ * trying again.
+ */
+async function deliverPush(userId: number, url: string, titles: readonly string[]): Promise<Attempt> {
+  try {
+    const { pushToUser } = await import('../Actions/Notification/push')
+    const path = relative(url)
+
+    const outcome = await pushToUser(userId, { title: headline(titles), url: path, tag: path })
+
+    if (outcome.unconfigured)
+      return { ok: false, permanent: true, error: 'push is not configured on this instance' }
+
+    if (outcome.sent === 0 && outcome.failed === 0)
+      return { ok: false, permanent: true, error: 'no browser is subscribed' }
+
+    return outcome.sent > 0 ? { ok: true } : { ok: false, error: 'every browser refused it' }
+  }
+  catch (error) {
+    console.error('[digest] could not push:', error)
+
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/**
+ * A stored link as a path on this host.
+ *
+ * The row keeps the absolute link because it is what an email needs; a push
+ * wants the path, and its service worker supplies the host.
+ */
+function relative(url: string): string {
+  const base = String(Bun.env.APP_URL ?? '').replace(/\/+$/, '')
+
+  return base && url.startsWith(base) ? (url.slice(base.length) || '/') : url
 }

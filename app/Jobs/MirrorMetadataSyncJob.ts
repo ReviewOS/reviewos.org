@@ -12,11 +12,10 @@ import {
   pullNumberOf,
   pullRow,
   planByExternalId,
-  planByNumber,
   reviewCommentRow,
   threadRow,
 } from '../Actions/Mirror/metadata'
-import { recountOpenIssues } from '../Actions/Repo/counters'
+import { advanceIssueCounter, recountOpenIssues } from '../Actions/Repo/counters'
 
 /**
  * Import a mirrored repository's issues, pull requests and review threads.
@@ -115,9 +114,23 @@ export default new Job({
     // diff cannot be computed.
     const bases = await resolveBaseShas(resolved.ok ? String(resolved.path) : '', pulls)
 
+    /*
+     * The counter first, past the highest number upstream has used.
+     *
+     * Only `ImportRepositoryJob` used to advance it, so on a mirror the counter
+     * stayed where the first import left it while upstream kept numbering. The
+     * next local issue was then given a number upstream already had, and the
+     * sync after that either overwrote it or ran into the unique index on every
+     * run. Before the writes rather than after, so a local issue opened while
+     * this sync runs is already numbered past what it is about to write.
+     */
+    await advanceIssueCounter(repositoryId, highestNumber([...issues, ...pulls]))
+
+    const numbers = await numbersInUse(repositoryId, [...issues, ...pulls].map(item => item.number))
+
     const written = {
-      issues: await writeIssues(issues, repositoryId),
-      pulls: await writePulls(pulls, repositoryId, bases),
+      issues: await writeIssues(issues, repositoryId, numbers),
+      pulls: await writePulls(pulls, repositoryId, bases, numbers),
       threads: await writeReviewThreads(commentsResult.items, repositoryId, linked),
       /*
        * The repository's own fields, and the labels and milestones under it.
@@ -174,9 +187,18 @@ export default new Job({
       }
     }
 
+    // Numbers upstream used that a local row of the other kind already holds.
+    // The sync succeeded and they were left alone, but an operator has to hear
+    // about them: the checkpoint moves on, and they will not be retried until
+    // upstream changes them.
+    const conflicts = [...written.issues.conflicts, ...written.pulls.conflicts]
+    const note = conflicts.length > 0
+      ? `Not mirrored, the number is already used here: ${conflicts.slice(0, 20).map(number => `#${number}`).join(', ')}${conflicts.length > 20 ? ` and ${conflicts.length - 20} more` : ''}`
+      : null
+
     await db
       .updateTable('repository_mirrors')
-      .set({ last_metadata_sync_at: new Date().toISOString(), metadata_checkpoint_at: startedAt, metadata_error: null, metadata_failure_count: 0 })
+      .set({ last_metadata_sync_at: new Date().toISOString(), metadata_checkpoint_at: startedAt, metadata_error: note, metadata_failure_count: 0 })
       .where('id', '=', mirrorId)
       .execute()
 
@@ -232,18 +254,118 @@ async function resolveToken(credentialRef: string | null | undefined): Promise<s
   return await mirrorToken(credentialRef)
 }
 
-async function writeIssues(present: MappedIssue[], repositoryId: number) {
-  if (present.length === 0) return { created: 0, updated: 0 }
+/** The highest issue or pull request number in a batch, or zero. */
+export function highestNumber(items: readonly { number: number }[]): number {
+  return items.reduce((top, item) => Math.max(top, Number(item.number) || 0), 0)
+}
 
-  const rows = await db
-    .selectFrom('issues')
-    .select(['id', 'number'])
-    .where('repository_id', '=', repositoryId)
-    .where('is_pull_request', '=', false)
-    .execute()
+/** Rows already holding one of the numbers a sync is about to write. */
+export interface NumbersInUse {
+  issues: Map<number, { id: number, isPullRequest: boolean }>
+  pulls: Map<number, { id: number }>
+}
 
-  const existing = new Map(rows.map(r => [Number(r.number), { id: Number(r.id) }]))
-  const plan = planByNumber(present, existing)
+/**
+ * What to insert, what to update, and what to leave alone.
+ *
+ * Issues and pull requests share one number space, and both tables have to be
+ * consulted. The old plan looked only in the table it was writing, so an
+ * upstream issue #501 beside a local pull request #501 was inserted as a second
+ * #501, and an `issues` row standing in for a pull request (`is_pull_request`)
+ * made the insert hit the unique index and fail the sync on every run after.
+ * A number held by the other kind is a conflict: skipped and reported, never
+ * overwritten.
+ *
+ * Same-kind rows are still matched by number. Telling a mirrored #501 from a
+ * local one needs an upstream id on `issues` and `pull_requests`, which they do
+ * not have yet; the counter advance above is what stops new local rows taking
+ * upstream's numbers in the meantime.
+ */
+export function planMirrored<T extends { number: number }>(
+  kind: 'issue' | 'pull',
+  incoming: readonly T[],
+  numbers: NumbersInUse,
+): { create: T[], update: Array<{ id: number, incoming: T }>, conflicts: number[] } {
+  const create: T[] = []
+  const update: Array<{ id: number, incoming: T }> = []
+  const conflicts: number[] = []
+
+  for (const item of incoming) {
+    const issue = numbers.issues.get(item.number)
+    const pull = numbers.pulls.get(item.number)
+
+    if (kind === 'issue') {
+      if (pull || issue?.isPullRequest)
+        conflicts.push(item.number)
+      else if (issue)
+        update.push({ id: issue.id, incoming: item })
+      else
+        create.push(item)
+
+      continue
+    }
+
+    if (issue && !issue.isPullRequest)
+      conflicts.push(item.number)
+    else if (pull)
+      update.push({ id: pull.id, incoming: item })
+    else
+      create.push(item)
+  }
+
+  return { create, update, conflicts }
+}
+
+/**
+ * The rows holding the numbers this sync carries, and only those.
+ *
+ * Every number in the repository used to be read on every incremental sync -
+ * for each of the issues and pull requests passes - when the sync names a
+ * handful. Chunked, because an initial sync carries thousands and an `IN` list
+ * that long is a statement some drivers refuse.
+ */
+async function numbersInUse(repositoryId: number, wanted: readonly number[]): Promise<NumbersInUse> {
+  const result: NumbersInUse = { issues: new Map(), pulls: new Map() }
+  const unique = [...new Set(wanted.filter(number => Number.isFinite(number) && number > 0))]
+
+  for (const chunk of chunks(unique, 500)) {
+    const issueRows = await db
+      .selectFrom('issues')
+      .select(['id', 'number', 'is_pull_request'])
+      .where('repository_id', '=', repositoryId)
+      .where('number', 'in', chunk)
+      .execute()
+
+    for (const row of issueRows)
+      result.issues.set(Number(row.number), { id: Number(row.id), isPullRequest: Boolean(Number(row.is_pull_request)) })
+
+    const pullRows = await db
+      .selectFrom('pull_requests')
+      .select(['id', 'number'])
+      .where('repository_id', '=', repositoryId)
+      .where('number', 'in', chunk)
+      .execute()
+
+    for (const row of pullRows)
+      result.pulls.set(Number(row.number), { id: Number(row.id) })
+  }
+
+  return result
+}
+
+function chunks<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = []
+
+  for (let index = 0; index < items.length; index += size)
+    out.push(items.slice(index, index + size))
+
+  return out
+}
+
+async function writeIssues(present: MappedIssue[], repositoryId: number, numbers: NumbersInUse) {
+  if (present.length === 0) return { created: 0, updated: 0, conflicts: [] as number[] }
+
+  const plan = planMirrored('issue', present, numbers)
 
   for (const item of plan.create)
     await db.insertInto('issues').values(issueRow(item, repositoryId) as any).execute()
@@ -251,24 +373,18 @@ async function writeIssues(present: MappedIssue[], repositoryId: number) {
   for (const { id, incoming } of plan.update)
     await db.updateTable('issues').set(issueRow(incoming, repositoryId) as any).where('id', '=', id).execute()
 
-  return { created: plan.create.length, updated: plan.update.length }
+  return { created: plan.create.length, updated: plan.update.length, conflicts: plan.conflicts }
 }
 
 async function writePulls(
   present: MappedPull[],
   repositoryId: number,
   bases: Map<number, string | null>,
+  numbers: NumbersInUse,
 ) {
-  if (present.length === 0) return { created: 0, updated: 0 }
+  if (present.length === 0) return { created: 0, updated: 0, conflicts: [] as number[] }
 
-  const rows = await db
-    .selectFrom('pull_requests')
-    .select(['id', 'number'])
-    .where('repository_id', '=', repositoryId)
-    .execute()
-
-  const existing = new Map(rows.map(r => [Number(r.number), { id: Number(r.id) }]))
-  const plan = planByNumber(present, existing)
+  const plan = planMirrored('pull', present, numbers)
 
   for (const item of plan.create) {
     await db.insertInto('pull_requests')
@@ -283,7 +399,7 @@ async function writePulls(
       .execute()
   }
 
-  return { created: plan.create.length, updated: plan.update.length }
+  return { created: plan.create.length, updated: plan.update.length, conflicts: plan.conflicts }
 }
 
 /**
@@ -300,13 +416,22 @@ async function writeReviewThreads(
 ) {
   if (rawComments.length === 0) return { created: 0, updated: 0 }
 
-  const pullRows = await db
-    .selectFrom('pull_requests')
-    .select(['id', 'number'])
-    .where('repository_id', '=', repositoryId)
-    .execute()
+  // Only the pull requests these comments name, rather than every one in the
+  // repository on every sync.
+  const referenced = [...new Set(rawComments.map(raw => pullNumberOf(raw)).filter((n): n is number => n !== null))]
+  const pullIdByNumber = new Map<number, number>()
 
-  const pullIdByNumber = new Map(pullRows.map(r => [Number(r.number), Number(r.id)]))
+  for (const chunk of chunks(referenced, 500)) {
+    const pullRows = await db
+      .selectFrom('pull_requests')
+      .select(['id', 'number'])
+      .where('repository_id', '=', repositoryId)
+      .where('number', 'in', chunk)
+      .execute()
+
+    for (const row of pullRows)
+      pullIdByNumber.set(Number(row.number), Number(row.id))
+  }
 
   // Group by pull request first, because a thread never spans two of them and
   // building threads across the whole repository at once would let a reply id
@@ -327,6 +452,50 @@ async function writeReviewThreads(
     byPull.set(pullId, list)
   }
 
+  /*
+   * The threads and their comments already here, read once for every pull
+   * request in this batch.
+   *
+   * This used to be a thread lookup and a comment query per thread, and the
+   * thread lookup matched `external_id` across every repository on the
+   * instance - so two mirrors of one upstream found each other's threads and
+   * the second rewrote the first's `pull_request_id`. Keyed by pull request
+   * now, the way `ImportRepositoryJob` keys them.
+   */
+  const threadIds = new Map<string, number>()
+
+  for (const chunk of chunks([...byPull.keys()], 500)) {
+    const rows = await db
+      .selectFrom('review_threads')
+      .select(['id', 'pull_request_id', 'external_id'])
+      .where('pull_request_id', 'in', chunk)
+      .execute()
+
+    for (const row of rows) {
+      if (row.external_id !== null && row.external_id !== undefined)
+        threadIds.set(`${Number(row.pull_request_id)}:${Number(row.external_id)}`, Number(row.id))
+    }
+  }
+
+  const commentsByThread = new Map<number, Map<number, { id: number }>>()
+
+  for (const chunk of chunks([...new Set(threadIds.values())], 500)) {
+    const rows = await db
+      .selectFrom('review_comments')
+      .select(['id', 'review_thread_id', 'external_id'])
+      .where('review_thread_id', 'in', chunk)
+      .execute()
+
+    for (const row of rows) {
+      if (row.external_id === null || row.external_id === undefined) continue
+
+      const threadId = Number(row.review_thread_id)
+      const map = commentsByThread.get(threadId) ?? new Map<number, { id: number }>()
+      map.set(Number(row.external_id), { id: Number(row.id) })
+      commentsByThread.set(threadId, map)
+    }
+  }
+
   let created = 0
   let updated = 0
 
@@ -339,15 +508,11 @@ async function writeReviewThreads(
       const row = threadRow(thread, pullId, repositoryId)
       if (!row) continue
 
-      const existingThread = await db
-        .selectFrom('review_threads')
-        .select(['id'])
-        .where('external_id', '=', row.external_id as number)
-        .executeTakeFirst()
+      const existingThread = threadIds.get(`${pullId}:${Number(row.external_id)}`)
 
       let threadId: number
-      if (existingThread) {
-        threadId = Number(existingThread.id)
+      if (existingThread !== undefined) {
+        threadId = existingThread
         await db.updateTable('review_threads').set(row as any).where('id', '=', threadId).execute()
       }
       else {
@@ -361,19 +526,7 @@ async function writeReviewThreads(
 
       if (!Number.isFinite(threadId)) continue
 
-      const commentRows = await db
-        .selectFrom('review_comments')
-        .select(['id', 'external_id'])
-        .where('review_thread_id', '=', threadId)
-        .execute()
-
-      const existing = new Map(
-        commentRows
-          .filter(r => r.external_id !== null)
-          .map(r => [Number(r.external_id), { id: Number(r.id) }]),
-      )
-
-      const plan = planByExternalId(thread, existing)
+      const plan = planByExternalId(thread, commentsByThread.get(threadId) ?? new Map())
 
       for (const comment of plan.create) {
         await db.insertInto('review_comments').values(reviewCommentRow(comment, threadId, repositoryId) as any).execute()

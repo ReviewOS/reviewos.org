@@ -77,7 +77,7 @@ export class GitLabClient {
       }
 
       if (response.status === 404)
-        return { ok: false, items, error: 'not found — the project may be private or renamed' }
+        return { ok: false, items, error: 'not found, the project may be private or renamed' }
 
       /*
        * 429 is GitLab's rate limit, and `retry-after` says how long.
@@ -177,12 +177,18 @@ export class GitLabClient {
    */
   async issueComments(owner: string, name: string): Promise<PageResult<any>> {
     const items: any[] = []
+    // Any capped listing makes the whole answer partial. This used to return a
+    // bare `ok`, so a project past the page cap imported some of its comments
+    // and reported the stage complete.
+    let truncated = false
 
     for (const [collection, kind] of [['issues', 'issues'], ['merge_requests', 'merge_requests']] as const) {
       const subjects = await this.collect<any>(`${this.project(owner, name)}/${collection}?scope=all`)
 
       if (!subjects.ok)
         return { ok: false, items, error: subjects.error }
+
+      truncated ||= Boolean(subjects.truncated)
 
       for (const subject of subjects.items) {
         const iid = Number(subject?.iid ?? 0)
@@ -194,6 +200,8 @@ export class GitLabClient {
 
         if (!notes.ok)
           return { ok: false, items, error: notes.error }
+
+        truncated ||= Boolean(notes.truncated)
 
         for (const note of notes.items) {
           const mapped = asIssueComment(note, iid)
@@ -208,7 +216,7 @@ export class GitLabClient {
       }
     }
 
-    return { ok: true, items, error: null }
+    return { ok: true, items, error: null, truncated }
   }
 
   /**
@@ -226,6 +234,10 @@ export class GitLabClient {
     if (!merges.ok)
       return { ok: false, items, error: merges.error }
 
+    // Carried out for the same reason as `issueComments`: a capped listing of
+    // merge requests or of one's discussions is a partial import.
+    let truncated = Boolean(merges.truncated)
+
     for (const merge of merges.items) {
       const iid = Number(merge?.iid ?? 0)
 
@@ -236,6 +248,8 @@ export class GitLabClient {
 
       if (!discussions.ok)
         return { ok: false, items, error: discussions.error }
+
+      truncated ||= Boolean(discussions.truncated)
 
       for (const discussion of discussions.items) {
         const notes: any[] = discussion?.notes ?? []
@@ -267,7 +281,7 @@ export class GitLabClient {
       }
     }
 
-    return { ok: true, items, error: null }
+    return { ok: true, items, error: null, truncated }
   }
 
   /** Present for interface parity; GitLab's reviews arrive as discussions. */

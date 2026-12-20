@@ -526,3 +526,33 @@ describe('finding one repository among many', () => {
     expect(listed(html, created.handle)).toContain(created.publicName)
   })
 })
+
+/**
+ * The contribution counts, counted by the database.
+ *
+ * They were tallied here from up to two thousand rows of every verb, so the
+ * numbers stopped growing at the cap without saying so. One public and one
+ * private pull request event were written above: a stranger counts one, the
+ * person themselves counts both.
+ */
+describe('the contribution counts', () => {
+  const opened = (html: string): number => Number(/<strong>(\d+)<\/strong>\s*<span class="muted">pull requests opened/.exec(html)?.[1] ?? Number.NaN)
+
+  test('count only public events for a stranger', async () => {
+    if (!available)
+      return
+
+    const { html } = await fetchPage(`/${created.handle}`, created.strangerToken)
+
+    expect(opened(html)).toBe(1)
+  })
+
+  test('and every event for the person themselves', async () => {
+    if (!available)
+      return
+
+    const { html } = await fetchPage(`/${created.handle}`, created.ownToken)
+
+    expect(opened(html)).toBe(2)
+  })
+})

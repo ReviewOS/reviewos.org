@@ -62,7 +62,7 @@ export default new Action({
 
     const asset = await db
       .selectFrom('release_assets')
-      .select(['id', 'name', 'storage_path', 'size_bytes'])
+      .select(['id', 'name', 'storage_path', 'size_bytes', 'checksum'])
       .where('release_id', '=', Number(release.id))
       .where('name', '=', name)
       .executeTakeFirst()
@@ -85,7 +85,12 @@ export default new Action({
     await countDownload(Number(asset.id)).catch(() => {})
 
     return new Response(stream, {
-      headers: assetHeaders(String(asset.name), Number(asset.size_bytes ?? 0)),
+      // Shared caching only for a public repository: a private one's asset is
+      // exactly as private as the repository, and a proxy cannot check that.
+      headers: assetHeaders(String(asset.name), Number(asset.size_bytes ?? 0), {
+        shared: String(repository.visibility) === 'public',
+        checksum: asset.checksum ? String(asset.checksum) : null,
+      }),
     })
   },
 })

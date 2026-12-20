@@ -243,4 +243,121 @@ describe('the sweep', () => {
     expect(await threadsFor(created.openId)).toBe(1)
     expect(await statusesFor(created.openId)).toEqual(['pending', 'pending'])
   }, SWEEP_TIMEOUT)
+
+  test('settles a held push rather than leaving it pending for ever', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    await db.deleteFrom('notification_deliveries').where('user_id', '=', created.openId).execute()
+
+    // Push rows are held exactly like email ones, and the sweep used to read
+    // email only - so a held push was never sent and never settled. In a
+    // checkout with no push keys it is settled as skipped, with the reason.
+    await db.insertInto('notification_deliveries').values({
+      user_id: created.openId,
+      channel: 'push',
+      recipient: 'someone@example.com',
+      subject: 'held push',
+      body: '/acme/api/pull/40',
+      status: 'pending',
+      error: 'quiet-hours',
+      created_at: dbTimestamp(),
+    }).execute()
+
+    await run()
+
+    const rows: any[] = await db.selectFrom('notification_deliveries').select(['status', 'metadata']).where('user_id', '=', created.openId).execute()
+
+    expect(rows.map(row => String(row.status))).not.toContain('pending')
+    expect(rows.every(row => row.metadata === null)).toBe(true)
+  }, SWEEP_TIMEOUT)
+
+  test('skips an email with no address instead of retrying it on every sweep', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    await db.deleteFrom('notification_deliveries').where('user_id', '=', created.openId).execute()
+
+    await db.insertInto('notification_deliveries').values({
+      user_id: created.openId,
+      channel: 'email',
+      recipient: '',
+      subject: 'nowhere to go',
+      body: '/acme/api/pull/41',
+      status: 'pending',
+      error: 'held for the digest',
+      created_at: dbTimestamp(),
+    }).execute()
+
+    await run()
+
+    expect(await statusesFor(created.openId)).toEqual(['skipped'])
+  }, SWEEP_TIMEOUT)
+
+  test('leaves rows another sweep has claimed alone', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    await db.deleteFrom('notification_deliveries').where('user_id', '=', created.openId).execute()
+
+    // A live claim from an overlapping sweep. Touching it is how two sweeps
+    // both send the same digest.
+    await db.insertInto('notification_deliveries').values({
+      user_id: created.openId,
+      channel: 'email',
+      recipient: `digest-${created.openId}@example.com`,
+      subject: 'claimed elsewhere',
+      body: '/acme/api/pull/42',
+      status: 'pending',
+      error: 'held for the digest',
+      metadata: 'digest-claim:another-sweep',
+      created_at: dbTimestamp(),
+      updated_at: dbTimestamp(),
+    }).execute()
+
+    await run()
+
+    const rows: any[] = await db.selectFrom('notification_deliveries').select(['status', 'error', 'metadata']).where('user_id', '=', created.openId).execute()
+
+    expect(rows).toHaveLength(1)
+    expect(String(rows[0].status)).toBe('pending')
+    expect(String(rows[0].error)).toBe('held for the digest')
+    expect(String(rows[0].metadata)).toBe('digest-claim:another-sweep')
+  }, SWEEP_TIMEOUT)
+
+  test('takes over a claim whose sweep died, and releases it afterwards', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    await db.deleteFrom('notification_deliveries').where('user_id', '=', created.openId).execute()
+
+    const stale = dbTimestamp(new Date(Date.now() - 60 * 60_000))
+
+    await db.insertInto('notification_deliveries').values({
+      user_id: created.openId,
+      channel: 'email',
+      recipient: `digest-${created.openId}@example.com`,
+      subject: 'abandoned claim',
+      body: '/acme/api/pull/43',
+      status: 'pending',
+      error: 'held for the digest',
+      metadata: 'digest-claim:dead-sweep',
+      created_at: stale,
+      updated_at: stale,
+    }).execute()
+
+    await run()
+
+    const rows: any[] = await db.selectFrom('notification_deliveries').select(['status', 'error', 'metadata']).where('user_id', '=', created.openId).execute()
+
+    // Tried (the send fails, there is no mail server), so the attempt is
+    // recorded, and the claim is gone either way.
+    expect(String(rows[0].status)).toBe('pending')
+    expect(String(rows[0].error)).toBe('the digest could not be sent')
+    expect(rows[0].metadata).toBeNull()
+  }, SWEEP_TIMEOUT)
 })

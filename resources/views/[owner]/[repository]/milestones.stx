@@ -52,12 +52,15 @@ const milestoneRows: any[] = repositoryRow
       .execute()
   : []
 
-// One query for every milestone's issues, rather than two per row.
+// One query for every milestone's issues, rather than two per row - and
+// counted by the database, one row per milestone and state. This read every
+// issue on every milestone to add them up here.
 const issueRows: any[] = milestoneRows.length
   ? await db
       .selectFrom('issues')
-      .select(['milestone_id', 'state'])
+      .select(['milestone_id', 'state', db.fn.count('id').as('issues')])
       .where('milestone_id', 'in', milestoneRows.map(row => Number(row.id)))
+      .groupBy('milestone_id', 'state')
       .execute()
   : []
 
@@ -66,9 +69,9 @@ for (const row of issueRows) {
   const key = Number(row.milestone_id)
   const entry = tally.get(key) ?? { open: 0, closed: 0 }
   if (String(row.state) === 'closed')
-    entry.closed += 1
+    entry.closed += Number(row.issues) || 0
   else
-    entry.open += 1
+    entry.open += Number(row.issues) || 0
   tally.set(key, entry)
 }
 

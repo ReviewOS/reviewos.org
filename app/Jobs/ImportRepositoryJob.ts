@@ -5,7 +5,7 @@ import process from 'node:process'
 import type { ExternalAuthor, LocalAccount } from '../Actions/Import/attribution'
 import { buildLinkMap, parseClaims, rewriteReferences } from '../Actions/Import/attribution'
 import type { ForgeKind, ImportSource } from '../Actions/Import/forges'
-import { FORGES, pullNumber } from '../Actions/Import/forges'
+import { cloneUrl, FORGES, importToken, pullNumber } from '../Actions/Import/forges'
 import type { ImportProgress, ImportStage } from '../Actions/Import/plan'
 import { describeProgress, emptyProgress, isFinished, nextStage, noteProblem, record, summarize } from '../Actions/Import/plan'
 import { mirrorClone, runGit } from '../Actions/Git/git'
@@ -13,7 +13,7 @@ import { repositoryPath } from '../Actions/Git/storage'
 import { buildThreads, mapIssue, mapLabel, mapPull, mapReviewComment, onlyIssues } from '../Actions/Mirror/github'
 import { GitHubClient } from '../Actions/Mirror/github-client'
 import { issueRow, pullNumberOf, pullRow, reviewCommentRow, threadRow } from '../Actions/Mirror/metadata'
-import { recountComments, recountOpenIssues } from '../Actions/Repo/counters'
+import { advanceIssueCounter, recountComments, recountOpenIssues } from '../Actions/Repo/counters'
 import { db } from '@stacksjs/database'
 import { dbTimestamp } from '../Actions/Support/sql'
 
@@ -51,7 +51,7 @@ import { dbTimestamp } from '../Actions/Support/sql'
  */
 export default new Job({
   name: 'ImportRepositoryJob',
-  description: 'Import a repository and its metadata from GitHub',
+  description: 'Import a repository and its metadata from GitHub, GitLab, Gitea or Forgejo',
   queue: 'git',
   tries: 3,
 
@@ -77,7 +77,7 @@ export default new Job({
      */
     const forge: ForgeKind = FORGES[payload?.forge as ForgeKind] ? payload.forge : 'github'
     const shape = FORGES[forge]
-    const token = String(payload?.token ?? process.env.GITHUB_TOKEN ?? '') || null
+    const token = importToken(forge, payload?.token, process.env)
 
     /*
      * GitLab gets an adapter rather than the same client with options.
@@ -102,7 +102,7 @@ export default new Job({
     await report(operationId, progress)
 
     try {
-      await runStage(progress, { client, owner, name, repositoryId, claims, forge, source: payload?.source })
+      await runStage(progress, { client, owner, name, repositoryId, claims, forge, source: payload?.source, baseUrl: String(payload?.baseUrl ?? '') || undefined })
     }
     catch (error) {
       /*
@@ -144,6 +144,8 @@ interface StageContext {
   claims: Map<string, string>
   forge: ForgeKind
   source: string
+  /** The forge's API base, as the command resolved it; the clone host is derived from it. */
+  baseUrl?: string
   includeAssets?: boolean
 }
 
@@ -166,6 +168,19 @@ async function runStage(progress: ImportProgress, context: StageContext): Promis
 
   progress.stage = nextStage(progress.stage)
   progress.page = 1
+}
+
+/**
+ * Say so when the source stopped at its page cap rather than at the end.
+ *
+ * GitLab's client answers a capped listing as `ok` with `truncated` set, and
+ * nothing here read the flag, so a project past the cap imported part of its
+ * history and reported the stage complete. A problem on the operation is what
+ * an operator sees; failing the stage would retry into the same cap forever.
+ */
+function noteTruncated(progress: ImportProgress, page: { ok: boolean, truncated?: boolean }, what: string): void {
+  if (page.truncated)
+    noteProblem(progress, `The source stopped listing ${what} at its page limit, so some were not imported`)
 }
 
 /** Stages that have nothing to do yet, so the walk stays complete. */
@@ -212,12 +227,14 @@ async function importGit(progress: ImportProgress, context: StageContext): Promi
 
   await mkdir(dirname(path), { recursive: true })
 
-  const remote = String(process.env.GITHUB_CLONE_BASE ?? 'https://github.com').replace(/\/$/, '')
+  // From the forge's own host. This was github.com for every forge, so a GitLab
+  // import cloned github.com's same-named repository under GitLab's issues.
+  const remote = cloneUrl(context.forge, context.baseUrl, context.owner, context.name, process.env)
 
   // `mirrorClone`, never `runGit`: `runGit` prepends `--git-dir`, which a clone
   // reads as its destination, and its 30 second timeout would SIGKILL any
   // non-trivial import mid-transfer.
-  const clone = await mirrorClone(`${remote}/${context.owner}/${context.name}.git`, path)
+  const clone = await mirrorClone(remote, path)
 
   if (!clone.ok) {
     // A half-written directory would make the re-entrancy check above think the
@@ -239,6 +256,8 @@ async function importLabels(progress: ImportProgress, context: StageContext): Pr
 
   if (!page.ok)
     throw new Error(page.error ?? 'the labels could not be read')
+
+  noteTruncated(progress, page, 'labels')
 
   for (const raw of page.items) {
     const label = mapLabel(raw)
@@ -288,6 +307,8 @@ async function importMilestones(progress: ImportProgress, context: StageContext)
 
   if (!page.ok)
     throw new Error(page.error ?? 'the milestones could not be read')
+
+  noteTruncated(progress, page, 'milestones')
 
   for (const raw of page.items) {
     const title = String((raw as any).title ?? '').trim()
@@ -339,6 +360,8 @@ async function importIssueComments(progress: ImportProgress, context: StageConte
   if (!page.ok)
     throw new Error(page.error ?? 'the issue comments could not be read')
 
+  noteTruncated(progress, page, 'issue comments')
+
   const linked = await linkMapFor(page.items.map(raw => (raw as any).user), context)
   const imported = await importedRepositories()
   const touched = new Set<number>()
@@ -381,10 +404,21 @@ async function importIssueComments(progress: ImportProgress, context: StageConte
       continue
     }
 
+    /*
+     * Scoped to the subject, not just the upstream id.
+     *
+     * `external_id` is only unique within one upstream forge, and the lookup
+     * used to be global: importing or mirroring the same upstream twice - or two
+     * Gitea instances whose ids collide - found the other repository's row and
+     * *updated* it, moving the comment onto this subject and out of the
+     * repository it belonged to.
+     */
     const seen = await db
       .selectFrom('issue_comments')
       .select(['id'])
       .where('external_id', '=', externalId)
+      .where('commentable_type', '=', issue ? 'issue' : 'pull_request')
+      .where('commentable_id', '=', Number(issue?.id ?? pull?.id))
       .executeTakeFirst()
 
     const login = String((raw as any).user?.login ?? '').toLowerCase()
@@ -444,6 +478,8 @@ async function importIssues(progress: ImportProgress, context: StageContext): Pr
   if (!page.ok)
     throw new Error(page.error ?? 'the issues could not be read')
 
+  noteTruncated(progress, page, 'issues')
+
   const items = onlyIssues(page.items)
   const linked = await linkMapFor(items.map(raw => (raw as any).user), context)
   const imported = await importedRepositories()
@@ -494,6 +530,8 @@ async function importPulls(progress: ImportProgress, context: StageContext): Pro
 
   if (!page.ok)
     throw new Error(page.error ?? 'the pull requests could not be read')
+
+  noteTruncated(progress, page, 'pull requests')
 
   const linked = await linkMapFor(page.items.map(raw => (raw as any).user), context)
   const imported = await importedRepositories()
@@ -560,6 +598,8 @@ async function importReviews(progress: ImportProgress, context: StageContext): P
 
   if (!page.ok)
     throw new Error(page.error ?? 'the review comments could not be read')
+
+  noteTruncated(progress, page, 'review comments')
 
   const linked = await linkMapFor(page.items.map(raw => (raw as any).user), context)
 
@@ -628,9 +668,14 @@ async function importReviews(progress: ImportProgress, context: StageContext): P
         record(progress, 'review_threads')
 
       for (const comment of thread) {
+        // Scoped to the thread, which is scoped to this pull request. A global
+        // lookup matched the same upstream id in another repository and
+        // skipped the comment here, so a second import of one upstream arrived
+        // with its review threads empty.
         const seen = await db
           .selectFrom('review_comments')
           .select(['id'])
+          .where('review_thread_id', '=', threadId)
           .where('external_id', '=', String(comment.externalId))
           .executeTakeFirst()
 
@@ -719,6 +764,8 @@ async function importReleases(progress: ImportProgress, context: StageContext): 
 
   if (!page.ok)
     throw new Error(page.error ?? 'the releases could not be read')
+
+  noteTruncated(progress, page, 'releases')
 
   const linked = await linkMapFor(page.items.map(raw => (raw as any).author), context)
   const imported = await importedRepositories()
@@ -984,30 +1031,26 @@ async function ownerHandle(repository: { owner_type: unknown, owner_id: unknown 
  * in one repository.
  */
 async function advanceCounter(repositoryId: number): Promise<void> {
-
   try {
-    const rows = await db
+    // The highest number, not every number: this read each issue and pull
+    // request row into memory to find one maximum.
+    const issues = await db
       .selectFrom('issues')
-      .select(['number'])
+      .select(db.fn.max('number').as('top'))
       .where('repository_id', '=', repositoryId)
-      .execute()
+      .executeTakeFirst()
 
     const pulls = await db
       .selectFrom('pull_requests')
-      .select(['number'])
+      .select(db.fn.max('number').as('top'))
       .where('repository_id', '=', repositoryId)
-      .execute()
-
-    const highest = [...rows, ...pulls].reduce((top, row) => Math.max(top, Number(row.number) || 0), 0)
-
-    const current = await db
-      .selectFrom('repositories')
-      .select(['issue_counter'])
-      .where('id', '=', repositoryId)
       .executeTakeFirst()
 
-    if (highest > Number(current?.issue_counter ?? 0))
-      await db.updateTable('repositories').set({ issue_counter: highest }).where('id', '=', repositoryId).execute()
+    const highest = Math.max(Number((issues as any)?.top ?? 0) || 0, Number((pulls as any)?.top ?? 0) || 0)
+
+    // Conditional and single-statement, so it cannot move the counter back
+    // under a local issue opened while the import ran.
+    await advanceIssueCounter(repositoryId, highest)
   }
   catch (error) {
     console.error('[import] could not advance the issue counter:', error)

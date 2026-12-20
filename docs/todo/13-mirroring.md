@@ -405,3 +405,12 @@ the idempotence the checklist asks for rather than an assertion about it.
 - [x] Run a CI mirror's GitHub-hosted jobs on this instance's runners: `runners:` in `mirrors.yml` translates `ubuntu-latest` and friends onto local labels and skips, with the reason, the labels and job containers no machine here runs; `priority:` queues the mirror behind the instance's own work, `intermediate:` runs only its newest commit per branch, and `workflows:` says which of its workflows its events start. First used for zig-utils/zig-anti-virus while GitHub Actions is disabled for it.
 
 - [x] Re-run a CI mirror's jobs through the same `runners:` placement dispatch uses: a combination the map skips stays skipped with its reason instead of returning to the queue under a hosted label nothing here answers to (zig-utils/zig-anti-virus #3, `macos-latest` re-queued by `reviewos rerun --all`), and the rest are translated afresh from the workflow's own labels against the map as it stands.
+
+## Audit, December 2026
+
+- [x] **An upstream issue could take the number of a local pull request**, or the reverse, because
+  the counter was advanced after the write. It advances first, and a number already taken by the
+  other kind is skipped and reported rather than duplicated. Matching by upstream id needs an
+  `external_id` column, which is not there yet.
+- [x] **A mirror failure stored the upstream credential in its error.** It is redacted once, and
+  that copy is what every consumer sees.

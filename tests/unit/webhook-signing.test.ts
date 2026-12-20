@@ -65,16 +65,31 @@ describe('retryDelayMs', () => {
     expect(retryDelayMs(1)).toBe(0)
   })
 
-  test('backs off exponentially', () => {
-    // Jitter pinned so the growth is what is being tested.
-    expect(retryDelayMs(2, 1)).toBe(2000)
-    expect(retryDelayMs(3, 1)).toBe(4000)
-    expect(retryDelayMs(4, 1)).toBe(8000)
+  test('backs off over minutes to an hour, not seconds', () => {
+    // Jitter pinned so the schedule is what is being tested.
+    expect(retryDelayMs(2, 1)).toBe(60_000)
+    expect(retryDelayMs(3, 1)).toBe(5 * 60_000)
+    expect(retryDelayMs(4, 1)).toBe(15 * 60_000)
+    expect(retryDelayMs(5, 1)).toBe(60 * 60_000)
+    expect(retryDelayMs(6, 1)).toBe(60 * 60_000)
+  })
+
+  /**
+   * The point of the curve. Five retries inside the first minute lost every
+   * delivery queued during an ordinary two minute deploy of the receiver.
+   */
+  test('the retries span hours, enough to outlast a deploy or a restart', () => {
+    let total = 0
+
+    for (let attempt = 2; attempt <= MAX_ATTEMPTS; attempt += 1)
+      total += retryDelayMs(attempt, 0)
+
+    expect(total).toBeGreaterThan(60 * 60_000)
   })
 
   test('jitter spreads a retry over the lower half of the window', () => {
-    expect(retryDelayMs(4, 0)).toBe(4000)
-    expect(retryDelayMs(4, 1)).toBe(8000)
+    expect(retryDelayMs(4, 0)).toBe(7.5 * 60_000)
+    expect(retryDelayMs(4, 1)).toBe(15 * 60_000)
   })
 
   test('never waits longer than an hour', () => {

@@ -1276,3 +1276,12 @@ to their own timezone gets every timestamp wrong by it.
 - [x] Check due mirrors every minute so configured sixty-second intervals do not become overdue between five-minute sweeps; each mirror retains its interval and queued-job guard.
 
 - [x] Consume published STX 0.2.826 so warm component renders yield to HTTP sockets and deadlines while retaining fresh request-scoped data.
+
+## Audit, December 2026
+
+- [x] **Several pages read every row to count them**: labels, milestones, tags (one git process
+  per tag), the profile's contribution numbers (which stopped at a two-thousand-row cap without
+  saying so), token grants per token, and check annotations per run. Each is a grouped count or one
+  query now, and repository counters recount in a single statement.
+- [x] **Release assets of private repositories were sent `public, immutable`**, so a shared cache
+  could serve them to anyone. They are private unless the repository is public, with an ETag.

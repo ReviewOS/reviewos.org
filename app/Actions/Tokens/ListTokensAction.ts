@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions'
 import { tokenState } from '../../TokenScopes'
 import { currentUser } from '../Identity/lookup'
+import { grantsForTokens } from './load'
 import { maskToken } from './secret'
 
 /**
@@ -40,22 +41,15 @@ export default new Action({
 
     const nowMs = Date.now()
 
-    const tokens = await Promise.all(rows.map(async (row) => {
+    // Two queries for every token at once, rather than two per token.
+    const grants = await grantsForTokens(rows.map(row => Number(row.id)))
+
+    const tokens = rows.map((row) => {
       const id = Number(row.id)
-
-      const permissions = await db
-        .selectFrom('access_token_permissions')
-        .select(['scope', 'level'])
-        .where('access_token_id', '=', id)
-        .execute()
-
-      const repositories = String(row.selection) === 'selected'
-        ? (await db
-            .selectFrom('access_token_repositories')
-            .select(['repository_id'])
-            .where('access_token_id', '=', id)
-            .execute()).map((entry) => Number(entry.repository_id))
-        : []
+      const permissions = grants.permissions.get(id) ?? []
+      // Only a `selected` token's rows mean anything; another selection that
+      // somehow kept stale rows still reaches what its selection says.
+      const repositories = String(row.selection) === 'selected' ? (grants.repositories.get(id) ?? []) : []
 
       const state = tokenState({
         expiresAtMs: parseTime(row.expires_at),
@@ -72,10 +66,7 @@ export default new Action({
         selection: String(row.selection),
         organization_id: row.organization_id === null ? null : Number(row.organization_id),
         repository_ids: repositories,
-        permissions: permissions.map((permission: any) => ({
-          scope: String(permission.scope),
-          level: String(permission.level),
-        })),
+        permissions,
         expires_at: row.expires_at ?? null,
         // A token that has never been used says so, rather than showing a null
         // the reader has to interpret.
@@ -84,7 +75,7 @@ export default new Action({
         never_used: !row.last_used_at,
         created_at: row.created_at ?? null,
       }
-    }))
+    })
 
     return response.json({ tokens })
   },

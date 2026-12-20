@@ -160,7 +160,7 @@ export class GitHubClient {
         return { ok: false, items, error: `rate limited, resets in ${Math.round(resetDelayMs(response.headers) / 1000)}s` }
 
       if (response.status === 404)
-        return { ok: false, items, error: 'not found — the repository may be private or renamed' }
+        return { ok: false, items, error: 'not found, the repository may be private or renamed' }
 
       if (!response.ok)
         return { ok: false, items, error: `GitHub returned ${response.status}` }

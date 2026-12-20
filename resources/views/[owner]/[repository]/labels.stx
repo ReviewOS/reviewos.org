@@ -40,18 +40,22 @@ if (repositoryRow) {
     .execute()
 }
 
-// One query for every count, rather than one query per label.
+// One query for every count, rather than one query per label - and counted by
+// the database. This read every `issue_labels` row and tallied them here, so a
+// repository with fifty thousand labelled issues shipped fifty thousand rows
+// to draw a column of numbers.
 const usage: any[] = labelSet.length
   ? await db
       .selectFrom('issue_labels')
-      .select(['label_id'])
+      .select(['label_id', db.fn.count('id').as('uses')])
       .where('label_id', 'in', labelSet.map(row => Number(row.id)))
+      .groupBy('label_id')
       .execute()
   : []
 
 const counts = new Map<number, number>()
 for (const row of usage)
-  counts.set(Number(row.label_id), (counts.get(Number(row.label_id)) ?? 0) + 1)
+  counts.set(Number(row.label_id), Number(row.uses) || 0)
 
 const labelRows = labelSet.map(row => ({
   id: Number(row.id),

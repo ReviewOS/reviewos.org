@@ -167,6 +167,26 @@ export function decideAsset(originalName: string, byteLength: number): AssetDeci
   return { ok: true, name, bytes: byteLength }
 }
 
+/** What decides how an asset may be cached. */
+export interface AssetCacheOptions {
+  /** Whether the repository is public. Anything else is cached privately. */
+  shared?: boolean
+  /** The stored sha256 of the bytes, for an `ETag`. */
+  checksum?: string | null
+}
+
+/**
+ * How long a browser or a shared cache may reuse an asset without asking.
+ *
+ * Short, because the URL is not the content. It names a tag and a file name,
+ * and a release that is deleted and re-created under the same tag - the
+ * ordinary fix for a botched release - serves different bytes at the same
+ * address. With the old `max-age=31536000, immutable` anybody who downloaded
+ * the botched file kept getting it for a year, with no request ever reaching
+ * this server to say otherwise.
+ */
+export const ASSET_MAX_AGE_SECONDS = 300
+
 /**
  * How an asset is served.
  *
@@ -174,16 +194,26 @@ export function decideAsset(originalName: string, byteLength: number): AssetDeci
  * stranger's file and it is never rendered, so it goes out as an opaque
  * download with `nosniff` - the same rule the raw file endpoint follows, minus
  * the inline case that endpoint needs and this one does not.
+ *
+ * `private` unless the repository is public. The old `public` on every asset
+ * told a CDN or a corporate proxy it could keep a private repository's binary
+ * and hand it to the next person who asked for the URL, after this action had
+ * checked the first requester's access and before it could check anyone
+ * else's. The safe answer is the default: a caller that does not say the
+ * repository is public gets `private`.
  */
-export function assetHeaders(name: string, size: number): Record<string, string> {
+export function assetHeaders(name: string, size: number, options: AssetCacheOptions = {}): Record<string, string> {
+  const checksum = String(options.checksum ?? '').trim().toLowerCase()
+
   return {
     'Content-Type': 'application/octet-stream',
     'Content-Disposition': `attachment; filename="${headerSafe(name)}"`,
     'Content-Length': String(size),
     'X-Content-Type-Options': 'nosniff',
-    // An asset never changes: replacing one means deleting it and uploading
-    // another, which is a different key.
-    'Cache-Control': 'public, max-age=31536000, immutable',
+    'Cache-Control': `${options.shared ? 'public' : 'private'}, max-age=${ASSET_MAX_AGE_SECONDS}`,
+    // The digest of the bytes, so a revalidation can tell "same file" from "a
+    // re-created release with a new file under the old name".
+    ...(/^[0-9a-f]{64}$/.test(checksum) ? { ETag: `"${checksum}"` } : {}),
   }
 }
 

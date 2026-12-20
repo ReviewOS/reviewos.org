@@ -12,7 +12,8 @@
  * rather than a missing release.
  */
 import { repositoryForView, repositoryHeaderActions } from '../../../functions/repo'
-import { lastCommit, relativeTime, shortSha, tagNames } from '../../../functions/browse'
+import { relativeTime, shortSha } from '../../../functions/browse'
+import { tagsWithHeads } from '../../../../app/Actions/Git/tags'
 // Asked for here rather than through a helper: `setResponseStatus` is a
 // context binding, in scope only inside this script. See the note in
 // `resources/components/RepoBrowser.stx`.
@@ -51,7 +52,10 @@ if (!repoRow)
   setStatus(404)
 
 const diskPath = String(repoAccess?.diskPath ?? '')
-const names = repoRow ? (await tagNames(diskPath)).slice(0, 200) : []
+// Every tag with its commit from one `for-each-ref`, rather than the names
+// followed by a `git log` per tag: two hundred tags was two hundred git
+// processes for one page view.
+const listed = repoRow ? await tagsWithHeads(diskPath, 200) : []
 
 // Which of these tags somebody announced. One query rather than one per tag,
 // and only the published ones: a draft is release notes being written, and
@@ -67,9 +71,7 @@ const released: any[] = repoRow
 
 const releaseByTag = new Map(released.map(row => [String(row.tag_name), String(row.name ?? '')]))
 
-const tags = []
-for (const name of names)
-  tags.push({ name, head: await lastCommit(diskPath, name), release: releaseByTag.get(name) ?? null })
+const tags = listed.map(tag => ({ name: tag.name, head: tag.head, release: releaseByTag.get(tag.name) ?? null }))
 
 const base = `/${ownerHandle}/${repositoryName}`
 </script>

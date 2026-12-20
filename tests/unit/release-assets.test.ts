@@ -10,6 +10,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
   ASSET_ROOT,
+  ASSET_MAX_AGE_SECONDS,
   assetHeaders,
   assetName,
   assetPath,
@@ -50,8 +51,32 @@ describe('assetHeaders', () => {
     expect(disposition.match(/"/g)).toHaveLength(2)
   })
 
-  test('an asset never changes, so it caches hard', () => {
-    expect(assetHeaders('a.bin', 10)['Cache-Control']).toContain('immutable')
+  /**
+   * The URL names a tag and a file, not the bytes: a release deleted and
+   * re-created under the same tag serves a different file at the same address,
+   * and `immutable` for a year kept the old one in every cache that had it.
+   */
+  test('caches briefly, and never as immutable', () => {
+    const control = assetHeaders('a.bin', 10, { shared: true })['Cache-Control']!
+
+    expect(control).not.toContain('immutable')
+    expect(control).toContain(`max-age=${ASSET_MAX_AGE_SECONDS}`)
+    expect(ASSET_MAX_AGE_SECONDS).toBeLessThanOrEqual(3600)
+  })
+
+  /** A shared cache keeping a private repository's binary hands it to anyone. */
+  test('is private unless the repository is public', () => {
+    expect(assetHeaders('a.bin', 10)['Cache-Control']).toStartWith('private')
+    expect(assetHeaders('a.bin', 10, { shared: false })['Cache-Control']).toStartWith('private')
+    expect(assetHeaders('a.bin', 10, { shared: true })['Cache-Control']).toStartWith('public')
+  })
+
+  test('carries the stored checksum as its ETag, and nothing that is not one', () => {
+    const checksum = 'a'.repeat(64)
+
+    expect(assetHeaders('a.bin', 10, { checksum })['ETag']).toBe(`"${checksum}"`)
+    expect(assetHeaders('a.bin', 10, { checksum: 'not-a-digest' })['ETag']).toBeUndefined()
+    expect(assetHeaders('a.bin', 10)['ETag']).toBeUndefined()
   })
 })
 

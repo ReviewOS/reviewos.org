@@ -170,6 +170,11 @@ async function run(payload: { mirrorId: number }): Promise<{ ok: boolean, reason
 
     if (!outcome.ok) {
       const failures = Number(mirror.failure_count ?? 0) + 1
+      // Redacted once and used everywhere the error goes. The stored copy was
+      // redacted and the event and the job's own result were not, so every
+      // listener and the job log received the credential the column was
+      // protected from.
+      const error = redact(outcome.error ?? '', token)
 
       await db
         .updateTable('repository_mirrors')
@@ -182,7 +187,7 @@ async function run(payload: { mirrorId: number }): Promise<{ ok: boolean, reason
            * private mirror, a 403 from an expired token, would otherwise write
            * a live credential into the database and onto a page.
            */
-          last_error: redact(outcome.error ?? '', token),
+          last_error: error,
           failure_count: failures,
           // Giving up is a statement, not a silence: last_error stays so the
           // interface can say the mirror stopped and why.
@@ -191,10 +196,10 @@ async function run(payload: { mirrorId: number }): Promise<{ ok: boolean, reason
         .where('id', '=', mirrorId)
         .execute()
 
-      dispatch('mirror:failed', { mirrorId, repositoryId: repository.id, error: outcome.error })
-      // `?? undefined` rather than the null the fetch reports: the wrapper reads
-      // `reason` as the sentence it records, and "null" is not one.
-      return { ok: false, reason: outcome.error ?? undefined }
+      dispatch('mirror:failed', { mirrorId, repositoryId: repository.id, error })
+      // `|| undefined` rather than an empty string: the wrapper reads `reason`
+      // as the sentence it records, and "" is not one.
+      return { ok: false, reason: error || undefined }
     }
 
     const changes = diffRefs(outcome.before, outcome.after)

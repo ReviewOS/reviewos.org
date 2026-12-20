@@ -661,3 +661,6 @@ to prefer it to a badge nobody is looking at.
   and a review request went to every subscriber of the pull request, not the reviewer asked.
   Watches, mutes and review requests mean what the settings page says; assignment has its own
   event and notifies only the people newly assigned.
+- [x] **Two digest sweeps could send the same email twice**, and push was never swept at all. Rows
+  are claimed with a lease, push is delivered per thread, and rows with nobody to send to end as
+  skipped instead of sitting pending forever. Webhook retries back off to an hour, with jitter.

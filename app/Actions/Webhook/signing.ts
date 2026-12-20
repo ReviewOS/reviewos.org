@@ -48,21 +48,35 @@ export function verifySignature(body: string, secret: string, signature: string)
 export const MAX_ATTEMPTS = 6
 
 /**
+ * The wait before each retry, by attempt: one minute, five, fifteen, then an
+ * hour for every attempt after that.
+ *
+ * Minutes to hours, because the failures worth retrying are a deploy, a
+ * restart, a load balancer swapping targets - outages measured in minutes, not
+ * seconds. The previous curve doubled from two seconds (2, 4, 8, 16, 32) and
+ * spent all five retries inside the first minute, so a receiver that was down
+ * for a two minute deploy lost every delivery queued during it, while
+ * `DeliverWebhookJob` described a schedule reaching an hour at the ceiling.
+ */
+const RETRY_SCHEDULE_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000] as const
+
+/**
  * How long to wait before attempt `attempt` (1-based, so attempt 1 is
  * immediate).
  *
- * Exponential with a ceiling, and jittered. Without jitter, a receiver that
+ * Jittered over the lower half of each step. Without jitter, a receiver that
  * goes down takes every pending delivery with it and they all come back at the
- * same instant, which is how a struggling endpoint is kept down.
+ * same instant, which is how a struggling endpoint is kept down; jittering
+ * downward rather than up keeps the ceiling an hour.
  */
 export function retryDelayMs(attempt: number, jitter = Math.random()): number {
   if (attempt <= 1)
     return 0
 
-  const base = Math.min(2 ** (attempt - 1) * 1000, 60 * 60 * 1000)
+  const step = Math.min(attempt - 2, RETRY_SCHEDULE_MS.length - 1)
+  const base = RETRY_SCHEDULE_MS[step] ?? 60 * 60_000
 
-  // Full jitter over the lower half, so the spread never delays past the cap.
-  return Math.round(base * (0.5 + jitter * 0.5))
+  return Math.round(base * (0.5 + Math.min(1, Math.max(0, jitter)) * 0.5))
 }
 
 export interface DeliveryOutcome {

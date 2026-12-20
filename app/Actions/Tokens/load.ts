@@ -315,3 +315,49 @@ export async function scopableRepositories(userId: number): Promise<{ id: number
     // rest of their owner's work rather than beside each other.
     .sort((a, b) => a.owner.localeCompare(b.owner) || a.name.localeCompare(b.name))
 }
+
+/** What a set of tokens grants, keyed by token id. */
+export interface TokenGrantsById {
+  permissions: Map<number, Array<{ scope: string, level: string }>>
+  repositories: Map<number, number[]>
+}
+
+/**
+ * The permissions and selected repositories of many tokens, in two queries.
+ *
+ * The listing used to ask per token - its permissions, then its repositories -
+ * so an account with forty tokens made eighty-one queries to draw one table.
+ * `IN` lists are chunked, because a service account can hold thousands and an
+ * `IN` that long is a statement some drivers refuse. A token with no rows gets
+ * an empty list rather than going missing, so a caller can index without a
+ * fallback.
+ */
+export async function grantsForTokens(tokenIds: readonly number[]): Promise<TokenGrantsById> {
+  const ids = [...new Set(tokenIds.filter(id => Number.isFinite(id) && id > 0))]
+  const permissions = new Map<number, Array<{ scope: string, level: string }>>(ids.map(id => [id, []]))
+  const repositories = new Map<number, number[]>(ids.map(id => [id, []]))
+
+  for (let index = 0; index < ids.length; index += 500) {
+    const chunk = ids.slice(index, index + 500)
+
+    const granted = await db
+      .selectFrom('access_token_permissions')
+      .select(['access_token_id', 'scope', 'level'])
+      .where('access_token_id', 'in', chunk)
+      .execute()
+
+    for (const row of granted)
+      permissions.get(Number(row.access_token_id))?.push({ scope: String(row.scope), level: String(row.level) })
+
+    const selected = await db
+      .selectFrom('access_token_repositories')
+      .select(['access_token_id', 'repository_id'])
+      .where('access_token_id', 'in', chunk)
+      .execute()
+
+    for (const row of selected)
+      repositories.get(Number(row.access_token_id))?.push(Number(row.repository_id))
+  }
+
+  return { permissions, repositories }
+}

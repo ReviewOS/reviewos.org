@@ -86,6 +86,20 @@ export default new Job({
       return { ok: true, sent: false, reason: 'off' }
     }
 
+    /*
+     * Nowhere to send it, so nothing to hold.
+     *
+     * An email held for an account with no address used to be written pending
+     * and then skipped over by every digest sweep without being touched: never
+     * sent, never settled, and read first on every sweep because it was the
+     * oldest. The same answer `send` gives below, given before the row is
+     * written rather than never.
+     */
+    if (preference === 'digest' && channel === 'email' && !String(user.email ?? '')) {
+      await record(userId, channel, '', payload, 'skipped', 'no address on file')
+      return { ok: true, sent: false, reason: 'no address on file' }
+    }
+
     // A digest is not this job. It is recorded as pending and the digest sweep
     // is what rolls it up - sending it now would make "digest" mean "immediate
     // with extra steps", which is exactly the setting people stop trusting.
@@ -108,6 +122,11 @@ export default new Job({
     }
 
     if (outcome.decision === 'hold') {
+      if (channel === 'email' && !String(user.email ?? '')) {
+        await record(userId, channel, '', payload, 'skipped', 'no address on file')
+        return { ok: true, sent: false, reason: 'no address on file' }
+      }
+
       // Held, never dropped. The row carries when the window opens so the
       // digest sweep can find it and so somebody asking "why did I not hear
       // about this" gets a time rather than a shrug.

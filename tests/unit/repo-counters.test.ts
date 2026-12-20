@@ -170,7 +170,25 @@ describe('the counters themselves', () => {
    */
   it('recomputes rather than incrementing', () => {
     expect(code).not.toMatch(/\.set\(\s*eb\s*=>/)
-    expect(code).toContain('db.fn.count')
+    expect(code).toContain('COUNT(*)')
+  })
+
+  /**
+   * Counted and written in one statement. Two statements let two writers each
+   * count before the other's row landed and store a stale number, which is the
+   * drift recomputing was supposed to rule out.
+   */
+  it('counts inside the UPDATE that writes the count', () => {
+    expect(code).toMatch(/UPDATE "\$\{table\}" SET "\$\{target\}" = \(\$\{count\}\)/)
+    expect(code).not.toContain('db.fn.count')
+  })
+
+  /**
+   * MySQL refuses a subquery reading the table being updated (error 1093). The
+   * forks count is the one that does, so it has to go through a derived table.
+   */
+  it('reads the forks count through a derived table, so MySQL accepts it', () => {
+    expect(code).toMatch(/FROM \(SELECT COUNT\(\*\) AS "n" FROM "repositories" WHERE "parent_id" = \$1\) AS "c"/)
   })
 
   /**

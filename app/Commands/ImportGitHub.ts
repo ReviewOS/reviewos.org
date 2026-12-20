@@ -5,7 +5,7 @@ import process from 'node:process'
 // a buddy command does not run through the preloader that injects those.
 import { db } from '@stacksjs/database'
 import type { ForgeKind } from '../Actions/Import/forges'
-import { apiBase, FORGES } from '../Actions/Import/forges'
+import { apiBase, FORGES, webBase } from '../Actions/Import/forges'
 import { repositoryPath } from '../Actions/Git/storage'
 
 /**
@@ -99,7 +99,10 @@ async function start(source: string, options: any): Promise<void> {
       owner_type: owner.type,
       owner_id: owner.id,
       name,
-      description: `Imported from github.com/${source}`,
+      // Named by where it actually came from: this said `github.com/...` for a
+      // GitLab or Gitea import too, which points readers at a repository that
+      // may not exist or may be somebody else's.
+      description: `Imported from ${importedFrom(forge, host, source)}`,
       // Private by default when asked, and public otherwise - the same default
       // a new repository gets, because an import is not a reason to change what
       // somebody expects.
@@ -146,6 +149,13 @@ async function start(source: string, options: any): Promise<void> {
 
   if (forge === 'github' && !process.env.GITHUB_TOKEN)
     console.log('\nNo GITHUB_TOKEN is set. Public repositories will work, at sixty API calls an hour.')
+}
+
+/** `github.com/acme/api`, or the self-hosted instance's host and the path. */
+function importedFrom(forge: ForgeKind, host: string, source: string): string {
+  const base = forge === 'github' && !host ? 'github.com' : webBase(host, forge).replace(/^https?:\/\//i, '')
+
+  return `${base || FORGES[forge].label}/${source}`
 }
 
 /** The user or organization that will own it, which has to already exist. */

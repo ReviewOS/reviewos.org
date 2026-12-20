@@ -2,6 +2,7 @@ import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
 import { RATE_LIMIT_HEADERS } from '../../Api/documented'
 import { authorizeRepository } from '../Repo/authorize'
+import { portable } from '../Support/sql'
 import { fromCheckRun, fromStatus, rollup } from './rollup'
 
 /**
@@ -125,6 +126,7 @@ export default new Action({
     ]
 
     const combined = rollup(reports)
+    const annotations = await annotationsFor(runs.map(row => Number(row.id)))
 
     return response.json({
       // The commit these answers are about, so a client can tell "green" from
@@ -139,7 +141,7 @@ export default new Action({
         description: row.description ? String(row.description) : null,
         created_at: row.created_at ? String(row.created_at) : null,
       })),
-      check_runs: await Promise.all(runs.map(async row => ({
+      check_runs: runs.map(row => ({
         id: Number(row.id),
         name: String(row.name),
         status: String(row.status),
@@ -150,34 +152,68 @@ export default new Action({
         summary: row.summary ? String(row.summary) : null,
         started_at: row.started_at ? String(row.started_at) : null,
         completed_at: row.completed_at ? String(row.completed_at) : null,
-        annotations: await annotationsFor(Number(row.id)),
-      }))),
+        annotations: annotations.get(Number(row.id)) ?? { total: 0, items: [] },
+      })),
     })
   },
 })
 
+/** How many annotations a run carries in the response, at most. */
+const ANNOTATIONS_PER_RUN = 100
+
 /**
- * The annotations on a run, which are the reason any of this is on a diff.
+ * The annotations on every run, which are the reason any of this is on a diff.
  *
  * Capped at a hundred per run in the response. A linter that reports four
  * thousand findings is a linter whose findings nobody is going to read one by
  * one, and a response carrying all of them is a page that does not render - so
  * the count is reported alongside the sample rather than the sample being
  * passed off as everything.
+ *
+ * One statement for every run, and bounded in the database. This was a query
+ * per run that loaded *every* annotation just to count them and then kept a
+ * hundred: a commit with twenty runs and a noisy linter read tens of thousands
+ * of rows to answer with two thousand. The window functions number each run's
+ * annotations and count them in the same pass, so only the rows the response
+ * carries leave the database. Raw because the builder has no window functions;
+ * `ROW_NUMBER() OVER` and `COUNT(*) OVER` are spelled the same in MySQL 8 and
+ * Postgres.
  */
-async function annotationsFor(checkRunId: number): Promise<{ total: number, items: unknown[] }> {
-  try {
-    const rows = await db
-      .selectFrom('check_annotations')
-      .selectAll()
-      .where('check_run_id', '=', checkRunId)
-      .orderBy('path', 'asc')
-      .orderBy('start_line', 'asc')
-      .execute()
+async function annotationsFor(checkRunIds: readonly number[]): Promise<Map<number, { total: number, items: unknown[] }>> {
+  const result = new Map<number, { total: number, items: unknown[] }>()
+  const ids = [...new Set(checkRunIds.filter(id => Number.isFinite(id) && id > 0))]
 
-    return {
-      total: rows.length,
-      items: rows.slice(0, 100).map(row => ({
+  for (const id of ids)
+    result.set(id, { total: 0, items: [] })
+
+  if (ids.length === 0)
+    return result
+
+  try {
+    // Numbered in the order they appear, because `portable()` turns them into
+    // MySQL's positional `?` by position in the text, not by number.
+    const placeholders = ids.map((_, index) => `$${index + 1}`).join(', ')
+    const rows: any[] = await db.unsafe(
+      portable(`SELECT "ranked".* FROM (
+        SELECT "check_run_id", "path", "start_line", "end_line", "side", "level", "title", "message", "id",
+          ROW_NUMBER() OVER (PARTITION BY "check_run_id" ORDER BY "path" ASC, "start_line" ASC, "id" ASC) AS "row_index",
+          COUNT(*) OVER (PARTITION BY "check_run_id") AS "row_total"
+        FROM "check_annotations"
+        WHERE "check_run_id" IN (${placeholders})
+      ) "ranked"
+      WHERE "ranked"."row_index" <= $${ids.length + 1}
+      ORDER BY "ranked"."check_run_id" ASC, "ranked"."row_index" ASC`),
+      [...ids, ANNOTATIONS_PER_RUN],
+    ).execute()
+
+    for (const row of rows) {
+      const entry = result.get(Number(row.check_run_id))
+
+      if (!entry)
+        continue
+
+      entry.total = Number(row.row_total) || 0
+      entry.items.push({
         path: String(row.path),
         start_line: Number(row.start_line),
         end_line: Number(row.end_line),
@@ -185,10 +221,17 @@ async function annotationsFor(checkRunId: number): Promise<{ total: number, item
         level: String(row.level),
         title: row.title ? String(row.title) : null,
         message: String(row.message),
-      })),
+      })
     }
   }
-  catch {
-    return { total: 0, items: [] }
+  catch (error) {
+    // Annotations are the detail under a verdict, never worth failing the
+    // verdict for. Every run answers with none rather than the request failing.
+    console.error('[checks] could not read annotations:', error)
+
+    for (const id of ids)
+      result.set(id, { total: 0, items: [] })
   }
+
+  return result
 }

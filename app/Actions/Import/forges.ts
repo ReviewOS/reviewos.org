@@ -161,3 +161,90 @@ export function forgeFor(host: string): ForgeKind | null {
 
   return null
 }
+
+/**
+ * Where to `git clone --mirror` an import from.
+ *
+ * The clone used to be `https://github.com/{owner}/{name}.git` whatever the
+ * forge, so a GitLab or Gitea import read its metadata from the instance it was
+ * pointed at and its history from github.com's same-named repository - an
+ * unrelated project, or a 404, and either way a repository whose issues refer to
+ * commits it does not have. The host comes from the same base URL the API
+ * client was given, with the API prefix taken back off.
+ *
+ * `GITHUB_CLONE_BASE` still wins for GitHub, and only for GitHub: it is the
+ * hook the end-to-end import test uses to clone from a local directory, and
+ * honouring it for another forge would send a GitLab import to wherever a
+ * GitHub-only setting points.
+ */
+export function cloneUrl(
+  kind: ForgeKind,
+  baseUrl: string | null | undefined,
+  owner: string,
+  name: string,
+  env: Record<string, string | undefined> = {},
+): string {
+  const path = `${owner}/${name}.git`
+
+  if (kind === 'github') {
+    const override = String(env.GITHUB_CLONE_BASE ?? '').trim()
+
+    if (override)
+      return `${override.replace(/\/+$/, '')}/${path}`
+
+    const host = webBase(baseUrl, kind)
+
+    // `api.github.com` is the API host of github.com, not a place to clone
+    // from; GitHub Enterprise serves both from its own host.
+    if (!host || /(^|\/\/)api\.github\.com$/i.test(host))
+      return `https://github.com/${path}`
+
+    return `${host}/${path}`
+  }
+
+  const host = webBase(baseUrl, kind)
+
+  if (!host)
+    throw new Error(`a ${FORGES[kind].label} import needs the instance's address to clone from`)
+
+  return `${host}/${path}`
+}
+
+/**
+ * The web address of an instance, from its API base: the inverse of `apiBase`.
+ *
+ * GitHub Enterprise's `/api/v3` is removed too, because the command accepts the
+ * API address there and the clone lives at the host root all the same.
+ */
+export function webBase(baseUrl: string | null | undefined, kind: ForgeKind): string {
+  let trimmed = String(baseUrl ?? '').trim().replace(/\/+$/, '')
+  const prefix = kind === 'github' ? '/api/v3' : FORGES[kind].apiPrefix
+
+  if (prefix && trimmed.endsWith(prefix))
+    trimmed = trimmed.slice(0, -prefix.length).replace(/\/+$/, '')
+
+  return trimmed
+}
+
+/**
+ * The token an import presents, if any.
+ *
+ * Each forge reads its own variable. The import used to fall back to
+ * `GITHUB_TOKEN` for every forge, which sent the operator's GitHub credential
+ * in a `PRIVATE-TOKEN` header to whatever GitLab or Gitea host the command was
+ * pointed at - a host that may belong to somebody else entirely.
+ */
+export function importToken(
+  kind: ForgeKind,
+  explicit: unknown,
+  env: Record<string, string | undefined> = {},
+): string | null {
+  const given = explicit == null ? '' : String(explicit).trim()
+
+  if (given)
+    return given
+
+  const variable = { github: 'GITHUB_TOKEN', gitlab: 'GITLAB_TOKEN', gitea: 'GITEA_TOKEN' }[kind]
+
+  return String(env[variable] ?? '').trim() || null
+}
