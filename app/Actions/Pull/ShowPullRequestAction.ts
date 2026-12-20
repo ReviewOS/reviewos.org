@@ -68,26 +68,31 @@ export default new Action({
     if (!row)
       return apiError('not_found', 'No such pull request')
 
+    const reviews = await db
+      .selectFrom('pull_request_reviews')
+      .select(['id', 'reviewer_id', 'state', 'commit_sha', 'submitted_at'])
+      .where('pull_request_id', '=', row.id)
+      .execute()
+
     /*
-     * `updated_at` and the head sha together.
+     * Everything the answer is made of: the whole row and every verdict.
      *
-     * The row's timestamp alone misses a force push that rewrote the branch
-     * without touching the pull request, and the sha alone misses a retitle.
-     * Both are on the row that was just read, so the tag costs nothing.
+     * The tag was `updated_at`, the head and the state. Nothing writes
+     * `updated_at` when a pull request is retitled, and a review is not on the
+     * row at all, so a client polling with If-None-Match for an approval got
+     * 304 for as long as it asked. The row and the reviews are both read
+     * anyway, so tagging their content costs nothing more.
      */
-    const tag = etagFrom(['pull', row.id, row.updated_at, row.head_sha, row.state])
+    const tag = etagFrom([
+      'pull',
+      JSON.stringify(row),
+      (reviews as any[]).map(review => `${review.id}:${review.state}:${review.commit_sha ?? ''}`).join(','),
+    ])
 
     return await conditional(request, tag, async () => {
       const fields = withRequired(readFields(request.get('fields')), ['number'])
 
-      const [author, reviews] = await Promise.all([
-        db.selectFrom('users').select(['id', 'handle', 'name']).where('id', '=', row.author_id).executeTakeFirst(),
-        db
-          .selectFrom('pull_request_reviews')
-          .select(['reviewer_id', 'state', 'commit_sha', 'submitted_at'])
-          .where('pull_request_id', '=', row.id)
-          .execute(),
-      ])
+      const author = await db.selectFrom('users').select(['id', 'handle', 'name']).where('id', '=', row.author_id).executeTakeFirst()
 
       const full = {
         number: Number(row.number),

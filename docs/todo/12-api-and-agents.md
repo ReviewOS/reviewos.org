@@ -659,3 +659,4 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] Cancelling an operation with a token needs the ability that started it, and a late success cannot undo a cancel
 - [x] Attachments honour fine-grained tokens, uploads read the framework's file shape, and uploads are capped per request and per hour
 - [x] MCP tool calls reach the API in-process rather than fetching an origin built from the Host header (SSRF)
+- [x] The pull request answer's ETag covers the whole row and every review, so a client polling for an approval sees it arrive

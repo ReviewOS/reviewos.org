@@ -143,6 +143,7 @@ afterAll(async () => {
         // Children first: a stack is a self-reference and the rows point at
         // each other.
         await db.updateTable('pull_requests').set({ stack_parent_id: null }).where('repository_id', '=', created.repositoryId).execute()
+        await db.deleteFrom('pull_request_reviews').where('pull_request_id', 'in', created.ids.length ? created.ids : [0]).execute()
         await db.deleteFrom('pull_requests').where('repository_id', '=', created.repositoryId).execute()
         await db.deleteFrom('repositories').where('id', '=', created.repositoryId).execute()
       }
@@ -388,5 +389,30 @@ describe('the document', () => {
     })
 
     expect(again.status).toBe(304)
+  })
+})
+
+describe('one pull request over the API', () => {
+  /*
+   * The tag was the row's updated_at, head and state. A review is not on the
+   * row, so an agent polling with If-None-Match for an approval was told
+   * "not modified" however many reviews arrived.
+   */
+  test('a new review changes the tag, so a poll sees it', async () => {
+    if (!available)
+      return
+
+    const path = `/api/repos/pulls/show?owner=${created.handle}&repo=${created.name}&number=1`
+    const first = await get(path)
+    expect(first.status).toBe(200)
+    const tag = String(first.headers.get('ETag'))
+
+    await (globalThis as any).db.insertInto('pull_request_reviews').values({
+      pull_request_id: created.ids[0], reviewer_id: created.userId, state: 'commented', body: 'A thought.',
+    }).execute()
+
+    const again = await get(path, { 'If-None-Match': tag })
+    expect(again.status).toBe(200)
+    expect(again.body.reviews.length).toBeGreaterThan(first.body.reviews.length)
   })
 })
