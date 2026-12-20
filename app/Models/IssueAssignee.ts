@@ -10,10 +10,9 @@ export default defineModel({
 
   indexes: [
     { name: 'issue_assignees_repository_index', columns: ['repository_id'] },
-    { name: 'issue_assignees_issue_index', columns: ['issue_id', 'user_id'] },
-    // Unique for the same reason as `issue_labels`, and beside the old index
-    // for the same reason too: one person is assigned once, however many saves
-    // race to assign them.
+    // Unique for the same reason as `issue_labels`: one person is assigned
+    // once, however many saves race to assign them. It also serves lookups by
+    // issue, and the foreign key on `issue_id`.
     { name: 'issue_assignees_issue_user_unique', columns: ['issue_id', 'user_id'], unique: true },
   ],
 

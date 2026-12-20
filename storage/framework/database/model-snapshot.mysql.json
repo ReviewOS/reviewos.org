@@ -3350,14 +3350,6 @@
             "type": "index"
           },
           {
-            "name": "issue_assignees_issue_index",
-            "columns": [
-              "issue_id",
-              "user_id"
-            ],
-            "type": "index"
-          },
-          {
             "name": "issue_assignees_issue_user_unique",
             "columns": [
               "issue_id",
@@ -3571,14 +3563,6 @@
             "name": "issue_labels_repository_index",
             "columns": [
               "repository_id"
-            ],
-            "type": "index"
-          },
-          {
-            "name": "issue_labels_issue_index",
-            "columns": [
-              "issue_id",
-              "label_id"
             ],
             "type": "index"
           },
@@ -16408,7 +16392,7 @@
       }
     ]
   },
-  "hash": "0fa4de612134e9080d32f26537a3a1b44a3d80664930e23722afdd5954de0dac",
+  "hash": "f2b2b232c3c4d2c371a6ad3da4747e1efe8a9cba57a9008a44eb8209b2388886",
   "dialect": "mysql",
-  "updatedAt": "2026-12-20T14:03:07.137Z"
+  "updatedAt": "2026-12-20T17:08:46.118Z"
 }

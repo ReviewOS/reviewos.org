@@ -10,13 +10,9 @@ export default defineModel({
 
   indexes: [
     { name: 'issue_labels_repository_index', columns: ['repository_id'] },
-    { name: 'issue_labels_issue_index', columns: ['issue_id', 'label_id'] },
     // Unique: a label is on an issue or it is not. Two saves racing used to
-    // leave the pair twice, and the label showed twice on the issue.
-    //
-    // Beside the index above rather than replacing it, because the generator
-    // drops indexes before creating them and MySQL refuses to drop the one a
-    // foreign key on `issue_id` is using. Redundant, and cheap on a join table.
+    // leave the pair twice, and the label showed twice on the issue. It also
+    // serves lookups by issue, and the foreign key on `issue_id`.
     { name: 'issue_labels_issue_label_unique', columns: ['issue_id', 'label_id'], unique: true },
   ],
 

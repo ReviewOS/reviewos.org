@@ -3350,14 +3350,6 @@
             "type": "index"
           },
           {
-            "name": "issue_assignees_issue_index",
-            "columns": [
-              "issue_id",
-              "user_id"
-            ],
-            "type": "index"
-          },
-          {
             "name": "issue_assignees_issue_user_unique",
             "columns": [
               "issue_id",
@@ -3571,14 +3563,6 @@
             "name": "issue_labels_repository_index",
             "columns": [
               "repository_id"
-            ],
-            "type": "index"
-          },
-          {
-            "name": "issue_labels_issue_index",
-            "columns": [
-              "issue_id",
-              "label_id"
             ],
             "type": "index"
           },
@@ -16408,7 +16392,7 @@
       }
     ]
   },
-  "hash": "52ca76d37b8c9eb1b311466ce9f48eb8bc689680db170df35ae515f42c60e856",
+  "hash": "55b8978ab8ef45c859b06cc4211bc9f3e736fa5215ebc50e1174a94e21404640",
   "dialect": "postgres",
-  "updatedAt": "2026-12-20T14:03:07.889Z"
+  "updatedAt": "2026-12-20T17:08:46.451Z"
 }
