@@ -139,6 +139,18 @@ describe('passing a value between jobs', () => {
     // catch.
     expect(await readMetadata(created.runId, 'never-set')).toBeNull()
   }, 120_000)
+
+  test('a key wider than its column is refused, and answered', async () => {
+    if (!available)
+      return
+
+    // Every insert failure used to be read as a lost race and retried, so this
+    // request went round the same three queries until something killed it.
+    const outcome = await writeMetadata({ runId: created.runId, key: 'k'.repeat(201), value: 'v' })
+
+    expect(outcome.ok).toBe(false)
+    expect(outcome.ok === false && outcome.status).toBe(422)
+  }, 10_000)
 })
 
 describe('two jobs writing the same key', () => {

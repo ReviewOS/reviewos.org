@@ -15,6 +15,7 @@
  */
 
 import { db } from '@stacksjs/database'
+import { isUniqueViolation } from '../Support/unique'
 
 /** How long a value may be. Beyond this it is a file, and files are artifacts. */
 export const MAX_VALUE_BYTES = 10_000
@@ -59,6 +60,9 @@ export async function readMetadata(runId: number, key: string): Promise<Metadata
   return row ? { key: String(row.key), value: String(row.value ?? ''), version: Number(row.version ?? 1) } : null
 }
 
+/** As wide as `run_metadata.key`. */
+export const MAX_KEY_LENGTH = 200
+
 /**
  * Set a key, optionally only if it still holds what the caller last saw.
  *
@@ -83,6 +87,11 @@ export async function writeMetadata(input: {
 
   if (!key)
     return { ok: false, error: 'A key is required', status: 422 }
+
+  // The column's width. Past it the insert fails, which is a 500 rather than
+  // an answer the job can act on.
+  if (key.length > MAX_KEY_LENGTH)
+    return { ok: false, error: `A key may be up to ${MAX_KEY_LENGTH} characters.`, status: 422 }
 
   if (Buffer.byteLength(String(input.value ?? ''), 'utf8') > MAX_VALUE_BYTES) {
     return {
@@ -139,19 +148,27 @@ export async function writeMetadata(input: {
 
       return { ok: true, entry: { key, value, version: 1 } }
     }
-    catch {
+    catch (error) {
       /*
        * Somebody inserted the same key between the read above and this write.
        * The unique index caught it, which is the point of having one - and a
        * caller who asked for a compare-and-set gets the refusal they asked for
        * rather than a value silently overwritten.
+       *
+       * Only that. Every failure used to be read as this one and retried, so a
+       * key too long for its column, or a database that had gone away, sent
+       * the request round the same three queries until something killed it.
+       * And the retry is an update now, once, against the row that won.
        */
+      if (!isUniqueViolation(error))
+        throw error
+
       const now = await readMetadata(input.runId, key)
 
-      if (typeof expected === 'number')
+      if (typeof expected === 'number' || !now)
         return { ok: false, current: now, error: 'Another job set this key first.', status: 409 }
 
-      return writeMetadata({ ...input, expectedVersion: null })
+      return writeMetadata({ ...input, expectedVersion: now.version })
     }
   }
 

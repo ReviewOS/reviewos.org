@@ -46,6 +46,7 @@ import { withRedeliveryKey } from './redelivery'
 import { ownerVersionsFor } from './ownerWorkflows'
 import { isNotFalse, isTrue } from '../Support/sql'
 import { rescue } from '@stacksjs/error-handling'
+import { isUniqueViolation } from '../Support/unique'
 
 /**
  * A database handle: the pooled one, or a transaction's.
@@ -1380,29 +1381,11 @@ async function newestCommit(repositoryId: number, runs: any[]): Promise<any | nu
   return runs[0]
 }
 
-/** Postgres says 23505 for a unique violation; drivers wrap it differently. */
-export function isDuplicate(error: unknown): boolean {
-  const text = error instanceof Error ? `${error.message}` : String(error)
-  const code = String((error as { code?: unknown })?.code ?? '')
-  const state = String((error as { sqlState?: unknown })?.sqlState ?? '')
-
-  /*
-   * Both engines' spellings, because this is the one error that must not
-   * escape: it is what a redelivered webhook looks like, and it is *success*
-   * for this path - the guard did its job and no second run exists.
-   *
-   * Postgres says SQLSTATE 23505 and "duplicate key"; MySQL says 23000 with
-   * errno 1062 and "Duplicate entry". Matching only the first meant a duplicate
-   * push on MySQL raised out of the dispatch loop instead of counting itself.
-   */
-  return text.includes('23505')
-    || state === '23505'
-    || state === '23000'
-    || code === 'ER_DUP_ENTRY'
-    || Number((error as { errno?: unknown })?.errno) === 1062
-    || text.toLowerCase().includes('duplicate key')
-    || text.toLowerCase().includes('duplicate entry')
-}
+/**
+ * A unique violation, which for this path is *success*: it is what a
+ * redelivered webhook looks like, and the guard did its job.
+ */
+export const isDuplicate = isUniqueViolation
 
 /**
  * Write a run and the graph under it, or write neither.

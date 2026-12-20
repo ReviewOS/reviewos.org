@@ -22,6 +22,7 @@ import { isNotFalse } from '../Support/sql'
 import { droppedMarker, markerOf, planCeiling, withoutMarker } from './logCeiling'
 import { eventsAsText } from './logevents'
 import { countRedactions, MARKER, redactStream } from './redact'
+import { isUniqueViolation } from '../Support/unique'
 
 /**
  * How much output one job may keep.
@@ -293,21 +294,8 @@ export async function appendLog(input: AppendInput): Promise<AppendOutcome> {
   })
 }
 
-/** A unique violation, in either engine's spelling. */
-function isDuplicate(error: unknown): boolean {
-  const text = error instanceof Error ? `${error.message}` : String(error)
-  const state = String((error as { sqlState?: unknown })?.sqlState ?? '')
-
-  // Both engines: Postgres says 23505 and "duplicate key", MySQL says 23000
-  // with errno 1062 and "Duplicate entry". A chunk arriving twice is the
-  // expected case here, so the wrong spelling makes a retry look like a fault.
-  return text.includes('23505')
-    || state === '23505'
-    || state === '23000'
-    || Number((error as { errno?: unknown })?.errno) === 1062
-    || text.toLowerCase().includes('duplicate key')
-    || text.toLowerCase().includes('duplicate entry')
-}
+/** A chunk arriving twice is the expected case here, so it must be told from a fault. */
+const isDuplicate = isUniqueViolation
 
 export interface LogPage {
   /** Chunks after the cursor, in the order the runner produced them. */
