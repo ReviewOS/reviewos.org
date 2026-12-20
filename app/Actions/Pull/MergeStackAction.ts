@@ -5,6 +5,8 @@ import { repositoryPath } from '../Git/storage'
 import { authorizeRepository } from '../Repo/authorize'
 import { approvalsSatisfied, machineAccountsAmong } from './anchoring'
 import { mergeIdentity } from './mergeIdentity'
+import { closeReferenced } from './closeReferenced'
+import { syncIssueRow } from './issueRow'
 import { performMerge } from './apply'
 import type { PushActor } from '../Git/protection'
 import { allowedStrategies, defaultStrategy, isMergeStrategy, mergeBlockers, mergeCommitMessage, retargetStack } from './merge'
@@ -216,6 +218,51 @@ export default new Action({
         })
         .where('id', '=', member.id)
         .execute()
+
+      /*
+       * What a single merge does after it lands, for each member that lands
+       * here. Without it a stack merge left each member's issue row open (the
+       * shared numbering then answered as an open pull request), closed none of
+       * the issues the descriptions said they fixed, and told nobody: the
+       * notifications, webhooks and listeners that hang off `pr:merged` never
+       * heard about anything merged as part of a stack.
+       */
+      await syncIssueRow({
+        repositoryId: Number(repository.id),
+        number: member.number,
+        state: 'merged',
+        closedAt: new Date().toISOString(),
+        closedById: Number(user.id),
+      })
+
+      const owner = String(request.get('owner') ?? '').trim().toLowerCase()
+      await closeReferenced(
+        String(current.body ?? ''),
+        { owner, repository: String(repository.name) },
+        Number(repository.id),
+        member.number,
+        Number(user.id),
+      )
+
+      try {
+        const { notify } = await import('../../Notifications/emit')
+        await notify('pr:merged', {
+          actorId: user.id,
+          actorHandle: user.handle,
+          repositoryId: repository.id,
+          owner,
+          repository: repository.name,
+          subjectType: 'pull_request',
+          subjectId: member.id,
+          number: member.number,
+          title: String(current.title ?? ''),
+          subscribeActor: false,
+        })
+      }
+      catch {
+        // The merge landed; a notification that failed to queue is not a
+        // reason to stop landing the rest of the stack.
+      }
 
       const children = await db
         .selectFrom('pull_requests')

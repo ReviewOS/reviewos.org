@@ -296,6 +296,15 @@ describe('a stack landing in order', () => {
     if (!available)
       return
 
+    // The child's head moves when it is rebased, and that has to be announced
+    // as a push would announce it: it is what reruns its checks.
+    const { listen } = await import('@stacksjs/events')
+    const synchronized: any[] = []
+    listen('pr:synchronized', (payload: any) => {
+      if (Number(payload?.subjectId) === created.childId)
+        synchronized.push(payload)
+    })
+
     // Arm the parent; its approval is the only thing missing.
     const arm = await post('/api/repos/pulls/auto-merge', created.ownerToken, { number: '1', strategy: 'squash' })
     expect(arm.body?.merged).toBe(false)
@@ -316,6 +325,8 @@ describe('a stack landing in order', () => {
     // moved off the fixture sha, and main's tree carries both layers' files
     // with the child's own commit in history exactly once.
     expect(String(child?.head_sha)).not.toBe(created.childHead)
+    expect(synchronized.length).toBeGreaterThan(0)
+    expect(String(synchronized[0]?.detail)).not.toBe(created.childHead)
 
     const files = (await git(created.diskPath, 'ls-tree', '--name-only', 'refs/heads/main')).split('\n')
     expect(files).toContain('b.txt')

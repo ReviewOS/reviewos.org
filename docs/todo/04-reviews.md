@@ -1010,3 +1010,5 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] The files screen counts approvals with `approvalsSatisfied`, `reviewersWithAuthority` and `machineAccountsAmong`, as the conversation tab and the merge do, so a reader's approval no longer reads as two of two in one drawer and one of two everywhere else
 - [x] The merge box offers the strategies the repository allows, its default first, and computes its blockers for the strategy it offers rather than always for a merge commit
 - [x] The pull request and compare pages read git through the canonical path `repositoryForView` resolves, not the URL's spelling of the name
+- [x] Merging a whole stack settles each member's issue row, closes the issues each description says it fixes, and emits `pr:merged` for each, as merging them one at a time does (`closeReferenced` is shared)
+- [x] A child rebased onto the new base after its parent merges announces its new head as `pr:synchronized`, so its checks run on the rebased head and a reviewing agent learns its review is of an older one
