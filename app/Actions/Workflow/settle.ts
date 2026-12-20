@@ -28,6 +28,7 @@ import { callMarkerOf, resolveCallOutputs } from './callOutputs'
 import { alreadySent, waitPlan, waitSettingsOf } from './awaits'
 import type { ChecksState } from './environments'
 import { deliverJobNotify } from './notify'
+import { completeJobChecks } from './completeChecks'
 import { deliverRunNotifications } from './notifyDelivery'
 import { withRedeliveryKey } from './redelivery'
 import type { JobState } from './states'
@@ -143,6 +144,10 @@ export async function settleRun(runId: number, now: Date = new Date()): Promise<
     if (!await settleOnce(runId, now))
       break
   }
+
+  // The checks its finished jobs made by annotating, which nothing else closes.
+  // A failure here must not stop the run from settling.
+  await completeJobChecks(runId, now).catch(() => 0)
 
   return recordRunState(runId, now)
 }

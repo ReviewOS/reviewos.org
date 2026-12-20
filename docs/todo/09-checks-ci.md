@@ -2545,3 +2545,4 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] Test reports reject unknown results instead of storing them as passed, write in one transaction, and link to their pull request (`head_branch`, not `head_ref`)
 - [x] The check run idempotency index is unique per repository, so two repositories may use the same key
 - [x] Coverage line lists are stored as runs, so a file of tens of thousands of lines fits its column, and rows in the old format still read
+- [x] A check a job made by annotating carries the job and completes with its verdict when the job finishes, rather than staying in progress forever

@@ -3,7 +3,7 @@ import { db } from '@stacksjs/database'
 import { schema } from '@stacksjs/validation'
 import { authenticateJob, refuseJobCredential } from './authenticate'
 import { protocolOf, refuseProtocol, runnerJson } from './gate'
-import { WORKFLOW_PROVIDER } from '../Checks/provider'
+import { WORKFLOW_PROVIDER, workflowCheckKey } from '../Checks/provider'
 
 /**
  * What a job's steps said about the code, on the lines they said it about.
@@ -139,12 +139,23 @@ export default new Action({
 
     const checkRunId = existing
       ? Number(existing.id)
-      : await createCheck(Number(run.repository_id), String(run.head_sha), name, summary)
+      : await createCheck(Number(run.repository_id), String(run.head_sha), name, summary, Number(job.id))
 
-    if (existing && summary) {
+    /*
+     * A check this job did not make - an earlier attempt's, or a re-run's on
+     * the same commit - becomes this job's, and open again: it now reports
+     * what this job finds, and closes when this job does.
+     */
+    if (existing) {
       await db
         .updateTable('check_runs')
-        .set({ summary })
+        .set({
+          ...(summary ? { summary } : {}),
+          external_id: workflowCheckKey(Number(job.id)),
+          status: 'in_progress',
+          conclusion: null,
+          completed_at: null,
+        })
         .where('id', '=', checkRunId)
         .execute()
     }
@@ -204,7 +215,7 @@ export default new Action({
 })
 
 /** A check for this job, when it is the first thing to report one. */
-async function createCheck(repositoryId: number, headSha: string, name: string, summary: string): Promise<number> {
+async function createCheck(repositoryId: number, headSha: string, name: string, summary: string, jobId: number): Promise<number> {
   const created = await db
     .insertInto('check_runs')
     .values({
@@ -216,6 +227,8 @@ async function createCheck(repositoryId: number, headSha: string, name: string, 
       // The workflow that produced it, so a reader can tell a check reported by
       // this instance's own runner from one an external system pushed.
       provider: WORKFLOW_PROVIDER,
+      // Which job, so finishing the job can finish the check.
+      external_id: workflowCheckKey(jobId),
     })
     .returning(['id'])
     .executeTakeFirst()

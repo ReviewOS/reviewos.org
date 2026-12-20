@@ -910,3 +910,55 @@ describe('the cases a fake provider is put through', () => {
     expect(String(after.state)).toBe('cancelled')
   })
 })
+
+describe('a check a job made by annotating', () => {
+  async function claimOne(): Promise<{ id: number, token: string }> {
+    await freshRun(`${Math.random().toString(16).slice(2)}`.padEnd(40, '0'))
+    const answer = await call('/runner/claim', {})
+    return { id: Number(answer.body.job.id), token: String(answer.body.job.token) }
+  }
+
+  async function annotate(token: string, context: string) {
+    return await call('/runner/annotations', {
+      context,
+      annotations: [{ path: 'src/index.ts', start_line: 1, level: 'error', message: 'nope' }],
+    }, token)
+  }
+
+  async function check(id: number): Promise<any> {
+    return await db.selectFrom('check_runs').select(['status', 'conclusion', 'completed_at']).where('id', '=', id).executeTakeFirst()
+  }
+
+  test('finishes when the job does, with the job\'s verdict', async () => {
+    if (!available)
+      return
+
+    /*
+     * It was created `in_progress` and nothing ever moved it, so a pull
+     * request showed the check running forever - and a required one blocked
+     * the merge forever.
+     */
+    const job = await claimOne()
+    const annotated = await annotate(job.token, unique('lint-'))
+    expect(annotated.status).toBe(200)
+    expect(String((await check(annotated.body.check_run)).status)).toBe('in_progress')
+
+    expect((await call('/runner/report', { state: 'failed' }, job.token)).status).toBe(200)
+
+    const after = await check(annotated.body.check_run)
+    expect(String(after.status)).toBe('completed')
+    expect(String(after.conclusion)).toBe('failure')
+    expect(after.completed_at).toBeTruthy()
+  })
+
+  test('and a passing job leaves a passing check', async () => {
+    if (!available)
+      return
+
+    const job = await claimOne()
+    const annotated = await annotate(job.token, unique('types-'))
+    await call('/runner/report', { state: 'succeeded' }, job.token)
+
+    expect(String((await check(annotated.body.check_run)).conclusion)).toBe('success')
+  })
+})
