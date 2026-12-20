@@ -1,6 +1,6 @@
 import { db } from '@stacksjs/database'
 import { Job } from '@stacksjs/queue'
-import { inspectAddress, inspectUrl, mayFollowRedirect } from '../Actions/Webhook/ssrf'
+import { readText, safeFetch } from '../Actions/Webhook/ssrf'
 import {
   DELIVERY_HEADER,
   EVENT_HEADER,
@@ -130,7 +130,11 @@ export default new Job({
       .where('id', '=', webhookId)
       .execute()
 
-    if (shouldRetry({ status: result.status, error: result.error }, attempt)) {
+    // A refusal is the policy answering, not the network, and it gives the same
+    // answer on every attempt. Retrying one only to be refused five more times
+    // is the old shape: `status: null` read as "never reached a server", so an
+    // address the guard will never allow was queued again on the backoff curve.
+    if (!result.refused && shouldRetry({ status: result.status, error: result.error }, attempt)) {
       // The delay comes from `retryDelayMs`, which jitters. Without jitter a
       // receiver that goes down takes every pending delivery with it and they
       // all return at the same instant, which is how a struggling endpoint is
@@ -172,86 +176,47 @@ interface PostResult {
   status: number | null
   response: string
   error?: string
+  /** The SSRF policy said no. Permanent, so never retried. */
+  refused?: boolean
 }
 
 /**
  * The request, with the SSRF policy applied at every point it can be dodged.
  *
- * Redirects are followed by hand rather than by `fetch`, because a followed
- * redirect is a second request to an address nobody checked - and a receiver
- * that answers `302 -> http://169.254.169.254/` is the textbook way past a
- * URL-only check.
+ * All of it lives in `safeFetch`: every address the name resolves to is
+ * checked, the connection goes to the address that was checked rather than to
+ * a second lookup, and each redirect is vetted and pinned the same way. The
+ * version that lived here checked the first record, skipped the check entirely
+ * when the lookup failed, and then fetched by name - so DNS answered twice and
+ * only the first answer was inspected, which is the whole of DNS rebinding.
  */
 async function post(url: string, body: string, headers: Record<string, string>): Promise<PostResult> {
-  let target = url
-  let resolved: string | null = null
+  let answer: Response
 
-  for (let hop = 0; hop < 4; hop++) {
-    const verdict = hop === 0 ? inspectUrl(target) : mayFollowRedirect(target, resolved)
-
-    if (!verdict.allowed)
-      return { status: null, response: '', error: verdict.message ?? verdict.reason ?? 'refused' }
-
-    // The address, not the name. DNS is under the configurer's control, so a
-    // hostname that inspected clean can resolve to a link-local address a
-    // millisecond later - checking the name alone is the version that gets
-    // exploited.
-    const parsed = new URL(target)
-    const address = await resolveHost(parsed.hostname)
-    if (address) {
-      // The port travels with it so an operator allowance for `10.0.0.5:9000`
-      // is honoured on the resolved address too, and does not silently widen to
-      // every port on that host.
-      const addressVerdict = inspectAddress(address, parsed.port || (parsed.protocol === 'https:' ? 443 : 80))
-
-      if (!addressVerdict.allowed)
-        return { status: null, response: '', error: addressVerdict.message ?? 'resolved to a blocked address' }
-
-      resolved = address
-    }
-
-    let answer: Response
-    try {
-      answer = await fetch(target, {
-        method: 'POST',
-        headers,
-        body,
-        redirect: 'manual',
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      })
-    }
-    catch (error) {
-      // A timeout and a refused connection are both "never reached a server",
-      // which `shouldRetry` treats as worth another attempt.
-      return { status: null, response: '', error: error instanceof Error ? error.message : String(error) }
-    }
-
-    const location = answer.headers.get('location')
-
-    if (answer.status >= 300 && answer.status < 400 && location) {
-      target = new URL(location, target).toString()
-      continue
-    }
-
-    return { status: answer.status, response: (await answer.text()).slice(0, BODY_LIMIT) }
-  }
-
-  return { status: null, response: '', error: 'too many redirects' }
-}
-
-/** The address a hostname points at, or null when it is already one. */
-async function resolveHost(hostname: string): Promise<string | null> {
   try {
-    const { lookup } = await import('node:dns/promises')
-    const answer = await lookup(hostname)
+    const result = await safeFetch(url, {
+      method: 'POST',
+      headers,
+      body,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    }, { maxRedirects: 3 })
 
-    return String(answer.address)
+    if (!result.ok)
+      return { status: null, response: '', error: result.refused.message ?? result.refused.reason ?? 'refused', refused: true }
+
+    answer = result.response
   }
-  catch {
-    // A name that will not resolve is not a policy failure. The fetch below
-    // fails on it too, and reports the real reason.
-    return null
+  catch (error) {
+    // A timeout and a refused connection are both "never reached a server",
+    // which `shouldRetry` treats as worth another attempt.
+    return { status: null, response: '', error: error instanceof Error ? error.message : String(error) }
   }
+
+  // Capped on the read, not after it. `text().slice()` buffered whatever the
+  // endpoint chose to send before keeping 4 KB of it.
+  const { text } = await readText(answer, BODY_LIMIT).catch(() => ({ text: '' }))
+
+  return { status: answer.status, response: text }
 }
 
 /**

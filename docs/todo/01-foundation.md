@@ -943,3 +943,16 @@ The half of this nobody builds, and the half that decides whether an instance is
   and a replay is refused.
 - [x] **A webhook's secret could be chosen by the caller.** It is generated on create and only
   rotated, never set, on update.
+- [x] **`?next=/%09/evil.example` left the site after sign-in.** `safeRedirect` refused `//` but
+  not a tab or newline, which browsers strip. It refuses whitespace, control characters and
+  backslashes, and requires the resolved URL to stay on this origin; the login page and the social
+  callback use it rather than their own copies.
+- [x] **Every throttle could be bypassed**, by sending any `Authorization: Bearer` value for a
+  fresh bucket or a forged first `X-Forwarded-For` entry. A bearer gets its own bucket only once it
+  verifies, and the address comes from the trusted proxy hop.
+- [x] **The second factor could be brute-forced and a TOTP code replayed.** Five failures lock the
+  step for fifteen minutes, and an accepted code is refused if offered again within its window.
+- [x] **Social sign-in linked accounts by an email the provider never said was verified**, the
+  nOAuth pattern. Linking requires `emailVerified === true`.
+- [x] **Login timing told an attacker which emails have accounts.** The password hash is compared
+  whether or not one exists.

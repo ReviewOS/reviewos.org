@@ -2,7 +2,7 @@ import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
 import { timingSafeEqual } from 'node:crypto'
 import { Buffer } from 'node:buffer'
-import { clearedCookie, isSecureRequest, signInCookies } from './session'
+import { clearedCookie, isSecureRequest, safeRedirect, signInCookies } from './session'
 import { STATE_COOKIE } from './SocialRedirectAction'
 import { providerFor, provisionFromSocial } from './social'
 import { providerNameFromAuthPath } from './socialPath'
@@ -134,14 +134,11 @@ function readStateCookie(request: RequestInstance): { state: string, next: strin
   if (split <= 0)
     return null
 
-  const next = value.slice(split + 1)
-
   // Re-checked on the way out, not only on the way in. The cookie is
   // `HttpOnly`, so this is defence against our own future mistakes rather than
-  // against the browser, which is the kind worth keeping.
-  const safe = next.startsWith('/') && !next.startsWith('//') && !next.includes('\\')
-
-  return { state: value.slice(0, split), next: safe ? next : '/reviews' }
+  // against the browser, which is the kind worth keeping. Through
+  // `safeRedirect` rather than a copy of it: the copy here let a tab through.
+  return { state: value.slice(0, split), next: safeRedirect(value.slice(split + 1), '/reviews') }
 }
 
 /** Constant time, so a mismatch cannot be found one character at a time. */

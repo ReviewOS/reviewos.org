@@ -122,6 +122,23 @@ describe('where a sign-in may send somebody', () => {
     expect(safeRedirect('\\\\evil.example')).toBe('/')
   })
 
+  it('not one a browser turns into protocol-relative by dropping a character', () => {
+    // The URL parser strips tabs and newlines before it reads the slashes, so
+    // each of these was a path to the old check and `//evil.example` to the
+    // browser that followed it.
+    expect(safeRedirect('/\t/evil.example')).toBe('/')
+    expect(safeRedirect('/\n/evil.example')).toBe('/')
+    expect(safeRedirect('/\r/evil.example')).toBe('/')
+    expect(safeRedirect('/\u0000/evil.example')).toBe('/')
+    expect(safeRedirect('/ /evil.example')).toBe('/')
+    expect(new URL('/\t/evil.example', 'http://here.invalid').host).toBe('evil.example')
+  })
+
+  it('keeps an ordinary path, query and fragment', () => {
+    expect(safeRedirect('/acme/api/pull/12?tab=files#L4')).toBe('/acme/api/pull/12?tab=files#L4')
+    expect(safeRedirect('/%09/not-a-host')).toBe('/%09/not-a-host')
+  })
+
   it('falls back to what the caller asked for', () => {
     expect(safeRedirect('', '/reviews')).toBe('/reviews')
     expect(safeRedirect(undefined, '/reviews')).toBe('/reviews')

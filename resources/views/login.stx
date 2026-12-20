@@ -20,6 +20,7 @@
 // `resources/components/RepoBrowser.stx`.
 const setStatus = typeof setResponseStatus === 'function' ? setResponseStatus : () => {}
 import { cookieJarFromHeader, viewerFromCookies } from '../functions/identity'
+import { safeRedirect } from '../../app/Actions/Auth/session'
 
 const serveContext = __stxServeContext
 const headerBag = typeof headers === 'undefined' ? undefined : headers
@@ -51,18 +52,16 @@ const notice = String(search.reset ? notices[`reset=${search.reset}`] ?? '' : ''
   || String(search.verified ? notices['verified=1'] : '')
 
 /*
- * Only a path on this host.
+ * Only a path on this host, by the same check the sign-in endpoint applies.
  *
  * A `next` that accepts an absolute URL is an open redirect, and an open
  * redirect on a sign-in page is the good one: somebody is sent to an attacker's
  * site in the second after typing a password, on a link that genuinely started
- * here. A protocol-relative `//evil.example` is the case people miss - it is a
- * path by the usual test and an absolute URL to a browser.
+ * here. This page used to carry its own copy of the check, and the copy is
+ * where `/<tab>/evil.example` got through - a browser drops the tab and reads
+ * `//evil.example`. One function, so the next fix lands everywhere at once.
  */
-const requested = String(search.next ?? '')
-const next = requested.startsWith('/') && !requested.startsWith('//') && !requested.includes('\\')
-  ? requested
-  : '/reviews'
+const next = safeRedirect(search.next, '/reviews')
 
 // Already signed in: say so rather than offering a form that would replace one
 // session with the same session.

@@ -74,10 +74,12 @@ export default new Action({
       if (!waiting || (!waiting.two_factor_enabled && !await hasPasskey(Number(waiting.id))))
         return refuse(request, 'Start again from the sign-in page.')
 
-      const { verifySecondFactor } = await import('./twoFactor')
-      const check = await verifySecondFactor(waiting, offeredCode, offeredPasskey)
+      const check = await guardedSecondFactor(waiting, offeredCode, offeredPasskey)
 
-      if (!check.ok)
+      if (check === 'locked')
+        return refuse(request, LOCKED_MESSAGE, { needsCode: true })
+
+      if (!check)
         return refuse(request, 'That code is not right.', { needsCode: true })
 
       const issued = await Auth.loginUsingId(challenged, deviceOf(request))
@@ -102,7 +104,26 @@ export default new Action({
     try {
       const { accountForEmail } = await import('../Identity/emails')
       const account = await accountForEmail(email)
-      if (account && await Auth.attempt({ email: account.primaryEmail, password })) {
+
+      /*
+       * The password is checked whether or not the account exists.
+       *
+       * This used to be `account && await Auth.attempt(...)`, which skipped the
+       * bcrypt work entirely for an address with no account. A wrong password
+       * took a quarter of a second and a missing account took a database
+       * round trip, so the one message for both failures was undone by a
+       * stopwatch. `Auth.attempt` with the address as typed runs the
+       * framework's dummy-hash path for a stranger, and it counts toward the
+       * framework's per-address lockout the same way a real account's
+       * failures do - so the lockout cannot be used as the oracle instead.
+       *
+       * Its answer only counts when the account lookup found exactly one
+       * account. An address `accountForEmail` declined as ambiguous must not
+       * be signed in to whichever row the framework's lookup happens to match.
+       */
+      const passwordAccepted = await Auth.attempt({ email: account?.primaryEmail ?? email, password })
+
+      if (account && passwordAccepted) {
         const user = await db
           .selectFrom('users')
           .select(['id', 'two_factor_secret', 'two_factor_enabled'])
@@ -140,15 +161,17 @@ export default new Action({
           : false
 
         if (user && needsSecondFactor) {
-          const { verifySecondFactor } = await import('./twoFactor')
           const offered = String(request.get('code') ?? '').trim()
 
           if (!offered && !offeredPasskey)
             return await challenge(request, Number(user.id))
 
-          const check = await verifySecondFactor(user, offered, offeredPasskey)
+          const check = await guardedSecondFactor(user, offered, offeredPasskey)
 
-          if (!check.ok) {
+          if (check === 'locked')
+            return refuse(request, LOCKED_MESSAGE, { needsCode: true })
+
+          if (!check) {
             // The same refusal whether the code was wrong or the challenge had
             // expired: telling somebody which is telling an attacker which half
             // of the pair they have already got right.
@@ -248,6 +271,99 @@ async function signedIn(
     token_type: 'Bearer',
     expires_in: result.expiresIn,
   }), { status: 200, headers })
+}
+
+/**
+ * The second factor, with the two protections `verifySecondFactor` lacks.
+ *
+ * **A failure counter per account.** Six digits is a million codes and a
+ * window of three of them is valid at any moment, so an attacker who has the
+ * password - which is the only person who reaches this step - had a one in
+ * three hundred thousand chance per request and nothing stopping the
+ * requests. The route's throttle is per caller, and a caller is cheap. Five
+ * failures lock the step for this account for fifteen minutes, wherever the
+ * attempts came from.
+ *
+ * **A TOTP code is good once.** A code read over a shoulder, from a phishing
+ * proxy or a screen share stayed valid for its whole ninety-second window, and
+ * could sign a second session in. An accepted code is remembered for longer
+ * than any window it could still be valid in, and offered again it is
+ * refused. Kept in the cache with a TTL rather than in a column: the state is
+ * worthless after two minutes, and a new column would mean a migration for
+ * something that expires on its own.
+ *
+ * Both live in the configured cache. On the default memory driver that is per
+ * process, so several processes each allow their own five - still a bound,
+ * where before there was none. A cache that errors fails open, because
+ * locking every account out of sign-in when Redis blips is the worse outage.
+ * The counter is a read and a write rather than an atomic increment, so a
+ * burst racing itself can overshoot by its own width; the route throttle
+ * bounds that width.
+ */
+export const SECOND_FACTOR_MAX_FAILURES = 5
+export const SECOND_FACTOR_LOCK_SECONDS = 15 * 60
+export const TOTP_REPLAY_SECONDS = 120
+
+const LOCKED_MESSAGE = 'Too many wrong codes. Wait fifteen minutes and try again.'
+
+export async function guardedSecondFactor(
+  user: { id: number, two_factor_secret?: string | null },
+  code: string,
+  passkey?: unknown,
+): Promise<true | false | 'locked'> {
+  const userId = Number(user.id)
+  const failuresKey = `auth:second-factor:failures:${userId}`
+
+  const failures = Number(await cacheGet(failuresKey) ?? 0)
+  if (failures >= SECOND_FACTOR_MAX_FAILURES)
+    return 'locked'
+
+  const offered = String(code ?? '').trim()
+  const isTotp = /^\d{6}$/.test(offered)
+  const usedKey = `auth:second-factor:totp-used:${userId}:${offered}`
+
+  // A replayed code is not checked at all: it reaches `verifySecondFactor` as
+  // no code, so only a passkey offered alongside it can still succeed.
+  const replayed = isTotp && Boolean(await cacheGet(usedKey))
+
+  const { verifySecondFactor } = await import('./twoFactor')
+  const check = await verifySecondFactor(user, replayed ? '' : offered, passkey)
+
+  if (!check.ok) {
+    await cacheSet(failuresKey, failures + 1, SECOND_FACTOR_LOCK_SECONDS)
+
+    return false
+  }
+
+  if (isTotp && !check.usedPasskey && !check.usedRecoveryCode)
+    await cacheSet(usedKey, 1, TOTP_REPLAY_SECONDS)
+
+  if (failures > 0)
+    await cacheSet(failuresKey, 0, 1)
+
+  return true
+}
+
+async function cacheGet(key: string): Promise<unknown> {
+  try {
+    const { cache } = await import('@stacksjs/cache')
+
+    return await cache.get(key)
+  }
+  catch {
+    return undefined
+  }
+}
+
+async function cacheSet(key: string, value: unknown, ttlSeconds: number): Promise<void> {
+  try {
+    const { cache } = await import('@stacksjs/cache')
+
+    await cache.set(key, value, ttlSeconds)
+  }
+  catch {
+    // See `guardedSecondFactor`: a cache outage must not lock sign-in.
+  }
 }
 
 /** What the browser said it was and where it came from. Both untrusted. */

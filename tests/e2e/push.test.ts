@@ -44,6 +44,12 @@ async function subscriptionsFor(userId: number): Promise<any[]> {
     .execute()
 }
 
+/**
+ * The push service here is a server on loopback, which the send-time address
+ * check refuses - correctly, in production. Tests vouch for it explicitly.
+ */
+const loopback = { vet: async () => ({ allowed: true as const, address: null }) }
+
 /** Register a browser whose endpoint answers with `status`. */
 async function register(userId: number, status: number): Promise<string> {
   const endpoint = `http://127.0.0.1:${servicePort}/${status}/${unique('ep')}`
@@ -168,7 +174,7 @@ describe('sending to a browser', () => {
     await register(created.userId, 201)
     bodies = []
 
-    const outcome = await pushToUser(created.userId, { title: 'chris approved it', url: '/acme/api/pull/12' })
+    const outcome = await pushToUser(created.userId, { title: 'chris approved it', url: '/acme/api/pull/12' }, loopback)
 
     expect(outcome.sent).toBe(1)
     expect(outcome.pruned).toBe(0)
@@ -199,7 +205,7 @@ describe('sending to a browser', () => {
       title: 'chris commented',
       url: '/acme/api/pull/12',
       tag: 'pull_request:4821',
-    })
+    }, loopback)
 
     const topic = bodies[bodies.length - 1].headers.topic
 
@@ -223,7 +229,7 @@ describe('sending to a browser', () => {
     try {
       // Not a failure: an instance that never configured push should send email
       // and fill the inbox exactly as before.
-      expect((await pushToUser(created.userId, { title: 'x', url: '/' })).unconfigured).toBe(true)
+      expect((await pushToUser(created.userId, { title: 'x', url: '/' }, loopback)).unconfigured).toBe(true)
     }
     finally {
       Bun.env.VAPID_PRIVATE_KEY = previous
@@ -242,7 +248,7 @@ describe('pruning', () => {
 
     await register(created.userId, 410)
 
-    const outcome = await pushToUser(created.userId, { title: 'x', url: '/' })
+    const outcome = await pushToUser(created.userId, { title: 'x', url: '/' }, loopback)
 
     expect(outcome.pruned).toBe(1)
     expect(await subscriptionsFor(created.userId)).toHaveLength(0)
@@ -255,7 +261,7 @@ describe('pruning', () => {
     const { pushToUser } = await import('../../app/Actions/Notification/push')
     await register(created.userId, 404)
 
-    expect((await pushToUser(created.userId, { title: 'x', url: '/' })).pruned).toBe(1)
+    expect((await pushToUser(created.userId, { title: 'x', url: '/' }, loopback)).pruned).toBe(1)
     expect(await subscriptionsFor(created.userId)).toHaveLength(0)
   })
 
@@ -268,7 +274,7 @@ describe('pruning', () => {
     const { pushToUser } = await import('../../app/Actions/Notification/push')
     await register(created.userId, 429)
 
-    const outcome = await pushToUser(created.userId, { title: 'x', url: '/' })
+    const outcome = await pushToUser(created.userId, { title: 'x', url: '/' }, loopback)
 
     expect(outcome.pruned).toBe(0)
     expect(outcome.failed).toBe(1)
@@ -285,7 +291,7 @@ describe('pruning', () => {
     const { pushToUser } = await import('../../app/Actions/Notification/push')
     await register(created.userId, 500)
 
-    expect((await pushToUser(created.userId, { title: 'x', url: '/' })).pruned).toBe(0)
+    expect((await pushToUser(created.userId, { title: 'x', url: '/' }, loopback)).pruned).toBe(0)
     expect(await subscriptionsFor(created.userId)).toHaveLength(1)
   })
 })

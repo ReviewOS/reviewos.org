@@ -27,6 +27,9 @@
  *   authorization server could return anybody.
  */
 
+import { readJson } from '../Webhook/ssrf'
+import { fetchForeign } from './identity'
+
 /** The scopes this instance asks for: identity, and nothing else. */
 export const SCOPE = 'atproto'
 
@@ -159,34 +162,37 @@ export interface OauthFetcher {
  * top about why that matters.
  */
 export async function discoverAuthorizationServer(pds: string, options: OauthFetcher = {}): Promise<AuthorizationServer | null> {
-  const fetchImpl = options.fetchImpl ?? fetch
-
   try {
     const origin = new URL(pds).origin
 
-    const resource = await fetchImpl(`${origin}/.well-known/oauth-protected-resource`, {
+    // Through the guard, as is every request in this file: the PDS comes from
+    // a DID document the person signing in wrote, and the authorization server
+    // from metadata that PDS serves. See `fetchForeign`.
+    const resource = await fetchForeign(`${origin}/.well-known/oauth-protected-resource`, {
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(5000),
-    })
+    }, options.fetchImpl)
 
-    if (!resource.ok)
+    if (!resource?.ok)
       return null
 
-    const servers = (await resource.json() as { authorization_servers?: unknown[] })?.authorization_servers ?? []
+    const servers = (await readJson<{ authorization_servers?: unknown[] }>(resource))?.authorization_servers ?? []
     const issuer = String(servers[0] ?? '')
 
     if (!issuer.startsWith('https://'))
       return null
 
-    const metadata = await fetchImpl(`${new URL(issuer).origin}/.well-known/oauth-authorization-server`, {
+    const metadata = await fetchForeign(`${new URL(issuer).origin}/.well-known/oauth-authorization-server`, {
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(5000),
-    })
+    }, options.fetchImpl)
 
-    if (!metadata.ok)
+    if (!metadata?.ok)
       return null
 
-    const document = await metadata.json() as Record<string, unknown>
+    const document = await readJson<Record<string, unknown>>(metadata)
+    if (!document)
+      return null
 
     const server: AuthorizationServer = {
       issuer: String(document.issuer ?? issuer),
@@ -201,6 +207,13 @@ export async function discoverAuthorizationServer(pds: string, options: OauthFet
     if (!server.authorizationEndpoint || !server.tokenEndpoint || !server.parEndpoint)
       return null
 
+    // Each endpoint is a URL this server will POST to, or send somebody's
+    // browser to, so each has to be https. The guard refuses anything else at
+    // request time too; refusing it here says so before a row is written.
+    const endpoints = [server.authorizationEndpoint, server.tokenEndpoint, server.parEndpoint]
+    if (!endpoints.every(endpoint => isHttpsUrl(endpoint)))
+      return null
+
     // The issuer has to be the server that served the metadata, or a redirect
     // could substitute one server's endpoints under another's name.
     if (new URL(server.issuer).origin !== new URL(issuer).origin)
@@ -211,6 +224,25 @@ export async function discoverAuthorizationServer(pds: string, options: OauthFet
   catch {
     return null
   }
+}
+
+function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === 'https:'
+  }
+  catch {
+    return false
+  }
+}
+
+/**
+ * A POST to an endpoint the authorization server named.
+ *
+ * A refusal by the guard reads as a 502-shaped Response rather than a throw,
+ * so the callers' existing "refused the request (status)" path reports it.
+ */
+async function postForeign(url: string, init: RequestInit, fetchImpl?: typeof fetch): Promise<Response> {
+  return await fetchForeign(url, init, fetchImpl) ?? new Response(null, { status: 502 })
 }
 
 /** The nonce a server hands back, which the next proof has to carry. */
@@ -241,8 +273,6 @@ export async function pushAuthorizationRequest(input: {
   nonce?: string | null
   fetchImpl?: typeof fetch
 }): Promise<PushedRequest | { error: string }> {
-  const fetchImpl = input.fetchImpl ?? fetch
-
   const send = async (nonce: string | null): Promise<Response> => {
     const body = new URLSearchParams({
       client_id: input.clientId,
@@ -257,7 +287,7 @@ export async function pushAuthorizationRequest(input: {
     if (input.loginHint)
       body.set('login_hint', input.loginHint)
 
-    return fetchImpl(input.server.parEndpoint, {
+    return postForeign(input.server.parEndpoint, {
       method: 'POST',
       headers: {
         'content-type': 'application/x-www-form-urlencoded',
@@ -265,7 +295,7 @@ export async function pushAuthorizationRequest(input: {
       },
       body,
       signal: AbortSignal.timeout(8000),
-    })
+    }, input.fetchImpl)
   }
 
   let answer = await send(input.nonce ?? null)
@@ -282,7 +312,7 @@ export async function pushAuthorizationRequest(input: {
   if (!answer.ok)
     return { error: `the authorization server refused the request (${answer.status})` }
 
-  const document = await answer.json().catch(() => null) as { request_uri?: unknown } | null
+  const document = await readJson<{ request_uri?: unknown }>(answer)
   const requestUri = String(document?.request_uri ?? '')
 
   return requestUri ? { requestUri, nonce } : { error: 'the authorization server returned no request_uri' }
@@ -314,9 +344,7 @@ export async function exchangeCode(input: {
   nonce?: string | null
   fetchImpl?: typeof fetch
 }): Promise<TokenResult | { error: string }> {
-  const fetchImpl = input.fetchImpl ?? fetch
-
-  const send = async (nonce: string | null): Promise<Response> => fetchImpl(input.server.tokenEndpoint, {
+  const send = async (nonce: string | null): Promise<Response> => postForeign(input.server.tokenEndpoint, {
     method: 'POST',
     headers: {
       'content-type': 'application/x-www-form-urlencoded',
@@ -330,7 +358,7 @@ export async function exchangeCode(input: {
       code_verifier: input.pkce.verifier,
     }),
     signal: AbortSignal.timeout(8000),
-  })
+  }, input.fetchImpl)
 
   let answer = await send(input.nonce ?? null)
 
@@ -344,7 +372,7 @@ export async function exchangeCode(input: {
   if (!answer.ok)
     return { error: `the token request was refused (${answer.status})` }
 
-  const document = await answer.json().catch(() => null) as Record<string, unknown> | null
+  const document = await readJson<Record<string, unknown>>(answer)
 
   const did = String(document?.sub ?? '')
   const scopes = String(document?.scope ?? '').split(/\s+/).filter(Boolean)

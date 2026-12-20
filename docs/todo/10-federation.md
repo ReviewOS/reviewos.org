@@ -257,3 +257,11 @@ and `POST /api/user/atproto` - and what is not built is named at the end.
       both sides of a protocol.
 
       Met: 01 (77/77), 02 (130/130), 03 (37/37), 04 (95/95), 05 (52/52).
+
+## Audit, December 2026
+
+- [x] **AT Protocol sign-in fetched attacker-chosen hosts unauthenticated**: the did:web document,
+  the PDS, and its authorization endpoints, any scheme, redirects followed. Every fetch a stranger
+  can steer goes through the SSRF guard, https only, no redirects, size capped.
+- [x] **An identity could be linked without proof, and sign-in honoured the link.** The unproven
+  `link` operation is gone; links come only from the OAuth callback.

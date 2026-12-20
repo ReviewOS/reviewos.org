@@ -29,6 +29,8 @@
  * makes nothing else happen at all.
  */
 
+import { readJson, readText, safeFetch } from '../Webhook/ssrf'
+
 /** The directory `did:plc` resolves through. Overridable for a private network. */
 export const PLC_DIRECTORY = 'https://plc.directory'
 
@@ -59,6 +61,36 @@ export interface Fetcher {
   now?: number
   /** The TXT lookup, so a test can answer without a resolver. */
   resolveTxt?: (name: string) => Promise<string[][]>
+}
+
+/** The most a resolution step reads from somebody else's server. */
+const DOCUMENT_LIMIT = 64 * 1024
+
+/**
+ * A request to a host a stranger chose, through the SSRF guard.
+ *
+ * Every host this file talks to apart from the PLC directory is named by the
+ * person signing in: the handle's domain, the `did:web` domain, and - in
+ * `oauth.ts` - the PDS and the authorization server their document points at.
+ * All of it runs before anybody is authenticated, so the plain `fetch` this
+ * used to make was an unauthenticated way to have the server request any URL,
+ * on any scheme, following redirects wherever they went. Now: https only,
+ * private and loopback addresses refused after resolution, the connection
+ * pinned to the address that was checked, and no redirects at all - the
+ * specification's well-known paths are answered where they are asked.
+ *
+ * Null for a refusal as well as a failure. Neither tells the caller anything
+ * it should pass on to the person signing in.
+ */
+export async function fetchForeign(url: string, init: RequestInit, fetchImpl?: typeof fetch): Promise<Response | null> {
+  try {
+    const result = await safeFetch(url, init, { fetchImpl, requireHttps: true, allowList: false, maxRedirects: 0 })
+
+    return result.ok ? result.response : null
+  }
+  catch {
+    return null
+  }
 }
 
 /** A syntactically valid DID of a method this understands. */
@@ -110,29 +142,35 @@ export async function fetchDocument(did: string, options: Fetcher = {}): Promise
   if (!isSupportedDid(did))
     return null
 
-  const fetchImpl = options.fetchImpl ?? fetch
-  const url = did.startsWith('did:plc:')
-    ? `${options.directory ?? PLC_DIRECTORY}/${did}`
-    : didWebDocumentUrl(did)
-
-  if (!url)
-    return null
+  const init: RequestInit = {
+    headers: { accept: 'application/did+ld+json, application/json' },
+    // A sign-in must not hang on somebody else's directory.
+    signal: AbortSignal.timeout(5000),
+  }
 
   try {
-    const answer = await fetchImpl(url, {
-      headers: { accept: 'application/did+ld+json, application/json' },
-      // A sign-in must not hang on somebody else's directory.
-      signal: AbortSignal.timeout(5000),
-    })
+    // The directory is chosen by this code, not by the person signing in, so
+    // it is fetched directly - and the DID in its path has already passed
+    // `isSupportedDid`. A `did:web` names its own host, and goes through the
+    // guard like every other host a stranger picked.
+    const answer = did.startsWith('did:plc:')
+      ? await (options.fetchImpl ?? fetch)(`${options.directory ?? PLC_DIRECTORY}/${did}`, init)
+      : await didWebFetch(did, init, options.fetchImpl)
 
-    if (!answer.ok)
+    if (!answer?.ok)
       return null
 
-    return await answer.json()
+    return await readJson(answer, DOCUMENT_LIMIT)
   }
   catch {
     return null
   }
+}
+
+async function didWebFetch(did: string, init: RequestInit, fetchImpl?: typeof fetch): Promise<Response | null> {
+  const url = didWebDocumentUrl(did)
+
+  return url ? await fetchForeign(url, init, fetchImpl) : null
 }
 
 /** What a document says about itself, in the shape this instance stores. */
@@ -190,17 +228,21 @@ export async function didForHandle(handle: string, options: Fetcher = {}): Promi
   if (fromDns)
     return fromDns
 
-  const fetchImpl = options.fetchImpl ?? fetch
-
   try {
-    const answer = await fetchImpl(`https://${normalized}/.well-known/atproto-did`, {
+    const answer = await fetchForeign(`https://${normalized}/.well-known/atproto-did`, {
       signal: AbortSignal.timeout(5000),
-    })
+    }, options.fetchImpl)
 
-    if (!answer.ok)
+    if (!answer?.ok)
       return null
 
-    const did = (await answer.text()).trim()
+    // A DID is a few dozen characters. Reading more than a little of what a
+    // stranger's server sends is paying to receive an attack.
+    const { text, truncated } = await readText(answer, 2048)
+    if (truncated)
+      return null
+
+    const did = text.trim()
 
     return isSupportedDid(did) ? did : null
   }

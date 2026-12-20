@@ -167,6 +167,60 @@ describe('discovery', () => {
   })
 })
 
+describe('discovery refuses hosts a stranger should not be able to name', () => {
+  function recording(routes: Record<string, unknown>) {
+    const asked: string[] = []
+    const fetchImpl = (async (url: any) => {
+      asked.push(String(url))
+      const body = routes[String(url)]
+      return body
+        ? new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
+        : new Response('no', { status: 404 })
+    }) as unknown as typeof fetch
+    return { fetchImpl, asked }
+  }
+
+  test('a PDS on plain http or a private address is never asked', async () => {
+    const { fetchImpl, asked } = recording({})
+
+    expect(await discoverAuthorizationServer('http://pds.example', { fetchImpl })).toBeNull()
+    expect(await discoverAuthorizationServer('https://169.254.169.254', { fetchImpl })).toBeNull()
+    expect(await discoverAuthorizationServer('https://[::ffff:127.0.0.1]', { fetchImpl })).toBeNull()
+    expect(asked).toEqual([])
+  })
+
+  test('metadata naming an http or private endpoint is refused', async () => {
+    const { fetchImpl } = recording({
+      'https://pds.example/.well-known/oauth-protected-resource': { authorization_servers: ['https://auth.example'] },
+      'https://auth.example/.well-known/oauth-authorization-server': {
+        issuer: 'https://auth.example',
+        authorization_endpoint: 'https://auth.example/authorize',
+        token_endpoint: 'https://auth.example/token',
+        pushed_authorization_request_endpoint: 'http://auth.example/par',
+      },
+    })
+
+    expect(await discoverAuthorizationServer('https://pds.example', { fetchImpl })).toBeNull()
+  })
+
+  test('a PAR endpoint on a private address is never posted to', async () => {
+    const { fetchImpl, asked } = recording({})
+
+    const result = await pushAuthorizationRequest({
+      server: { ...SERVER, parEndpoint: 'https://10.0.0.5/par' },
+      clientId: 'https://reviewos.example/atproto/client-metadata.json',
+      redirectUri: 'https://reviewos.example/auth/atproto/callback',
+      state: 'state-1',
+      pkce: await createPkce(),
+      dpop: await createDpopKey(),
+      fetchImpl,
+    })
+
+    expect('error' in result).toBe(true)
+    expect(asked).toEqual([])
+  })
+})
+
 describe('pushing the request', () => {
   test('retries once with the nonce the server hands back', async () => {
     // The first PAR of a session is expected to fail this way: the server has
@@ -174,7 +228,7 @@ describe('pushing the request', () => {
     const seen: Array<string | null> = []
 
     const fetchImpl = (async (_url: any, init: any) => {
-      const proof = String(init.headers.dpop)
+      const proof = String(new Headers(init.headers).get('dpop'))
       seen.push(part(proof, 1).nonce ?? null)
 
       if (seen.length === 1) {

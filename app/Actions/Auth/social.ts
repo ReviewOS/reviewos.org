@@ -140,8 +140,14 @@ export async function provisionFromSocial(
 
   // The one email lookup, and only for an address the provider says it
   // verified. See the note at the top, and `provision.ts` for the long form.
+  //
+  // `=== true`, not `!== false`. A driver that could not tell - GitHub with no
+  // matching entry in `/user/emails`, Google without the claim - reports null,
+  // and the old test read that silence as a yes: an address nobody verified
+  // was enough to sign in to whichever local account owned it. The
+  // framework's own `isVerifiedSocialEmail` draws the line in the same place.
   const { accountForEmail } = await import('../Identity/emails')
-  const local = email && profile.emailVerified !== false
+  const local = email && profile.emailVerified === true
     ? await accountForEmail(email)
     : null
 

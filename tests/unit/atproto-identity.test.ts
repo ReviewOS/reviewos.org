@@ -7,7 +7,9 @@
 
 import { describe, expect, test, beforeEach } from 'bun:test'
 import {
+  didForHandle,
   didWebDocumentUrl,
+  fetchDocument,
   forgetResolved,
   isSupportedDid,
   normalizeHandle,
@@ -229,5 +231,45 @@ describe('resolving, and the impersonation it refuses', () => {
     await resolveIdentity('alice.example', { fetchImpl, resolveTxt: noRecords })
 
     expect(asked).toHaveLength(2)
+  })
+})
+
+describe('the hosts a stranger names, through the SSRF guard', () => {
+  // All of this runs before anybody is signed in, so a plain fetch here was an
+  // unauthenticated way to make the server request an internal address.
+  test('a did:web on a private address is never fetched', async () => {
+    const { fetchImpl, asked } = network({})
+
+    expect(await fetchDocument('did:web:127.0.0.1', { fetchImpl })).toBeNull()
+    expect(await fetchDocument('did:web:169.254.169.254', { fetchImpl })).toBeNull()
+    expect(asked).toEqual([])
+  })
+
+  test('a handle that is an address is never fetched', async () => {
+    const { fetchImpl, asked } = network({})
+
+    expect(await didForHandle('10.0.0.1', { fetchImpl, resolveTxt: noRecords })).toBeNull()
+    expect(asked).toEqual([])
+  })
+
+  test('a redirect from the well-known path is not followed', async () => {
+    const asked: string[] = []
+    const fetchImpl = (async (url: any) => {
+      asked.push(String(url))
+      return new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/' } })
+    }) as unknown as typeof fetch
+
+    expect(await didForHandle('alice.example', { fetchImpl, resolveTxt: noRecords })).toBeNull()
+    expect(asked).toEqual(['https://alice.example/.well-known/atproto-did'])
+  })
+
+  test('an oversized answer is not read whole', async () => {
+    // A valid DID padded past the limit: trimmed, it would have been accepted.
+    const did = 'did:plc:abcdefghijklmnopqrstuvwx'
+    const { fetchImpl: small } = network({ 'https://alice.example/.well-known/atproto-did': { text: did } })
+    const { fetchImpl } = network({ 'https://alice.example/.well-known/atproto-did': { text: `${did}${' '.repeat(5000)}` } })
+
+    expect(await didForHandle('alice.example', { fetchImpl: small, resolveTxt: noRecords })).toBe(did)
+    expect(await didForHandle('alice.example', { fetchImpl, resolveTxt: noRecords })).toBeNull()
   })
 })

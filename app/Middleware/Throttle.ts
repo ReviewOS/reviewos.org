@@ -1,5 +1,5 @@
 import type { Consumption, Limit, Verdict } from '../Api/rate-limit'
-import { Middleware } from '@stacksjs/router'
+import { clientAddress, Middleware } from '@stacksjs/router'
 import { bucketFor, check, DEFAULT_READ_LIMIT, DEFAULT_WRITE_LIMIT, headers } from '../Api/rate-limit'
 import { prefixOf } from '../Actions/Tokens/secret'
 
@@ -80,7 +80,7 @@ export default new Middleware({
     request.__throttled = true
 
     const limit = limitFor(request)
-    const key = `${credentialOf(request)}:${limit.max}:${limit.windowMs}`
+    const key = `${await credentialOf(request)}:${limit.max}:${limit.windowMs}`
 
     const now = Date.now()
     const existing = buckets.get(key) ?? { used: 0, windowStartedMs: now }
@@ -215,28 +215,31 @@ export function parsePattern(pattern: string): Limit | null {
  * shared bucket this whole override exists to avoid: two tokens on one machine
  * counted as one.
  *
- * A token's *prefix* is the public half and identifies it uniquely, and finding
- * it is a string split. Keying on that is exactly as good as keying on the row
- * id and costs no query - which matters when the alternative is one database
- * round trip on every request, to a middleware whose job is to make requests
- * cheap to refuse.
+ * **But only a bearer that is real earns its own bucket.** The first version
+ * keyed on whatever followed `Bearer`, so a fresh random value was a fresh,
+ * full budget: a credential-stuffing run against `/auth/login` - a route with
+ * no auth middleware to reject the header - added one random header per
+ * request and was never limited at all. Now the bearer is checked (a personal
+ * access token by its prefix and hash, a session token by the framework's
+ * `findToken`) and an unknown one is counted against the address like any
+ * other stranger. The answer is remembered for a minute, so a real token costs
+ * one lookup a minute rather than one per request; a revoked token keeps its
+ * own bucket for at most that minute, which decides nothing but a budget.
  *
- * A bearer that is not ours is keyed by a short digest rather than by the token
- * itself, so two of them get two buckets without the secret being used as a map
- * key that something might later log.
+ * A bearer is keyed by a short digest rather than by the token itself, so the
+ * secret is never a map key that something might later log.
  */
-function credentialOf(request: any): string {
+async function credentialOf(request: any): Promise<string> {
   const header = String(request?.headers?.get?.('authorization') ?? '')
 
   if (header.startsWith('Bearer ')) {
     const presented = header.slice('Bearer '.length).trim()
-    const prefix = prefixOf(presented)
 
-    if (prefix)
-      return `token:${prefix}`
-
-    if (presented)
-      return `bearer:${new Bun.CryptoHasher('sha256').update(presented).digest('hex').slice(0, 32)}`
+    if (presented) {
+      const bucket = await verifiedBearer(presented)
+      if (bucket)
+        return bucket
+    }
   }
 
   return bucketFor({
@@ -245,22 +248,75 @@ function credentialOf(request: any): string {
   })
 }
 
+/** How long a bearer's verdict is trusted, valid or not. */
+const BEARER_VERDICT_MS = 60_000
+
+const bearerVerdicts = new Map<string, { bucket: string | null, until: number }>()
+
+/** Exported for tests: the bucket a bearer earns, or null when it is not a live credential. */
+export async function verifiedBearer(presented: string, now = Date.now()): Promise<string | null> {
+  const digest = new Bun.CryptoHasher('sha256').update(presented).digest('hex').slice(0, 32)
+  const held = bearerVerdicts.get(digest)
+
+  if (held && held.until > now)
+    return held.bucket
+
+  let bucket: string | null = null
+
+  try {
+    const prefix = prefixOf(presented)
+
+    if (prefix) {
+      const { authenticateToken } = await import('../Actions/Tokens/authenticate')
+      if ((await authenticateToken(presented, now)).ok)
+        bucket = `token:${prefix}`
+    }
+    else {
+      const { findToken } = await import('@stacksjs/auth')
+      if (await findToken(presented))
+        bucket = `bearer:${digest}`
+    }
+  }
+  catch {
+    // A lookup that failed proves nothing, so the address pays.
+    bucket = null
+  }
+
+  bearerVerdicts.set(digest, { bucket, until: now + BEARER_VERDICT_MS })
+
+  if (bearerVerdicts.size > MAX_BUCKETS) {
+    const oldest = bearerVerdicts.keys().next().value
+    if (oldest !== undefined)
+      bearerVerdicts.delete(oldest)
+  }
+
+  return bucket
+}
+
 /**
- * The caller's address.
+ * The caller's address, as the framework resolves it.
  *
- * `x-forwarded-for` first, because this runs behind a proxy in every real
- * deployment and the socket address there is the proxy's - one bucket for the
- * whole internet. The *first* entry, which is the client as the nearest trusted
- * proxy saw it; the rest of the list is whatever the client claimed and is not
- * worth reading.
+ * The first version took the *first* `x-forwarded-for` entry, describing it as
+ * what the nearest trusted proxy saw. It is the opposite: a proxy appends the
+ * address it saw to the right of whatever the client sent, so the first entry
+ * is whatever the client chose to write, and a new value per request was a new
+ * bucket per request. `clientAddress` walks the list from the right, believing
+ * a hop only while the hop that delivered it is a trusted proxy
+ * (`config.security.trustedProxies`, default loopback and private ranges), and
+ * falls back to the socket peer - which is the rule every other limiter in the
+ * framework already uses.
  */
 function addressOf(request: any): string | null {
-  const forwarded = String(request?.headers?.get?.('x-forwarded-for') ?? '').split(',')[0]?.trim()
-
-  return forwarded || String(request?.headers?.get?.('x-real-ip') ?? '').trim() || null
+  try {
+    return clientAddress(request) ?? null
+  }
+  catch {
+    return null
+  }
 }
 
 /** Everything this has counted. Exported for tests, which need a clean slate. */
 export function resetBuckets(): void {
   buckets.clear()
+  bearerVerdicts.clear()
 }

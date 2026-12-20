@@ -59,8 +59,13 @@ export async function provisionFromClaims(claims: OidcClaims, issuer: string): P
     const email = String(claims.email ?? '').trim().toLowerCase()
 
     // The one email lookup, and only for an address the provider verified.
+    // Verified means the claim says `true`. An issuer that leaves the claim
+    // out has not vouched for the address, and `!== false` used to treat that
+    // omission as a yes - which is the whole of the nOAuth takeover: an
+    // unverified address at the provider signing in as the local account that
+    // owns it.
     const { accountForEmail } = await import('../Identity/emails')
-    const local = email && claims.email_verified !== false
+    const local = email && claims.email_verified === true
       ? await accountForEmail(email)
       : null
 

@@ -3,6 +3,7 @@ import { schema } from '@stacksjs/validation'
 import { currentUser } from '../Identity/lookup'
 import { vapidKeys } from './vapid'
 import { dbTimestamp } from '../Support/sql'
+import { vetDestination } from '../Webhook/ssrf'
 
 /**
  * Register, refresh, or drop this browser's push subscription.
@@ -61,6 +62,20 @@ export default new Action({
       return response.json({ subscribed: false })
     }
 
+    /*
+     * Vetted like a webhook, because it is one.
+     *
+     * The server POSTs to this URL on every notification, so "any https URL"
+     * was a way to have this instance call its own metadata service or an
+     * admin port on the LAN, with the push test button reporting back whether
+     * the target answered 404 or 410. The check is on every address the name
+     * resolves to, and it runs again at send time in `pushToUser`: a name that
+     * was public when somebody subscribed is not promised to stay that way.
+     */
+    const destination = await vetDestination(endpoint, { requireHttps: true, allowList: false })
+    if (!destination.allowed)
+      return response.json({ error: 'That is not a push service this instance will deliver to' }, 422)
+
     const p256dh = String(request.get('p256dh') ?? '').trim()
     const auth = String(request.get('auth') ?? '').trim()
 
@@ -78,9 +93,25 @@ export default new Action({
 
     const existing = await db
       .selectFrom('push_subscriptions')
-      .select(['id'])
+      .select(['id', 'user_id', 'public_key', 'auth_secret'])
       .where('endpoint', '=', endpoint)
       .executeTakeFirst()
+
+    /*
+     * Moving an endpoint to another account needs the browser's own keys.
+     *
+     * The upsert used to hand the row to whoever posted its endpoint, so
+     * anybody who learned one - from a log, a shared screen, a proxy - could
+     * take a reviewer's subscription over and overwrite its keys, and the
+     * reviewer's browser would go quiet. The legitimate move, one browser
+     * signed out of one account and into another, re-subscribes with the same
+     * keys, and the auth secret is something only that browser and this server
+     * hold. So the same keys move the row and different ones do not.
+     */
+    if (existing && Number(existing.user_id) !== Number(user.id)
+      && (String(existing.public_key) !== p256dh || String(existing.auth_secret) !== auth)) {
+      return response.json({ error: 'That subscription cannot be registered' }, 409)
+    }
 
     if (existing) {
       await db

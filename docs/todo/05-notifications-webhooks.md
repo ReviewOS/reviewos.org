@@ -643,3 +643,17 @@ to prefer it to a badge nobody is looking at.
   between a drop and the next slow poll is exactly where "silently going stale" lives. There is no
   reconnect loop: against a server that does not speak WebSocket that is a page hammering it
   forever, and the poll has already lost the reader nothing but latency.
+
+## Audit, December 2026
+
+- [x] **The webhook SSRF guard let IPv6 spellings of blocked addresses through.** `new URL`
+  rewrites `[::ffff:169.254.169.254]` to `[::ffff:a9fe:a9fe]`, which the dotted-only check missed,
+  and the lookup that followed failed and skipped the address check. The guard parses IPv6 to bytes
+  and applies the IPv4 rules to mapped, compatible, NAT64 and 6to4 forms; a name that does not
+  resolve is refused; every record is checked; and the request connects to the address that was
+  checked, with redirects re-checked, so DNS rebinding cannot swap it in between.
+- [x] **A hostile receiver could stream gigabytes into the delivery log**; it reads 4 KB and stops.
+  A policy refusal is no longer retried as if it were an outage.
+- [x] **Web push endpoints were an unchecked SSRF**, any `https://` URL including internal ones,
+  and registering somebody else's endpoint moved it to your account. Endpoints are vetted at
+  subscribe and at send, and only the browser holding the keys can move one.

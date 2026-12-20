@@ -1,8 +1,6 @@
 import { Action } from '@stacksjs/actions'
 import { db } from '@stacksjs/database'
 import { schema } from '@stacksjs/validation'
-import { dbTimestamp } from '../Support/sql'
-import { resolveIdentity } from './identity'
 
 /**
  * Link, list or unlink an AT Protocol identity on your own account.
@@ -12,24 +10,20 @@ import { resolveIdentity } from './identity'
  * inbox to defend and no delivery to retry: somebody proves which permanent
  * identifier is theirs, and afterwards this instance knows them by it.
  *
- * ## Linking proves the identifier, not the person
+ * ## Linking happens in the OAuth flow, not here
  *
  * Resolution verifies that the handle and the DID document agree - which stops
  * somebody pointing a domain they own at somebody else's DID - but it does not
- * prove that the person at the keyboard controls either. That proof is the
- * signature step, and it needs a PDS to sign against; until this instance can
- * ask for one, **linking is an authenticated action that binds an identity to
- * the account already signed in**, which is the same trust model as adding an
- * email address and is stated here rather than implied.
- *
- * Signing *in* with a DID - the thing that removes the registration form - is
- * deliberately not built on top of that weaker proof. It waits for the
- * signature, because an unproven identity that can create a session is an
- * account takeover with extra steps.
+ * prove that the person at the keyboard controls either. An earlier version
+ * linked on that weaker proof anyway, calling it the same trust model as adding
+ * an email address. It was not: an email address cannot sign anybody in, and a
+ * linked DID can. So this action lists and unlinks, and linking goes through
+ * `POST /api/auth/atproto` while signed in, where the identity's own
+ * authorization server proves who is holding it.
  */
 export default new Action({
   name: 'AtprotoLink',
-  description: 'Link, list or unlink an AT Protocol identity on your own account',
+  description: 'List or unlink the AT Protocol identities on your own account',
 
   method: 'POST',
 
@@ -39,6 +33,13 @@ export default new Action({
   },
 
   async handle(request: any) {
+    // An access token cannot manage the account it was issued from, whatever
+    // it carries. See `app/Actions/Tokens/guard.ts`.
+    const { refuseAccessToken } = await import('../Tokens/guard')
+    const tokenRefusal = await refuseAccessToken(request)
+    if (tokenRefusal)
+      return tokenRefusal
+
     const { response } = await import('@stacksjs/router')
     const { currentUser } = await import('../Identity/lookup')
     const user = await currentUser(request)
@@ -76,51 +77,25 @@ export default new Action({
       return response.json({ unlinked: true, did: identifier })
     }
 
-    const identity = await resolveIdentity(identifier)
-
-    if (!identity) {
-      return response.json({
-        error: 'That identity could not be verified. A handle has to name a DID whose document names the handle back.',
-      }, 422)
-    }
-
-    const taken = await db
-      .selectFrom('atproto_identities')
-      .select(['user_id'])
-      .where('did', '=', identity.did)
-      .executeTakeFirst()
-
-    if (taken && Number(taken.user_id) !== Number(user.id)) {
-      // Deliberately the same sentence whoever asks: "linked to another
-      // account" would confirm that an identity exists here to somebody
-      // enumerating handles.
-      return response.json({ error: 'That identity cannot be linked.' }, 409)
-    }
-
-    const now = dbTimestamp()
-
-    if (taken) {
-      await db
-        .updateTable('atproto_identities')
-        .set({ handle: identity.handle, pds: identity.pds, last_verified_at: now, updated_at: now })
-        .where('did', '=', identity.did)
-        .execute()
-    }
-    else {
-      await db
-        .insertInto('atproto_identities')
-        .values({
-          user_id: Number(user.id),
-          did: identity.did,
-          handle: identity.handle,
-          pds: identity.pds,
-          last_verified_at: now,
-          created_at: now,
-          updated_at: now,
-        })
-        .execute()
-    }
-
-    return response.json({ linked: true, did: identity.did, handle: identity.handle, pds: identity.pds })
+    /*
+     * `link` is refused, and points at the flow that proves something.
+     *
+     * It used to resolve the identifier and bind it to whoever asked. That
+     * proved the handle and the DID agree with each other and nothing about the
+     * person asking, and `AtprotoCallbackAction` then signed in whoever held
+     * the row: so anybody could claim somebody else's DID, and the real owner
+     * signing in with it landed in the claimant's account - working, pushing,
+     * pasting secrets into an account somebody else controls. It also let a
+     * stranger squat an identity so its owner could never link it.
+     *
+     * A link now only comes from the OAuth callback, which carries the signed-in
+     * user from `POST /api/auth/atproto` and the DID the identity's own
+     * authorization server vouched for. Rows written by the old path before this
+     * change are indistinguishable from proven ones; an operator who cares can
+     * clear `atproto_identities` and have people link again.
+     */
+    return response.json({
+      error: 'Link an identity by signing in with it: POST /api/auth/atproto while signed in, then complete the authorization.',
+    }, 422)
   },
 })

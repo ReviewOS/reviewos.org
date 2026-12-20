@@ -1,3 +1,4 @@
+import { vetDestination } from '../Webhook/ssrf'
 import { vapidKeys } from './vapid'
 
 /**
@@ -55,7 +56,16 @@ export interface PushMessage {
  * Never throws. Push is one channel of three, and a browser that will not
  * accept must not cost somebody the inbox row or the email.
  */
-export async function pushToUser(userId: number, message: PushMessage): Promise<PushOutcome> {
+export async function pushToUser(
+  userId: number,
+  message: PushMessage,
+  /**
+   * Injected in tests, whose push service is a server on loopback - the one
+   * kind of address this refuses. Everything else takes the default.
+   */
+  options: { vet?: typeof vetDestination } = {},
+): Promise<PushOutcome> {
+  const vet = options.vet ?? vetDestination
   const vapid = vapidKeys()
 
   // No keys is not a failure. An instance that never configured push should
@@ -96,6 +106,32 @@ export async function pushToUser(userId: number, message: PushMessage): Promise<
   const dead: number[] = []
 
   for (const row of rows) {
+    /*
+     * The endpoint is checked again here, not only when it was registered.
+     *
+     * DNS is the subscriber's, and a name that pointed at a push service last
+     * month can point at 169.254.169.254 today. A blocked address prunes the
+     * row, since it will never be one this instance delivers to; a name that
+     * did not resolve is a failure, because a resolver blip is not evidence
+     * the browser is gone.
+     *
+     * Residual risk, stated: `sendWebPush` in the installed `@stacksjs/push`
+     * resolves the name again when it connects, so an answer that changes
+     * between this lookup and that one is not caught here. The framework's
+     * current source sends through `fetchPublicUrl`, which pins the checked
+     * address; upgrading the package closes the gap.
+     */
+    const destination = await vet(String(row.endpoint), { requireHttps: true, allowList: false })
+
+    if (!destination.allowed) {
+      if (destination.reason === 'unresolved')
+        outcome.failed += 1
+      else
+        dead.push(Number(row.id))
+
+      continue
+    }
+
     try {
       const result = await sendWebPush({
         subscription: {

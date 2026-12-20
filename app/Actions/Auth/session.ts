@@ -131,6 +131,13 @@ export function wantsHtml(request: RequestInstance): boolean {
  *
  * A protocol-relative `//evil.example` is the case people miss - it is a path
  * by the usual test and an absolute URL to a browser.
+ *
+ * The case after that is what the browser does *before* it decides. The URL
+ * parser strips tabs and newlines anywhere in the string, so `/\t/evil.example`
+ * passed a check for a leading `//` and arrived as `//evil.example`. Listing
+ * the characters a browser drops is a list somebody will finish next year, so
+ * the last word goes to the parser itself: resolved against a placeholder
+ * origin, the value has to still be on that origin.
  */
 export function safeRedirect(raw: unknown, fallback = '/'): string {
   const value = String(raw ?? '').trim()
@@ -139,9 +146,22 @@ export function safeRedirect(raw: unknown, fallback = '/'): string {
     return fallback
 
   // A backslash is a path separator to some browsers and not to a naive check,
-  // so `/\evil.example` becomes `//evil.example` after normalisation.
-  if (value.includes('\\'))
+  // so `/\evil.example` becomes `//evil.example` after normalisation. Control
+  // characters and whitespace are removed by the browser's parser before it
+  // looks at the slashes, which is the same trick by another route.
+  // eslint-disable-next-line no-control-regex
+  if (/[\s\\\u0000-\u001F\u007F-\u009F]/.test(value))
     return fallback
+
+  try {
+    const origin = 'http://redirect.invalid'
+
+    if (new URL(value, origin).origin !== origin)
+      return fallback
+  }
+  catch {
+    return fallback
+  }
 
   return value
 }
