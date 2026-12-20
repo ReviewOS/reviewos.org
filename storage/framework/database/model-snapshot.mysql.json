@@ -4748,13 +4748,6 @@
             "type": "index"
           },
           {
-            "name": "notification_subscriptions_user_index",
-            "columns": [
-              "user_id"
-            ],
-            "type": "index"
-          },
-          {
             "name": "notification_subscriptions_user_subject_unique",
             "columns": [
               "user_id",
@@ -16392,7 +16385,7 @@
       }
     ]
   },
-  "hash": "f2b2b232c3c4d2c371a6ad3da4747e1efe8a9cba57a9008a44eb8209b2388886",
+  "hash": "84a85a8c78c2169fc80d8b1f5bd5a582fdd044bec66c8b594133a752dc562808",
   "dialect": "mysql",
-  "updatedAt": "2026-12-20T17:08:46.118Z"
+  "updatedAt": "2026-12-20T17:10:54.282Z"
 }

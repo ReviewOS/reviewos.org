@@ -4748,13 +4748,6 @@
             "type": "index"
           },
           {
-            "name": "notification_subscriptions_user_index",
-            "columns": [
-              "user_id"
-            ],
-            "type": "index"
-          },
-          {
             "name": "notification_subscriptions_user_subject_unique",
             "columns": [
               "user_id",
@@ -16392,7 +16385,7 @@
       }
     ]
   },
-  "hash": "55b8978ab8ef45c859b06cc4211bc9f3e736fa5215ebc50e1174a94e21404640",
+  "hash": "e26c58d578cd25e755cc6049538bb2b47b5e232715b3c14b987138171f48428e",
   "dialect": "postgres",
-  "updatedAt": "2026-12-20T17:08:46.451Z"
+  "updatedAt": "2026-12-20T17:10:54.602Z"
 }
