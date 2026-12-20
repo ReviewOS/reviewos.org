@@ -25,6 +25,25 @@ const armedByHandle = typeof autoArmedBy === 'undefined' ? '' : String(autoArmed
 const canMerge = typeof mayMerge !== 'undefined' && String(mayMerge ?? '') === '1'
 
 /*
+ * The strategies to offer, the preferred one first.
+ *
+ * From the repository's settings, worked out by the page with the same
+ * `allowedStrategies` and `defaultStrategy` the merge action uses. This was a
+ * fixed list of all three, so a repository that allowed squash alone still
+ * offered a merge commit - first, and selected - and the endpoint refused it
+ * after the button was pressed.
+ */
+const strategyLabels: Record<string, string> = {
+  merge: 'Create a merge commit',
+  squash: 'Squash and merge',
+  rebase: 'Rebase and merge',
+}
+const strategyList: string[] = (typeof strategies === 'undefined' || !Array.isArray(strategies) ? [] : strategies)
+  .map((strategy: unknown) => String(strategy))
+  .filter((strategy: string) => strategy in strategyLabels)
+const strategyChoices = strategyList.map((strategy: string) => ({ value: strategy, label: strategyLabels[strategy] }))
+
+/*
  * Whether there is anybody to offer the button to, and where to send them.
  *
  * `mayMerge` is already the answer to "can this reader merge" - the page
@@ -96,9 +115,9 @@ const merged = state === 'merged'
       <input type="hidden" name="number" value="{{ number }}">
       <label class="visually-hidden" for="strategy">Merge strategy</label>
       <select id="strategy" name="strategy" class="select">
-        <option value="merge">Create a merge commit</option>
-        <option value="squash">Squash and merge</option>
-        <option value="rebase">Rebase and merge</option>
+        @foreach (strategyChoices as choice)
+          <option value="{{ choice.value }}">{{ choice.label }}</option>
+        @endforeach
       </select>
       <button type="submit" class="btn btn-primary merge-button" data-busy-label="Merging...">Merge pull request</button>
     </form>
@@ -144,7 +163,7 @@ const merged = state === 'merged'
         </form>
       @endif
     @else
-      @if (canMerge)
+      @if (canMerge && strategyChoices.length > 0)
         <form method="post" action="/api/repos/pulls/auto-merge">
           <CsrfField />
           <input type="hidden" name="owner" value="{{ owner }}">
@@ -152,9 +171,9 @@ const merged = state === 'merged'
           <input type="hidden" name="number" value="{{ number }}">
           <label class="visually-hidden" for="auto-strategy">Auto-merge strategy</label>
           <select id="auto-strategy" name="strategy" class="select">
-            <option value="merge">Create a merge commit</option>
-            <option value="squash">Squash and merge</option>
-            <option value="rebase">Rebase and merge</option>
+            @foreach (strategyChoices as choice)
+              <option value="{{ choice.value }}">{{ choice.label }}</option>
+            @endforeach
           </select>
           <button type="submit" class="btn merge-button">Enable auto-merge</button>
         </form>

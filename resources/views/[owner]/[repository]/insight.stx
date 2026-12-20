@@ -15,6 +15,7 @@
  * up to a percentage is one somebody screenshots into a planning meeting.
  */
 import { insightFor } from '../../../functions/insight'
+import { formatDuration } from '../../../functions/duration'
 import { repositoryForView, repositoryHeaderActions } from '../../../functions/repo'
 
 // Asked for here rather than through a helper: `setResponseStatus` is a
@@ -67,23 +68,10 @@ catch {
  * four-second job and a week of idle time, and `10007m 0s` is a number a
  * reader has to do arithmetic on before it means anything.
  */
+// Floored and carried - see `resources/functions/duration.ts`. This rounded
+// each remainder, so 119.6 seconds read as "1m 60s".
 function duration(value: number | null): string {
-  if (value === null || !Number.isFinite(value))
-    return '-'
-
-  if (value < 1000)
-    return `${Math.round(value)}ms`
-
-  if (value < 60_000)
-    return `${(value / 1000).toFixed(1)}s`
-
-  if (value < 3_600_000)
-    return `${Math.floor(value / 60_000)}m ${Math.round((value % 60_000) / 1000)}s`
-
-  if (value < 86_400_000)
-    return `${Math.floor(value / 3_600_000)}h ${Math.round((value % 3_600_000) / 60_000)}m`
-
-  return `${Math.floor(value / 86_400_000)}d ${Math.round((value % 86_400_000) / 3_600_000)}h`
+  return formatDuration(value)
 }
 
 /** A share as a percentage, or a dash when there was not enough to measure. */

@@ -1007,3 +1007,6 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] Retargeting a pull request to a new base dismisses its approvals, asks those reviewers again, disarms auto-merge and resets mergeability
 - [x] A squash merge names the pull request's author as author and whoever merged it as committer
 - [x] Delete on merge keeps a head branch whose rule forbids deletion, and one another open pull request is proposed against
+- [x] The files screen counts approvals with `approvalsSatisfied`, `reviewersWithAuthority` and `machineAccountsAmong`, as the conversation tab and the merge do, so a reader's approval no longer reads as two of two in one drawer and one of two everywhere else
+- [x] The merge box offers the strategies the repository allows, its default first, and computes its blockers for the strategy it offers rather than always for a merge commit
+- [x] The pull request and compare pages read git through the canonical path `repositoryForView` resolves, not the URL's spelling of the name

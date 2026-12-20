@@ -31,7 +31,7 @@ Read by `app/Ops/config.ts`.
 
 Default: empty. Checked at boot, so a wrong value stops the instance with a sentence rather than failing quietly later.
 
-Read by `app/Actions/Auth/LoginAction.ts`, `app/Actions/Auth/SsoAction.ts`, `app/Actions/Tokens/cliLogin.ts`.
+Read by `app/Actions/Auth/LoginAction.ts`, `app/Actions/Auth/SsoAction.ts`, `app/Actions/Git/git.ts`, `app/Actions/Support/flash.ts`, `app/Actions/Tokens/cliLogin.ts`.
 
 ### `APP_URL`
 
@@ -40,7 +40,7 @@ Default: `reviewos.localhost`. Checked at boot, so a wrong value stops the insta
 Pretty HTTPS URLs are the default development experience. `./buddy dev`
 routes this hostname through rpx, which uses tlsx for local certificates.
 
-Read by `app/Actions/Atproto/client.ts`, `app/Actions/Auth/passkeys.ts`, `app/Actions/Auth/SsoAction.ts`, `app/Actions/Mirror/upstreamStatus.ts`, `app/Actions/Notification/vapid.ts`, `app/Actions/Screenshot/capture.ts`, `app/Jobs/CheckpointRepositoriesJob.ts`, `app/Jobs/SendDigestJob.ts`, `app/Jobs/SendNotificationJob.ts`, `resources/components/CloneUrlBox.stx`, `resources/components/RepoBrowser.stx`, `resources/functions/meta.ts`, `resources/views/register.stx`.
+Read by `app/Actions/Atproto/client.ts`, `app/Actions/Auth/passkeys.ts`, `app/Actions/Auth/SsoAction.ts`, `app/Actions/Mirror/upstreamStatus.ts`, `app/Actions/Notification/vapid.ts`, `app/Actions/Pages/host.ts`, `app/Actions/Screenshot/capture.ts`, `app/Jobs/CheckpointRepositoriesJob.ts`, `app/Jobs/SendDigestJob.ts`, `app/Jobs/SendNotificationJob.ts`, `resources/components/CloneUrlBox.stx`, `resources/components/RepoBrowser.stx`, `resources/functions/meta.ts`, `resources/views/register.stx`.
 
 ### `APP_MAINTENANCE`
 
@@ -189,14 +189,13 @@ and post to loopback, so this is a local trust boundary rather than a public
 one - but the endpoints answer 404 without it rather than accepting anything,
 because a default shared secret is a published shared secret.
 
-Without it a push lands on disk and nothing is recorded about it: no closed
-issues, no cross references, no `pushed_at`. Required WAL instead refuses
-a push whose callback cannot confirm its durable recovery record. Generate
-a secret with `openssl rand -hex 32`, then run `buddy git:hooks`.
-Managed production deployments derive a purpose-specific secret from `APP_KEY`
-when this is blank, set the API callback URL and refresh existing hooks.
+Left blank, a purpose-specific secret is derived from `APP_KEY`, which is what
+managed deployments do too. Set one with `openssl rand -hex 32` to keep it
+apart from `APP_KEY`, then run `buddy git:hooks`. The hooks fail closed: with
+neither this nor `APP_KEY`, or a value shorter than 16 characters, every push
+is refused rather than landing unchecked.
 
-*No direct reader found in `app/`, `routes/` or `resources/`. Check `config/` and framework readers.*
+Read by `app/Actions/Git/git.ts`.
 
 ### `GIT_HOOK_URL`
 
@@ -1825,6 +1824,14 @@ writing objects into somebody else's directory.
 - `LOGNAME`
 - `PATH`
 - `USER`
+
+## Read but not declared
+
+These are read by the application and absent from `.env.example`, which means the only way to
+find them is to read the source. That is the same as undocumented, so the list is here rather
+than nowhere - and the fix is a line in `.env.example`, not a line here.
+
+- `GIT_SSH_IDLE_TIMEOUT_MS`, read by `app/Actions/Git/ssh.ts`
 
 ## Set where the work runs, not on the instance
 

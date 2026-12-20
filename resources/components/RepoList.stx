@@ -12,7 +12,7 @@
  * template cannot be tested.
  */
 import { repositoryForView, repositoryHeaderActions } from '../functions/repo'
-import { authorIsLocal, authorLabel, countLabel, filterHref, lastPage, listFilter, pageHref, pageNumber, pageOffset, PAGE_SIZE, relativeTime, stateLabel, statePill, statesFor } from '../functions/browse'
+import { authorIsLocal, authorLabel, countLabel, filterHref, lastPage, listFilter, pageHref, pageNumber, pageOffset, PAGE_SIZE, relativeTime, resolveIssueNarrowing, stateLabel, statePill, statesFor } from '../functions/browse'
 import { labelColor, labelTextColor } from '../functions/issues'
 
 const ownerHandle = String(owner)
@@ -27,6 +27,11 @@ const kind = (typeof sort === 'undefined' ? 'pulls' : String(sort ?? 'pulls')) =
 // the view is answering.
 const filter = listFilter(filterState)
 const page = pageNumber(pageNumberParam)
+// A label or milestone the issue list is narrowed to, from the labels and
+// milestones pages. Read through `typeof`: an omitted prop is undeclared under
+// `route.serve()`, and naming it would empty the whole component.
+const labelParam = typeof filterLabel === 'undefined' ? '' : String(filterLabel ?? '')
+const milestoneParam = typeof filterMilestone === 'undefined' ? '' : String(filterMilestone ?? '')
 const states = statesFor(filter, kind)
 
 // The owner is a user or an organization and both have handles, so resolving it
@@ -58,6 +63,15 @@ const repoRow: any = repoAccess?.repository ?? null
 // `app/Actions/Repo/standing.ts`.
 const repoActions = await repositoryHeaderActions(repoAccess, ownerHandle, repositoryName)
 
+// Asked for here rather than through a helper: `setResponseStatus` is a
+// context binding, in scope only inside this script. See the note in
+// `resources/components/RepoBrowser.stx`. A missing or unreadable repository
+// rendered its not-found panel under a 200, which tells a crawler, a cache and
+// an uptime check that the page is fine.
+const setStatus = typeof setResponseStatus === 'function' ? setResponseStatus : () => {}
+if (!repoRow)
+  setStatus(404)
+
 /*
  * Whether the reader can actually triage.
  *
@@ -80,11 +94,31 @@ const mayTriage = mayClose || mayLabel
 const table = kind === 'issues' ? 'issues' : 'pull_requests'
 const repositoryId = repoRow ? Number(repoRow.id) : 0
 
+/*
+ * The label or milestone narrowing, resolved against this repository. Issues
+ * only: labels and milestones hang off `issues`, and a pull request id is a
+ * number in a different table.
+ */
+const narrowing = kind === 'issues' && repositoryId
+  ? await resolveIssueNarrowing(repositoryId, { label: labelParam, milestone: milestoneParam })
+  : null
+const narrowed = Boolean(narrowing && (narrowing.label || narrowing.milestone))
+const listNarrowing = { label: narrowing?.label ?? '', milestone: narrowing?.milestone ?? '' }
+const narrowingLine = narrowing
+  ? [
+      narrowing.label ? `labelled ${narrowing.label}` : '',
+      narrowing.milestone ? `in milestone ${narrowing.milestoneTitle ?? narrowing.milestone}` : '',
+    ].filter(Boolean).join(', ')
+  : ''
+
 function scoped() {
   let q = db.selectFrom(table).where('repository_id', '=', repositoryId)
   // Issues and pull requests share a number sequence and the issues table
   // carries both, so the flag is what keeps a pull request off the issue list.
   if (kind === 'issues') q = q.where('is_pull_request', '=', false)
+  // A narrowing nothing answers to is an empty list, not the whole one.
+  if (narrowing?.matchesNothing) q = q.where('repository_id', '=', 0)
+  else if (narrowing) q = narrowing.apply(q)
   return q
 }
 
@@ -255,13 +289,13 @@ const notFound = !repoRow
           before any JavaScript runs and each one is a real url someone can
           share. --}}
       <nav class="list-filters" aria-label="Filter">
-        <a class="list-filter {{ filter === 'open' ? 'is-current' : '' }}" href="{{ filterHref(base, 'open') }}">
+        <a class="list-filter {{ filter === 'open' ? 'is-current' : '' }}" href="{{ filterHref(base, 'open', listNarrowing) }}">
           {{ countLabel(openCount, 'open ' + noun[0], 'open ' + noun[1]) }}
         </a>
-        <a class="list-filter {{ filter === 'closed' ? 'is-current' : '' }}" href="{{ filterHref(base, 'closed') }}">
+        <a class="list-filter {{ filter === 'closed' ? 'is-current' : '' }}" href="{{ filterHref(base, 'closed', listNarrowing) }}">
           {{ countLabel(closedCount, 'closed ' + noun[0], 'closed ' + noun[1]) }}
         </a>
-        <a class="list-filter {{ filter === 'all' ? 'is-current' : '' }}" href="{{ filterHref(base, 'all') }}">
+        <a class="list-filter {{ filter === 'all' ? 'is-current' : '' }}" href="{{ filterHref(base, 'all', listNarrowing) }}">
           All
         </a>
 
@@ -276,6 +310,13 @@ const notFound = !repoRow
           @endif
         </span>
       </nav>
+
+      @if (narrowed)
+        <p class="list-narrowing muted">
+          Showing issues {{ narrowingLine }}.
+          <a href="{{ filterHref(base, filter) }}">Clear</a>
+        </p>
+      @endif
 
       @if (rows.length === 0)
         <div class="panel" style="padding: 40px; text-align: center;">
@@ -342,7 +383,7 @@ const notFound = !repoRow
         @if (finalPage > 1)
           <nav class="list-pager" aria-label="Pagination">
             @if (page > 1)
-              <a class="list-page" href="{{ pageHref(base, filter, page - 1) }}">Newer</a>
+              <a class="list-page" href="{{ pageHref(base, filter, page - 1, listNarrowing) }}">Newer</a>
             @else
               <span class="list-page is-disabled">Newer</span>
             @endif
@@ -350,7 +391,7 @@ const notFound = !repoRow
             <span class="muted">Page {{ page }} of {{ finalPage }}</span>
 
             @if (page < finalPage)
-              <a class="list-page" href="{{ pageHref(base, filter, page + 1) }}">Older</a>
+              <a class="list-page" href="{{ pageHref(base, filter, page + 1, listNarrowing) }}">Older</a>
             @else
               <span class="list-page is-disabled">Older</span>
             @endif
@@ -474,6 +515,7 @@ const notFound = !repoRow
 
 <style>
   .list-filters-end { margin-left: auto; display: flex; gap: 14px; align-items: center; flex: 0 0 auto; }
+  .list-narrowing { margin: -4px 0 12px; font-size: 13px; }
 
   .list-keys { margin-top: 14px; text-align: center; font-size: 12px; }
   .list-keys kbd {

@@ -13,7 +13,7 @@
  * only because it is handed the ref list.
  */
 import { repositoryForView, repositoryHeaderActions } from '../../../../functions/repo'
-import { branchNames, commitHistory, commitRows, joinRefAndPath, relativeTime, shortSha, splitRefAndPath, tagNames } from '../../../../functions/browse'
+import { branchNames, commitHistory, commitRows, joinRefAndPath, pageNumber, relativeTime, shortSha, splitRefAndPath, tagNames } from '../../../../functions/browse'
 // Asked for here rather than through a helper: `setResponseStatus` is a
 // context binding, in scope only inside this script. See the note in
 // `resources/components/RepoBrowser.stx`.
@@ -68,7 +68,23 @@ const addressed = splitRefAndPath(String(params.ref ?? ''), [...branches, ...tag
 const ref = String(addressed.ref || (repoRow ? (repoRow.default_branch ?? 'HEAD') : 'HEAD'))
 const scopedPath = addressed.path
 
-const commits = repoRow ? await commitHistory(diskPath, ref, scopedPath, 50) : []
+/*
+ * One page of fifty, and whether there is another.
+ *
+ * This read the first fifty and stopped, with no link past them: a history
+ * with a thousand commits showed its newest fifty and nothing said there were
+ * more. `commitHistory` already takes a skip, and one extra commit asked for
+ * is the cheapest way to know whether an older page exists. Both pipelines'
+ * query bindings are read - see the pull request page.
+ */
+const routeQuery: Record<string, string> = useRoute().query ?? {}
+const boundQuery: Record<string, string> = typeof query === 'undefined' ? {} : (query ?? {})
+const search: Record<string, string> = { ...routeQuery, ...boundQuery }
+const PER_PAGE = 50
+const page = pageNumber(search.page)
+const fetched = repoRow ? await commitHistory(diskPath, ref, scopedPath, PER_PAGE + 1, (page - 1) * PER_PAGE) : []
+const commits = fetched.slice(0, PER_PAGE)
+const hasOlder = fetched.length > PER_PAGE
 
 // Shaped where it can be tested. What `CommitList` receives is already
 // decided: a subject, a link, a byline.
@@ -77,6 +93,13 @@ const rows = commitRows(commits, base, relativeTime, shortSha)
 
 // Back to the files this history is about, at the same ref and path.
 const browseHref = `${base}/tree/${joinRefAndPath(ref, scopedPath)}`
+
+const historyBase = `${base}/commits/${joinRefAndPath(ref, scopedPath)}`
+const pageHref = (target: number) => target <= 1 ? historyBase : `${historyBase}?${new URLSearchParams({ page: String(target) }).toString()}`
+const newerHref = page > 1 ? pageHref(page - 1) : ''
+const olderHref = hasOlder ? pageHref(page + 1) : ''
+// Built here: one interpolation per attribute, see the profile page.
+const pageLabel = `Page ${page}`
 </script>
 
 @layout('app')
@@ -134,6 +157,8 @@ const browseHref = `${base}/tree/${joinRefAndPath(ref, scopedPath)}`
       </div>
 
       <CommitList :rows="rows" />
+
+      <PageTurn previousHref="{{ newerHref }}" nextHref="{{ olderHref }}" previousLabel="Newer" nextLabel="Older" label="{{ pageLabel }}" />
 
     @endif
   </div>

@@ -19,10 +19,9 @@
  * what is previewed is what is published.
  */
 import { renderMarkdownHighlighted } from '../../../../functions/markdown'
-import { labelColor, labelTextColor, loadTemplates, resolveRepository } from '../../../../functions/issues'
+import { labelColor, labelTextColor, loadTemplates } from '../../../../functions/issues'
 import { listTree, readBlob } from '../../../../functions/browse'
-import { repositoryPath } from '../../../../functions/repo'
-import { viewerFromCookies } from '../../../../functions/identity'
+import { repositoryForView } from '../../../../functions/repo'
 // Asked for here rather than through a helper: `setResponseStatus` is a
 // context binding, in scope only inside this script. See the note in
 // `resources/components/RepoBrowser.stx`.
@@ -47,10 +46,20 @@ const serveContext = typeof __stxServeContext === 'undefined' ? undefined : __st
  */
 const search: Record<string, string> = useRoute().query ?? {}
 
-// `repository` is the route parameter inside `[owner]/[repository]/`, so the
-// resolved row needs its own name: assigning to `repository` loses the row and
-// every query below it silently reads as empty.
-const repositoryRow: any = await resolveRepository(ownerHandle, repositoryName)
+/*
+ * The repository, through the same visibility check as every other page.
+ *
+ * This resolved the row by owner and name alone, so a signed-out visitor saw a
+ * private repository's labels, milestones and issue templates - the templates
+ * read straight out of its git - by knowing the URL. Null covers "no such
+ * repository" and "not yours to read" alike.
+ *
+ * `repository` is the route parameter inside `[owner]/[repository]/`, so the
+ * resolved row needs its own name: assigning to `repository` loses the row and
+ * every query below it silently reads as empty.
+ */
+const repoAccess = await repositoryForView(ownerHandle, repositoryName, serveContext?.cookies)
+const repositoryRow: any = repoAccess?.repository ?? null
 
 /*
  * Who is reading.
@@ -60,7 +69,10 @@ const repositoryRow: any = await resolveRepository(ownerHandle, repositoryName)
  * Open issue button, and found out that reporting the bug needed an account by
  * writing the report and losing it to a 401.
  */
-const viewer = await viewerFromCookies(serveContext?.cookies)
+const viewer = repoAccess?.viewer ?? null
+// The "add some" links lead to forms this reader may or may not be offered.
+const mayManageLabels = Boolean(repoAccess?.can('label:manage'))
+const mayManageMilestones = Boolean(repoAccess?.can('milestone:manage'))
 const here = `/${ownerHandle}/${repositoryName}/issues/new`
 
 // A page that renders "no such repository" under a 200 tells a crawler, a
@@ -102,9 +114,12 @@ const milestoneChoices = availableMilestones.map((row: any) => ({
 // Templates live in the repository at the default branch, so what somebody sees
 // is what is on `main` right now rather than what was there when the form was
 // last deployed.
-const diskPath = repositoryRow ? repositoryPath(ownerHandle, repositoryName) : null
-const templates = diskPath?.ok
-  ? await loadTemplates(diskPath.path, String(repositoryRow.default_branch ?? 'main'), { listTree, readBlob })
+// From the canonical path `repositoryForView` resolved, not one built from the
+// URL's spelling, which on a case-sensitive filesystem is a directory that is
+// not there - and every template silently disappears.
+const diskPath = String(repoAccess?.diskPath ?? '')
+const templates = repositoryRow && diskPath
+  ? await loadTemplates(diskPath, String(repositoryRow.default_branch ?? 'main'), { listTree, readBlob })
   : []
 
 // Which one was picked, if any. One template and no explicit choice means it is
@@ -248,7 +263,9 @@ const base = `/${ownerHandle}/${repositoryName}`
               @if (labelChoices.length === 0)
                 <p class="muted side-empty">
                   This repository has no labels.
-                  <a href="{{ base }}/labels">Add some</a>.
+                  @if (mayManageLabels)
+                    <a href="{{ base }}/labels">Add some</a>.
+                  @endif
                 </p>
               @else
                 <ul class="choice-list">
@@ -273,7 +290,9 @@ const base = `/${ownerHandle}/${repositoryName}`
               @if (milestoneChoices.length === 0)
                 <p class="muted side-empty">
                   No open milestones.
-                  <a href="{{ base }}/milestones">Create one</a>.
+                  @if (mayManageMilestones)
+                    <a href="{{ base }}/milestones">Create one</a>.
+                  @endif
                 </p>
               @else
                 <label class="visually-hidden" for="issue-milestone">Milestone</label>

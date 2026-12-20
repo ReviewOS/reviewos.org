@@ -15,6 +15,7 @@
  */
 import { repositoryForView, repositoryHeaderActions } from '../../../functions/repo'
 import { testTrends } from '../../../functions/tests'
+import { formatDuration } from '../../../functions/duration'
 import { isTrue } from '../../../functions/truth'
 
 // Asked for here rather than through a helper: `setResponseStatus` is a
@@ -61,16 +62,10 @@ catch {
   trends = null
 }
 
+// Floored and carried - see `resources/functions/duration.ts`, which this used
+// to get wrong by rounding the minutes: 90 seconds read as "2m 30s".
 function milliseconds(value: number): string {
-  const total = Number(value) || 0
-
-  if (total < 1000)
-    return `${Math.round(total)}ms`
-
-  if (total < 60_000)
-    return `${(total / 1000).toFixed(1)}s`
-
-  return `${Math.round(total / 60_000)}m ${Math.round((total % 60_000) / 1000)}s`
+  return formatDuration(Number(value) || 0)
 }
 
 /** A share as a percentage, or a dash when there was not enough to measure. */

@@ -89,14 +89,36 @@ for (const asset of assets) {
 // Notes are markdown, rendered here rather than in the template: the
 // `@markdown` directive runs before interpolation, so wrapping the raw notes in
 // it renders the literal token and drops the text into the page untouched.
+/*
+ * Download links, built with URLSearchParams rather than pasted into the
+ * attribute.
+ *
+ * A tag like `v1.2.0+build.5` sent its `+` through as a space, and an asset
+ * called `app & tools.zip` ended the query string at the ampersand: the
+ * download answered 404 for a file that was right there.
+ */
+const assetHref = (tag: string, name: string) => `/api/repos/releases/assets?${new URLSearchParams({ owner: ownerHandle, repository: repositoryName, tag_name: tag, name }).toString()}`
+const archiveHref = (tag: string, format: string) => `/api/repos/archive?${new URLSearchParams({ owner: ownerHandle, repository: repositoryName, ref: tag, format }).toString()}`
+
 const releases = []
 for (const release of ordered) {
+  const tag = String(release.tag_name ?? '')
+  // A draft's assets are refused by `DownloadAssetAction` to everybody, its
+  // maintainers included, and its tag may not exist yet - so a draft offers no
+  // download links rather than links that answer 404.
+  const isDraft = String(release.status) === 'draft'
   releases.push({
     ...release,
+    isDraft,
     html: release.notes
       ? await renderMarkdownHighlighted(String(release.notes), { owner: ownerHandle, repository: repositoryName })
       : '',
-    assets: assetsByRelease.get(Number(release.id)) ?? [],
+    assets: (assetsByRelease.get(Number(release.id)) ?? []).map((asset: any) => ({
+      ...asset,
+      href: assetHref(tag, String(asset.name)),
+    })),
+    tarHref: archiveHref(tag, 'tar.gz'),
+    zipHref: archiveHref(tag, 'zip'),
   })
 }
 
@@ -195,9 +217,14 @@ function fileSize(bytes: number): string {
                 <div class="markdown release-notes">{!! release.html !!}</div>
               @endif
 
+              @if (release.isDraft)
+                <p class="muted release-draft-note">
+                  Downloads are offered once this release is published.
+                </p>
+              @else
               <div class="release-downloads">
                 @foreach (release.assets as asset)
-                  <a class="asset" href="/api/repos/releases/assets?owner={{ ownerHandle }}&repository={{ repositoryName }}&tag_name={{ release.tag_name }}&name={{ asset.name }}">
+                  <a class="asset" href="{{ asset.href }}">
                     <span class="mono">{{ asset.name }}</span>
                     <span class="muted">{{ fileSize(Number(asset.size_bytes ?? 0)) }}</span>
                   </a>
@@ -208,13 +235,14 @@ function fileSize(bytes: number): string {
                   rather than stored, so they cannot drift from the tag they
                   claim to be and cost nothing until somebody asks.
                 --}}
-                <a class="asset" href="/api/repos/archive?owner={{ ownerHandle }}&repository={{ repositoryName }}&ref={{ release.tag_name }}&format=tar.gz">
+                <a class="asset" href="{{ release.tarHref }}">
                   <span class="mono">Source code (tar.gz)</span>
                 </a>
-                <a class="asset" href="/api/repos/archive?owner={{ ownerHandle }}&repository={{ repositoryName }}&ref={{ release.tag_name }}&format=zip">
+                <a class="asset" href="{{ release.zipHref }}">
                   <span class="mono">Source code (zip)</span>
                 </a>
               </div>
+              @endif
             </article>
           @endforeach
         </div>
@@ -244,6 +272,7 @@ function fileSize(bytes: number): string {
 
   .pill-latest { border-color: var(--accent); color: var(--accent); }
   .pill-draft { border-style: dashed; }
+  .release-draft-note { margin-top: 12px; font-size: 13px; }
 
   .release-meta { margin: 8px 0 0; font-size: 12.5px; }
   .release-notes { margin-top: 14px; font-size: 14px; }

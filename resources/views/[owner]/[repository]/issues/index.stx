@@ -12,10 +12,19 @@
  * and every `?state=closed` link on the page answered with the open issues.
  * Nothing failed loudly, because an empty filter is a valid filter.
  */
-const search: Record<string, string> = useRoute().query ?? {}
+const routeQuery: Record<string, string> = useRoute().query ?? {}
+// A `route.serve()` boot answers `useRoute()` empty and binds `query` instead;
+// see the pull request page. The `typeof` guard is what makes naming it safe on
+// the pipeline where it does not exist.
+const boundQuery: Record<string, string> = typeof query === 'undefined' ? {} : (query ?? {})
+const search: Record<string, string> = { ...routeQuery, ...boundQuery }
 
 const filterState = String(search.state ?? '')
 const pageNumberParam = String(search.page ?? '')
+// The narrowings the labels and milestones pages link with. Without these the
+// links opened the whole list, so "4 issues" led to forty.
+const labelParam = String(search.label ?? '')
+const milestoneParam = String(search.milestone ?? '')
 </script>
 
 @layout('app')
@@ -30,5 +39,7 @@ const pageNumberParam = String(search.page ?? '')
     sort="issues"
     filterState="{{ filterState }}"
     pageNumberParam="{{ pageNumberParam }}"
+    filterLabel="{{ labelParam }}"
+    filterMilestone="{{ milestoneParam }}"
   />
 @endsection

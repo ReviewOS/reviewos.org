@@ -9,7 +9,7 @@
  * rather than treated as punctuation. One name compares against the default
  * branch. This page is also where the push pipeline's stack offers point.
  */
-import { repositoryForView, repositoryPath } from '../../../../functions/repo'
+import { repositoryForView } from '../../../../functions/repo'
 import { cookieJarFromHeader } from '../../../../functions/identity'
 import { compareDiffText, compareRefs, MAX_COMPARED_FILES, parseCompareRefs } from '../../../../functions/browse'
 import { parseDiff, renderDiffFile, highlightDiffFile } from '../../../../functions/review'
@@ -41,7 +41,12 @@ const repoRow: any = access?.repository ?? null
 
 const request = repoRow ? parseCompareRefs(refsRaw, String(repoRow.default_branch ?? 'main')) : null
 
-const onDisk = repositoryPath(owner, repositoryName)
+// The canonical path from `repositoryForView`, not one built from the URL's
+// spelling: the name column compares without case, so `/acme/Widgets` finds
+// `widgets`, and the URL's spelling is a directory that is not there on a
+// case-sensitive filesystem. Every compare then read as refs that do not exist.
+const canonicalDiskPath = String(access?.diskPath ?? '')
+const onDisk = { ok: canonicalDiskPath !== '', path: canonicalDiskPath }
 
 // No file list: this page draws its files from the patch below, and listing
 // them here as well ran a second rename-detecting diff over the same range for

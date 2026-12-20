@@ -132,13 +132,32 @@ export function countLabel(count: number, singular: string, plural: string): str
  * list rarely exists in the closed one, and landing on an empty page reads as
  * "there is nothing here".
  */
-export function filterHref(base: string, filter: ListFilter): string {
-  return filter === 'open' ? base : `${base}?state=${filter}`
+export function filterHref(base: string, filter: ListFilter, narrowing: ListNarrowing = {}): string {
+  return pageHref(base, filter, 1, narrowing)
 }
 
-export function pageHref(base: string, filter: ListFilter, page: number): string {
-  const parts: string[] = []
-  if (filter !== 'open') parts.push(`state=${filter}`)
-  if (page > 1) parts.push(`page=${page}`)
-  return parts.length === 0 ? base : `${base}?${parts.join('&')}`
+/**
+ * What else a list is narrowed by, carried from link to link.
+ *
+ * A label or a milestone the reader chose survives changing the state tab and
+ * turning the page: dropping it there quietly widens the list back to
+ * everything, which reads as the filter not working.
+ */
+export interface ListNarrowing {
+  label?: string | null
+  milestone?: string | number | null
+}
+
+export function pageHref(base: string, filter: ListFilter, page: number, narrowing: ListNarrowing = {}): string {
+  // Through URLSearchParams, so a label called `c++` or `good first issue`
+  // arrives as itself rather than as a broken query string.
+  const params = new URLSearchParams()
+  if (filter !== 'open') params.set('state', filter)
+  const label = String(narrowing.label ?? '').trim()
+  if (label) params.set('label', label)
+  const milestone = String(narrowing.milestone ?? '').trim()
+  if (milestone) params.set('milestone', milestone)
+  if (page > 1) params.set('page', String(page))
+  const query = params.toString()
+  return query === '' ? base : `${base}?${query}`
 }

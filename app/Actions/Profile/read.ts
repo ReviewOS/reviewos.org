@@ -20,6 +20,7 @@ import { listTree, readBlob } from '../Browse/load'
 import { primaryLanguages } from '../Explore/explore'
 import { renderMarkdownHighlighted } from '../Markdown/render'
 import { repositoryForView } from '../Repo/forView'
+import { readableRepositoryIds } from '../Search/visibility'
 
 /** Public memberships on a profile; the owner also sees their private memberships. */
 export async function profileOrganizations(userId: number, viewerId: number | null) {
@@ -117,6 +118,16 @@ export interface RepositoryQuery {
   ownerType: 'user' | 'organization'
   /** Whether this reader may see the owner's private repositories. */
   includePrivate: boolean
+  /**
+   * Who is reading, to add the non-public repositories they may read.
+   *
+   * For an organization's page. `includePrivate` is "this is my own profile",
+   * which an organization never is, so its members saw only its public
+   * repositories on its own page - including the owners who administer every
+   * one of them. With a reader named, each private or internal repository is
+   * asked the same `canOnRepository` question its own URL asks, in one batch.
+   */
+  readerId?: number | null
   query?: string
   page?: unknown
   perPage?: number
@@ -137,13 +148,20 @@ export async function ownerRepositories(input: RepositoryQuery): Promise<Profile
   const perPage = input.perPage && input.perPage > 0 ? input.perPage : REPOSITORIES_PER_PAGE
   const query = String(input.query ?? '').trim()
 
+  const readable = input.includePrivate ? [] : await readableRestricted(input)
+
   const scope = () => {
     let builder = db
       .selectFrom('repositories')
       .where('owner_type', '=', input.ownerType)
       .where('owner_id', '=', input.ownerId)
 
-    if (!input.includePrivate)
+    // Not bound: the ids are integers `readableRestricted` read from this
+    // table and checked, and a raw fragment's bound values are dropped on
+    // Postgres - see `ListIssuesAction`.
+    if (!input.includePrivate && readable.length > 0)
+      builder = builder.whereRaw(raw(`(visibility = 'public' OR id IN (${readable.join(', ')}))`))
+    else if (!input.includePrivate)
       builder = builder.where('visibility', '=', 'public')
 
     return builder
@@ -207,6 +225,28 @@ export async function ownerRepositories(input: RepositoryQuery): Promise<Profile
     perPage,
     query,
   }
+}
+
+/** The owner's non-public repositories this reader may read, as checked ids. */
+async function readableRestricted(input: RepositoryQuery): Promise<number[]> {
+  const readerId = Number(input.readerId ?? 0)
+  if (!Number.isSafeInteger(readerId) || readerId <= 0)
+    return []
+
+  const restricted: any[] = await db
+    .selectFrom('repositories')
+    .select(['id'])
+    .where('owner_type', '=', input.ownerType)
+    .where('owner_id', '=', input.ownerId)
+    .where('visibility', '!=', 'public')
+    .execute()
+
+  if (restricted.length === 0)
+    return []
+
+  const allowed = await readableRepositoryIds(restricted.map(row => Number(row.id)), readerId)
+
+  return [...allowed].filter(id => Number.isSafeInteger(id) && id > 0).sort((a, b) => a - b)
 }
 
 /** When a repository row last did anything, in the order that means something. */
@@ -419,4 +459,48 @@ export async function readReadme(
 /** Readable text, rather than a missing file, a binary, or something too large to show. */
 function usableBlob(blob: { ok: boolean, binary: boolean, tooLarge: boolean, text: string | null }): boolean {
   return blob.ok && !blob.binary && !blob.tooLarge && Boolean(blob.text)
+}
+
+export interface ContributionCounts {
+  pullRequests: number
+  reviews: number
+  issues: number
+}
+
+/**
+ * The three counts on a profile: pull requests opened, reviews, issues opened.
+ *
+ * Counted by the database, for the three verbs shown and nothing else. To
+ * anybody but the account itself, an event counts when it was public when it
+ * happened *and* its repository is still public now. `is_public` is frozen at
+ * write time, so a repository made private kept adding to its contributors'
+ * public totals - a smaller leak than the feed's titles, which
+ * `profileFeed` already stopped, but the same one: it says how much somebody
+ * did somewhere they are no longer allowed to say they were. An event with no
+ * repository has nothing to re-check.
+ */
+export async function contributionCounts(actorId: number, own: boolean): Promise<ContributionCounts> {
+  let query = db
+    .selectFrom('activity_events')
+    .leftJoin('repositories', 'repositories.id', '=', 'activity_events.repository_id')
+    .select(['activity_events.verb as verb', db.fn.count('activity_events.id').as('times')])
+    .where('activity_events.actor_id', '=', actorId)
+    .where('activity_events.verb', 'in', ['opened_pull_request', 'reviewed', 'opened_issue'])
+
+  if (!own) {
+    query = query
+      .where('activity_events.is_public', '=', true)
+      .whereGroup((group: any) => group
+        .whereNull('activity_events.repository_id')
+        .orWhere('repositories.visibility', '=', 'public'))
+  }
+
+  const rows: any[] = await query.groupBy('activity_events.verb').execute()
+  const timesFor = (verb: string): number => Number(rows.find(row => String(row.verb) === verb)?.times) || 0
+
+  return {
+    pullRequests: timesFor('opened_pull_request'),
+    reviews: timesFor('reviewed'),
+    issues: timesFor('opened_issue'),
+  }
 }

@@ -15,7 +15,7 @@
 import { repositoryForView } from '../../../../../functions/repo'
 import { cookieJarFromHeader } from '../../../../../functions/identity'
 import { themeChoices } from '../../../../../functions/site'
-import { protectionFor } from '../../../../../functions/review'
+import { approvalsSatisfied, machineAccountsAmong, protectionFor, reviewersWithAuthority } from '../../../../../functions/review'
 
 /**
  * The themes the picker offers, read from the library rather than listed here.
@@ -95,7 +95,7 @@ const notFoundLinks = JSON.stringify([
 const reviews = pullRequest
   ? await db
       .selectFrom('pull_request_reviews')
-      .select(['state', 'commit_sha'])
+      .select(['reviewer_id', 'state', 'commit_sha'])
       .where('pull_request_id', '=', Number(pullRequest.id))
       .orderBy('id', 'asc')
       .execute()
@@ -107,12 +107,43 @@ const protection = repoRow && pullRequest
   ? await protectionFor(Number(repoRow.id), String(pullRequest.base_branch))
   : undefined
 
+/*
+ * The approval count, computed exactly as the conversation tab and the merge
+ * action compute it.
+ *
+ * This counted every approved row on the head, so the drawer said two of two
+ * while the conversation tab said one of two and the merge refused: a reader
+ * without write access approved (a review, not a vote), or a machine account's
+ * approval was counted on a repository that does not count them. One drawer,
+ * two answers, and the wrong one is on the screen where people review.
+ */
+const reviewerIds = reviews.map((review: any) => Number(review.reviewer_id))
+const machineReviewers = await machineAccountsAmong(reviewerIds)
+const authoritativeReviewers = repoRow && reviews.length > 0
+  ? await reviewersWithAuthority(repoRow as any, reviewerIds)
+  : new Set<number>()
+
+const approval = approvalsSatisfied({
+  reviews: reviews.map((review: any) => ({
+    reviewerId: Number(review.reviewer_id),
+    state: String(review.state),
+    commitSha: review.commit_sha as string | null,
+    machine: machineReviewers.has(Number(review.reviewer_id)),
+    binding: authoritativeReviewers.has(Number(review.reviewer_id)),
+  })),
+  headSha: pullRequest ? (pullRequest.head_sha as string | null) : null,
+  requiredApprovals: Number(protection?.required_approvals ?? 0),
+  dismissStaleReviews: Boolean(protection?.dismiss_stale_reviews),
+  countMachineApprovals: Boolean(repoRow?.count_machine_approvals),
+})
+
 const reviewSummaries = reviews.map((review: any) => ({
   state: String(review.state),
   stale: pullRequest ? review.commit_sha !== pullRequest.head_sha : false,
+  machine: machineReviewers.has(Number(review.reviewer_id)),
 }))
 
-const approvalsIn = reviewSummaries.filter((review: any) => review.state === 'approved' && !review.stale).length
+const approvalsIn = approval.approvals
 const viewerMayReview = Boolean(pullRequest && pullRequest.state === 'open' && access?.viewer && access.can('pull:review'))
 
 const title = pullRequest
@@ -333,6 +364,7 @@ const blameUrl = `/api/repos/pulls/diff/blame?${diffQuery}`
               reviewsJson="{{ JSON.stringify(reviewSummaries) }}"
               approvals="{{ approvalsIn }}"
               required="{{ protection?.required_approvals ?? 0 }}"
+              uncounted="{{ approval.uncounted }}"
               mayReview="1"
             />
           </div>

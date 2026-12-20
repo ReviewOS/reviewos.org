@@ -1,0 +1,38 @@
+<script server>
+/*
+ * A previous and a next link, for a list that is read a page at a time.
+ *
+ * Hrefs are built by the page, which knows its own query string; this only
+ * lays them out. Every prop is optional and read through `typeof` before it is
+ * named - see `PageEmpty.stx` - and a list with nowhere to go renders nothing.
+ */
+const previousLink = typeof previousHref === 'undefined' ? '' : String(previousHref ?? '')
+const nextLink = typeof nextHref === 'undefined' ? '' : String(nextHref ?? '')
+const previousText = typeof previousLabel === 'undefined' || !previousLabel ? 'Previous' : String(previousLabel)
+const nextText = typeof nextLabel === 'undefined' || !nextLabel ? 'Next' : String(nextLabel)
+const caption = typeof label === 'undefined' ? '' : String(label ?? '')
+</script>
+
+@if (previousLink || nextLink)
+  <nav class="flex gap-3 items-center justify-between mt-4 text-[13px]" aria-label="Pagination">
+    @if (previousLink)
+      <a class="btn" href="{{ previousLink }}" rel="prev">{{ previousText }}</a>
+    @else
+      <span class="btn is-disabled" aria-disabled="true">{{ previousText }}</span>
+    @endif
+
+    @if (caption)
+      <span class="muted">{{ caption }}</span>
+    @endif
+
+    @if (nextLink)
+      <a class="btn" href="{{ nextLink }}" rel="next">{{ nextText }}</a>
+    @else
+      <span class="btn is-disabled" aria-disabled="true">{{ nextText }}</span>
+    @endif
+  </nav>
+@endif
+
+<style>
+  .btn.is-disabled { opacity: 0.45; pointer-events: none; }
+</style>

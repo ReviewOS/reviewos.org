@@ -20,6 +20,7 @@ import { formatDays, parseDays } from '../../../app/Actions/Notification/clock'
 import { deliveryFor } from '../../../app/Actions/Notification/settings'
 import { vapidKeys } from '../../../app/Actions/Notification/vapid'
 import { cookieJarFromHeader, viewerFromCookies } from '../../functions/identity'
+import { muteLabels } from '../../functions/muteLabels'
 // Asked for here rather than through a helper: `setResponseStatus` is a
 // context binding, in scope only inside this script. See the note in
 // `resources/components/RepoBrowser.stx`.
@@ -108,12 +109,15 @@ const muteRows: any[] = viewer
       .execute()
   : []
 
-const SUBJECT_WORDS = {
-  repository: 'A repository',
-  organization: 'An organization',
-  issue: 'An issue',
-  pull_request: 'A pull request',
-}
+/*
+ * What each mute is of: `owner/name`, a handle, or `owner/name#number`. This
+ * printed "A pull request #4182", which was the row's internal id - not the
+ * number on the pull request, and not anything a person could find again.
+ */
+const labelFor = await muteLabels(
+  muteRows.map((row: any) => ({ subjectType: String(row.subject_type), subjectId: Number(row.subject_id) })),
+  viewer ? Number(viewer.id) : null,
+)
 
 const mutes = muteRows
   .map((row) => {
@@ -123,7 +127,7 @@ const mutes = muteRows
     return {
       subjectType: String(row.subject_type),
       subjectId: Number(row.subject_id),
-      label: `${SUBJECT_WORDS[String(row.subject_type)] ?? 'Something'} #${Number(row.subject_id)}`,
+      label: labelFor.get(`${String(row.subject_type)}:${Number(row.subject_id)}`) ?? 'Something you muted',
       // "Indefinitely" rather than a blank. An empty cell reads as a value
       // nobody has filled in, and this one is a deliberate choice.
       until: expiresAt === null || Number.isNaN(expiresAt)

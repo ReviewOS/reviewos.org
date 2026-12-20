@@ -136,7 +136,7 @@ export function lineTokensFor(
 import { diffTotals as diffTotalsImpl, isGenerated as isGeneratedImpl, isWhitespaceOnly as isWhitespaceOnlyImpl, parseDiff as parseDiffImpl } from '../../app/Actions/Pull/diff'
 import { approvalsSatisfied as approvalsSatisfiedImpl, machineAccountsAmong as machineAccountsAmongImpl, mapLine as mapLineImpl, reanchor as reanchorImpl, reviewIsStale as reviewIsStaleImpl } from '../../app/Actions/Pull/anchoring'
 import { changedPathsFor as changedPathsForImpl, commitDiff as commitDiffImpl, commitsOnBranch as commitsOnBranchImpl, pullRequestDiff as pullRequestDiffImpl, SSR_DIFF_BYTE_LIMIT as SSR_DIFF_BYTE_LIMIT_IMPL } from '../../app/Actions/Pull/load'
-import { isMergeStrategy as isMergeStrategyImpl, mergeBlockers as mergeBlockersImpl } from '../../app/Actions/Pull/merge'
+import { allowedStrategies as allowedStrategiesImpl, defaultStrategy as defaultStrategyImpl, isMergeStrategy as isMergeStrategyImpl, mergeBlockers as mergeBlockersImpl } from '../../app/Actions/Pull/merge'
 import { combinedState as combinedStateImpl, requirementSummary as requirementSummaryImpl, requirementsSatisfied as requirementsSatisfiedImpl } from '../../app/Actions/Checks/status'
 import { highlightDiffFile as highlightDiffFileImpl, renderDiffFile as renderDiffFileImpl } from '../../app/Actions/Pull/rows'
 import { anchorThreads as anchorThreadsImpl, loadReviewThreads as loadReviewThreadsImpl } from '../../app/Actions/Pull/loadThreads'
@@ -174,6 +174,8 @@ export const changedPathsFor = changedPathsForImpl
 export const commitDiff = commitDiffImpl
 export const mergeBlockers = mergeBlockersImpl
 export const isMergeStrategy = isMergeStrategyImpl
+export const allowedStrategies = allowedStrategiesImpl
+export const defaultStrategy = defaultStrategyImpl
 
 /*
  * The three inputs a branch rule needs that the row alone does not carry.

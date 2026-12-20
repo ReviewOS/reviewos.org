@@ -14,7 +14,7 @@
  */
 import { viewerFromCookies, cookieJarFromHeader } from '../functions/identity'
 import { runSearch } from '../functions/repo'
-import { relativeTime } from '../functions/browse'
+import { pageNumber, relativeTime } from '../functions/browse'
 // Asked for here rather than through a helper: `setResponseStatus` is a
 // context binding, in scope only inside this script. See the note in
 // `resources/components/RepoBrowser.stx`.
@@ -42,8 +42,12 @@ const tabs = [
 
 const scope = tabs.some(tab => tab.key === requested) ? requested : 'repositories'
 
+// The page, which `runSearch` has always taken and this never passed: every
+// search showed its first twenty-five results and no way past them.
+const page = pageNumber(params.page)
+
 const outcome = term
-  ? await runSearch({ query: term, scope, viewerId: viewer?.id ?? null, perPage: 25 })
+  ? await runSearch({ query: term, scope, viewerId: viewer?.id ?? null, page, perPage: 25 })
   : { query: '', scope, page: 1, perPage: 25, total: 0, results: [], unavailable: undefined }
 
 const results = outcome.results ?? []
@@ -78,6 +82,23 @@ if (outcome.unavailable)
 function tabHref(key) {
   return `/search?q=${encodeURIComponent(term)}&scope=${key}`
 }
+
+/*
+ * Previous and next. Next is offered when the backend says there is more, or
+ * when it counted and this page does not reach the total.
+ */
+function searchHref(target) {
+  const search = new URLSearchParams({ q: term, scope })
+  if (target > 1)
+    search.set('page', String(target))
+  return `/search?${search.toString()}`
+}
+const morePages = outcome.has_more === true
+  || (typeof outcome.total === 'number' && page * Number(outcome.perPage ?? 25) < outcome.total)
+const previousHref = term && page > 1 ? searchHref(page - 1) : ''
+const nextHref = term && morePages ? searchHref(page + 1) : ''
+// Built here: one interpolation per attribute, see the profile page.
+const pageLabel = `Page ${page}`
 </script>
 
 @layout('app')
@@ -214,6 +235,10 @@ function tabHref(key) {
           </li>
         @endforeach
       </ul>
+    @endif
+
+    @if (term && !outcome.unavailable)
+      <PageTurn previousHref="{{ previousHref }}" nextHref="{{ nextHref }}" label="{{ pageLabel }}" />
     @endif
   </div>
 @endsection

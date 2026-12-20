@@ -680,3 +680,4 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] Webhooks carry `x-reviewos-timestamp` and `x-reviewos-signature-v2`, an HMAC over `timestamp.body` a receiver can refuse to replay; the body-only `x-reviewos-signature-256` is still sent for existing receivers. Signatures, `Authorization` and cookies are dropped when a redirect leaves the origin
 - [x] A form-encoded webhook receives `payload=<json>`, signed over the bytes sent, where it used to receive raw JSON under a form content type
 - [x] Issue titles are stored as one line, and every notification sentence, email subject and digest line is flattened on the way out, so a newline in a title cannot inject an email header
+- [x] The notification settings name each mute as `owner/name`, a handle, or `owner/name#number`, not by the row's internal id, and only for repositories the reader can still see

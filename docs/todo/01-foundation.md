@@ -980,5 +980,6 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] Rotating a token keeps its hourly pull request, comment and review caps
 - [x] A pending invitation does not count as membership when a token is issued for an organization or scoped to its repositories
 - [x] An organization's two-factor requirement withholds the role from management as well as from repository access, and a passkey satisfies it
+- [ ] The application layout prints `?form_error=` and `?form_notice=` from the URL as the product's own alert, so anybody can put a sentence on a real page with a link. `app/Actions/Support/flash.ts` signs the message into the framework's form-flash cookie and reads it back; `refuse` and `succeed` in `app/Actions/Support/forge.ts` need to call `withMessage`, and the layout to read `shownMessages` instead of the query string
 - [x] Removing, re-roling or re-inviting a member asks whether they are one (`organizationMembershipOf`), not whether they hold their role now, so an owner can still manage a member who lacks the organization's required second factor
 - [x] Git access and search count a passkey toward an organization's second-factor requirement, as the web side already did

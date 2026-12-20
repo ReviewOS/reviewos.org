@@ -11,7 +11,8 @@
  * per-row version survives review and then shows up on a repository with two
  * hundred labels.
  */
-import { labelColor, labelTextColor, resolveRepository } from '../../../functions/issues'
+import { labelColor, labelTextColor } from '../../../functions/issues'
+import { repositoryForView } from '../../../functions/repo'
 // Asked for here rather than through a helper: `setResponseStatus` is a
 // context binding, in scope only inside this script. See the note in
 // `resources/components/RepoBrowser.stx`.
@@ -20,10 +21,28 @@ const setStatus = typeof setResponseStatus === 'function' ? setResponseStatus : 
 const ownerHandle = String(params.owner)
 const repositoryName = String(params.repository)
 
-// `repository` is the route parameter in this view, so the resolved row needs
-// its own name: assigning to `repository` silently loses the row and every
-// query below it reads as empty.
-const repositoryRow: any = await resolveRepository(ownerHandle, repositoryName)
+// The request, without naming a binding that may not exist on this rendering
+// path: an undeclared identifier throws before optional chaining is reached.
+const serveContext = typeof __stxServeContext === 'undefined' ? undefined : __stxServeContext
+
+/*
+ * The repository, through the same visibility check as every other page.
+ *
+ * This resolved the row by owner and name alone, so a signed-out visitor saw a
+ * private repository's labels - and its create, edit and delete forms - by
+ * knowing the URL. Null covers "no such repository" and "not yours to read"
+ * alike, so the 404 below says nothing about whether it exists.
+ *
+ * `repository` is the route parameter in this view, so the resolved row needs
+ * its own name: assigning to `repository` silently loses the row and every
+ * query below it reads as empty.
+ */
+const repoAccess = await repositoryForView(ownerHandle, repositoryName, serveContext?.cookies)
+const repositoryRow: any = repoAccess?.repository ?? null
+
+// The forms post to `ManageLabelAction`, which asks for `label:manage`. Showing
+// them to somebody it will refuse is a form that fails after it is filled in.
+const canManage = Boolean(repoAccess?.can('label:manage'))
 
 // A page that renders "no such repository" under a 200 tells a crawler, a
 // cache and an uptime check that the page is fine. Only the render knows.
@@ -44,12 +63,18 @@ if (repositoryRow) {
 // the database. This read every `issue_labels` row and tallied them here, so a
 // repository with fifty thousand labelled issues shipped fifty thousand rows
 // to draw a column of numbers.
+//
+// Issues only, because the count links to the issue list and the issues table
+// carries pull requests too: a label on four pull requests read "4 issues" and
+// led to a list with none.
 const usage: any[] = labelSet.length
   ? await db
       .selectFrom('issue_labels')
-      .select(['label_id', db.fn.count('id').as('uses')])
-      .where('label_id', 'in', labelSet.map(row => Number(row.id)))
-      .groupBy('label_id')
+      .innerJoin('issues', 'issues.id', '=', 'issue_labels.issue_id')
+      .select(['issue_labels.label_id as label_id', db.fn.count('issue_labels.id').as('uses')])
+      .where('issue_labels.label_id', 'in', labelSet.map(row => Number(row.id)))
+      .where('issues.is_pull_request', '=', false)
+      .groupBy('issue_labels.label_id')
       .execute()
   : []
 
@@ -57,16 +82,19 @@ const counts = new Map<number, number>()
 for (const row of usage)
   counts.set(Number(row.label_id), Number(row.uses) || 0)
 
+const base = `/${ownerHandle}/${repositoryName}`
+
 const labelRows = labelSet.map(row => ({
   id: Number(row.id),
   name: String(row.name),
+  // Encoded: a label called `good first issue` or `c++` is a broken query
+  // string when it is pasted in as it is.
+  href: `${base}/issues?${new URLSearchParams({ label: String(row.name) }).toString()}`,
   color: labelColor(row.color),
   description: row.description ? String(row.description) : '',
   textColor: labelTextColor(labelColor(row.color)),
   count: counts.get(Number(row.id)) ?? 0,
 }))
-
-const base = `/${ownerHandle}/${repositoryName}`
 </script>
 
 @layout('app')
@@ -95,6 +123,7 @@ const base = `/${ownerHandle}/${repositoryName}`
         <a class="set-link" href="{{ base }}/milestones">Milestones</a>
       </header>
 
+      @if (canManage)
       <form class="panel set-new" method="post" action="/api/repos/labels">
         <CsrfField />
         <input type="hidden" name="owner" value="{{ ownerHandle }}">
@@ -109,6 +138,7 @@ const base = `/${ownerHandle}/${repositoryName}`
           <button class="btn btn-primary" type="submit">Create label</button>
         </div>
       </form>
+      @endif
 
       @if (labelRows.length === 0)
         <div class="panel" style="padding: 28px; text-align: center;">
@@ -118,6 +148,7 @@ const base = `/${ownerHandle}/${repositoryName}`
         <ul class="panel set-list">
           @foreach (labelRows as label)
             <li class="set-row">
+              @if (canManage)
               <form class="set-form" method="post" action="/api/repos/labels">
                 <CsrfField />
                 <input type="hidden" name="owner" value="{{ ownerHandle }}">
@@ -133,7 +164,7 @@ const base = `/${ownerHandle}/${repositoryName}`
                 <input class="field field-color" name="color" type="color" value="#{{ label.color }}" aria-label="Colour">
                 <input class="field field-grow" name="description" value="{{ label.description }}" maxlength="200" placeholder="Description" aria-label="Description">
 
-                <a class="muted set-count" href="{{ base }}/issues?label={{ label.name }}">
+                <a class="muted set-count" href="{{ label.href }}">
                   {{ label.count }} {{ label.count === 1 ? 'issue' : 'issues' }}
                 </a>
 
@@ -148,6 +179,17 @@ const base = `/${ownerHandle}/${repositoryName}`
                 <input type="hidden" name="operation" value="delete">
                 <button class="btn btn-danger" type="submit">Delete</button>
               </form>
+              @else
+                {{-- Read-only for somebody who cannot manage labels: the pill,
+                    what it is for, and where it is used. --}}
+                <span class="label-pill" style="background: #{{ label.color }}; color: {{ label.textColor }};">
+                  {{ label.name }}
+                </span>
+                <span class="muted set-description">{{ label.description }}</span>
+                <a class="muted set-count" href="{{ label.href }}">
+                  {{ label.count }} {{ label.count === 1 ? 'issue' : 'issues' }}
+                </a>
+              @endif
             </li>
           @endforeach
         </ul>
@@ -188,6 +230,7 @@ const base = `/${ownerHandle}/${repositoryName}`
     border-bottom: 1px solid var(--line);
   }
   .set-row:last-child { border-bottom: 0; }
+  .set-description { flex: 1 1 auto; font-size: 13px; min-width: 0; }
   .set-form { flex: 1 1 auto; }
   .set-count { font-size: 12.5px; white-space: nowrap; text-decoration: none; }
   .set-count:hover { color: var(--text); }

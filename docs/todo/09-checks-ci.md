@@ -2546,3 +2546,4 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] The check run idempotency index is unique per repository, so two repositories may use the same key
 - [x] Coverage line lists are stored as runs, so a file of tens of thousands of lines fits its column, and rows in the old format still read
 - [x] A check a job made by annotating carries the job and completes with its verdict when the job finishes, rather than staying in progress forever
+- [x] Durations on the tests and insight screens floor every unit and carry the remainder (`resources/functions/duration.ts`): ninety seconds read as "2m 30s" and 119.6 seconds as "1m 60s"

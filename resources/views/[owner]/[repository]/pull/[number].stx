@@ -10,11 +10,11 @@
  * Server-rendered on purpose. A hundred-file diff assembled in the browser is
  * where forges get slow, and it is slowest exactly when the review matters.
  */
-import { repositoryForView, repositoryPath } from '../../../../functions/repo'
+import { repositoryForView } from '../../../../functions/repo'
 import { cookieJarFromHeader } from '../../../../functions/identity'
 import { startsCollapsed } from '../../../../../app/Actions/Pull/manifest'
 import { loadStackRows } from '../../../../../app/Actions/Pull/stack'
-import { approvalsSatisfied, machineAccountsAmong, protectionFor, reviewersWithAuthority, commitDiff, commitsOnBranch, crossFileMoves, diffTotals, isBehindBase, loadCoverage, moveNotes, isGenerated, mergeBlockers, parseDiff, previewsFor, pullRequestDiff, pushActorFor, refreshMergeability, renderDiffFile, highlightDiffFile, loadReviewThreads, anchorThreads, threadSlotFor, branchExists, checksPanel, annotationsByLine, annotationsForLine, renderAnnotations, SSR_DIFF_BYTE_LIMIT } from '../../../../functions/review'
+import { allowedStrategies, defaultStrategy, approvalsSatisfied, machineAccountsAmong, protectionFor, reviewersWithAuthority, commitDiff, commitsOnBranch, crossFileMoves, diffTotals, isBehindBase, loadCoverage, moveNotes, isGenerated, mergeBlockers, parseDiff, previewsFor, pullRequestDiff, pushActorFor, refreshMergeability, renderDiffFile, highlightDiffFile, loadReviewThreads, anchorThreads, threadSlotFor, branchExists, checksPanel, annotationsByLine, annotationsForLine, renderAnnotations, SSR_DIFF_BYTE_LIMIT } from '../../../../functions/review'
 import { testSummaryForPull } from '../../../../functions/tests'
 // The stack helpers from the module that owns them. They used to be
 // re-exported by `review.ts` so this line could be one import; two modules
@@ -163,8 +163,19 @@ const reviews = pullRequest
  * now, because the streamed review screen needs exactly the same two and a
  * second copy would have drifted from this one.
  */
-/** Where this repository is on disk, for carrying threads onto the head. */
-const onDisk = repositoryPath(owner, repositoryName)
+/*
+ * Where this repository is on disk, and the spelling the git loaders need.
+ *
+ * Both from the row rather than from the URL. The name column compares without
+ * case, so `/acme/Widgets` finds `widgets` - and handing the URL's spelling to
+ * git reads `acme/Widgets.git`, which on a case-sensitive filesystem is not
+ * there: the diff, the commits and the mergeability all came back empty and
+ * the page said the pull request changed nothing. See `forView.ts`.
+ */
+const gitOwner = owner.trim().toLowerCase()
+const gitName = repoRow ? String(repoRow.name) : repositoryName
+const canonicalDiskPath = String(access?.diskPath ?? '')
+const onDisk = { ok: canonicalDiskPath !== '', path: canonicalDiskPath }
 
 const storedThreads = pullRequest
   ? await loadReviewThreads({
@@ -185,7 +196,7 @@ const storedThreads = pullRequest
  * base while this branch was open, and asked to approve them too.
  */
 const boundedDiff = pullRequest
-  ? await pullRequestDiff(owner, repositoryName, String(pullRequest.base_sha), String(pullRequest.head_sha))
+  ? await pullRequestDiff(gitOwner, gitName, String(pullRequest.base_sha), String(pullRequest.head_sha))
   : { text: '', truncated: false }
 const raw = boundedDiff.text
 const files = parseDiff(raw)
@@ -479,7 +490,7 @@ const nextFileUrl = nextFile ? `?tab=files&file=${encodeURIComponent(nextFile)}`
  * request's framing.
  */
 const modeCommits = (commitMode || tab === 'commits') && pullRequest
-  ? await commitsOnBranch(owner, repositoryName, String(pullRequest.base_sha), String(pullRequest.head_sha))
+  ? await commitsOnBranch(gitOwner, gitName, String(pullRequest.base_sha), String(pullRequest.head_sha))
   : []
 
 const commitIndex = commitMode ? modeCommits.findIndex((entry: any) => entry.sha === commitMode) : -1
@@ -488,7 +499,7 @@ const previousCommit = commitIndex > 0 ? modeCommits[commitIndex - 1] : null
 const nextCommit = commitIndex >= 0 && commitIndex < modeCommits.length - 1 ? modeCommits[commitIndex + 1] : null
 
 const boundedCommitDiff = currentCommit
-  ? await commitDiff(owner, repositoryName, currentCommit.sha)
+  ? await commitDiff(gitOwner, gitName, currentCommit.sha)
   : { text: '', truncated: false }
 const commitFiles = currentCommit ? parseDiff(boundedCommitDiff.text) : []
 
@@ -581,7 +592,7 @@ const unresolvedThreads = threads.filter((thread: any) => !thread.resolved).leng
  * a ref, because `git merge-tree` merges in memory.
  */
 const mergeability = pullRequest
-  ? await refreshMergeability(owner, repositoryName, {
+  ? await refreshMergeability(gitOwner, gitName, {
       id: Number(pullRequest.id),
       base_sha: String(pullRequest.base_sha),
       head_sha: String(pullRequest.head_sha),
@@ -614,39 +625,74 @@ const mergeActor = pullRequest && repoRow && access?.viewer && ((protection?.res
   ? await pushActorFor(repoRow as any, Number(access.viewer.id))
   : null
 
-const blockers = pullRequest
-  ? mergeBlockers(
-      {
-        state: pullRequest.state as 'open' | 'closed' | 'merged',
-        draft: Boolean(pullRequest.draft),
-        mergeable: mergeability.state === 'clean'
-          ? true
-          : (mergeability.state === 'unknown' ? null : false),
-        stackParent: null,
-      },
-      {
-        requiredApprovals: Number(protection?.required_approvals ?? 0),
-        requireThreadsResolved: Boolean(protection?.require_conversation_resolution),
-        requireLinearHistory: Boolean(protection?.require_linear_history),
-        allowedStrategies: ['merge', 'squash', 'rebase'],
-        requiredChecks,
-        requireUpToDate: Boolean(protection?.require_up_to_date),
-        restrictedTo: protection?.restrictions ?? [],
-        // Absent reads as bound, never as exempt - see the note in
-        // `MergePullRequestAction`, including why this is not `!== false`.
-        enforceAdmins: isNotFalse(protection?.enforce_admins),
-      },
-      {
-        approvals: approval.approvals,
-        blockingReviews: approval.blocking,
-        unresolvedThreads,
-        checks: checkResult,
-        behindBase,
-        actor: mergeActor,
-      },
-      'merge',
-    )
-  : []
+/*
+ * The strategies this repository allows, and the one it prefers.
+ *
+ * From the repository's own settings, as the merge action reads them. The page
+ * had a fixed list of all three and asked about `merge` alone, so a repository
+ * that disallowed merge commits still offered one - pressed, it was refused -
+ * and a linear-history branch showed a blocker the squash button would not hit.
+ */
+const permittedStrategies = allowedStrategies(repoRow as any)
+const preferredStrategy = defaultStrategy(repoRow as any)
+
+function blockersFor(strategy: string): string[] {
+  if (!pullRequest)
+    return []
+
+  return mergeBlockers(
+    {
+      state: pullRequest.state as 'open' | 'closed' | 'merged',
+      draft: Boolean(pullRequest.draft),
+      mergeable: mergeability.state === 'clean'
+        ? true
+        : (mergeability.state === 'unknown' ? null : false),
+      stackParent: null,
+    },
+    {
+      requiredApprovals: Number(protection?.required_approvals ?? 0),
+      requireThreadsResolved: Boolean(protection?.require_conversation_resolution),
+      requireLinearHistory: Boolean(protection?.require_linear_history),
+      allowedStrategies: permittedStrategies,
+      requiredChecks,
+      requireUpToDate: Boolean(protection?.require_up_to_date),
+      restrictedTo: protection?.restrictions ?? [],
+      // Absent reads as bound, never as exempt - see the note in
+      // `MergePullRequestAction`, including why this is not `!== false`.
+      enforceAdmins: isNotFalse(protection?.enforce_admins),
+    },
+    {
+      approvals: approval.approvals,
+      blockingReviews: approval.blocking,
+      unresolvedThreads,
+      checks: checkResult,
+      behindBase,
+      actor: mergeActor,
+    },
+    strategy as any,
+  )
+}
+
+/*
+ * The strategies worth offering: the allowed ones that clear the most rules.
+ *
+ * A linear-history branch blocks a merge commit and nothing else, so the select
+ * offers squash and rebase there, and the box reports what is left once one of
+ * those is chosen. With nothing allowed at all, the preferred strategy is asked
+ * about anyway, so the page says why rather than showing an empty select.
+ */
+const strategyCandidates = permittedStrategies.length > 0 ? permittedStrategies : [preferredStrategy]
+const blockerCounts = new Map(strategyCandidates.map(strategy => [strategy, blockersFor(strategy).length]))
+const fewestBlockers = Math.min(...blockerCounts.values())
+const offeredStrategies = permittedStrategies.filter(strategy => blockerCounts.get(strategy) === fewestBlockers)
+const pageStrategy = offeredStrategies.includes(preferredStrategy)
+  ? preferredStrategy
+  : (offeredStrategies[0] ?? preferredStrategy)
+// The preferred strategy first, so it is what the select opens on.
+const strategyOptions = [pageStrategy, ...offeredStrategies.filter(strategy => strategy !== pageStrategy)]
+  .filter(strategy => permittedStrategies.includes(strategy))
+
+const blockers = blockersFor(pageStrategy)
 
 /*
  * The stack this pull request belongs to.
@@ -1272,6 +1318,7 @@ const renderedDiffs = files.map(file => diffHtmlByPath[file.path] ?? '')
             autoStrategy="{{ autoMergeArmed ?? '' }}"
             autoArmedBy="{{ autoMergeArmedBy?.handle ?? '' }}"
             mayMerge="{{ viewerMayMerge ? '1' : '' }}"
+            :strategies="strategyOptions"
             viewerSignedIn="{{ access?.viewer ? '1' : '' }}"
             returnTo="{{ `/${owner}/${repositoryName}/pull/${number}` }}"
           />

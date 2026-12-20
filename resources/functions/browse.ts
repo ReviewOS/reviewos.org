@@ -121,6 +121,7 @@ import { renderBlobRows as renderBlobRowsImpl } from '../../app/Actions/Browse/b
 // hoisted by stx's server-script transform, and every name from it arrives
 // undefined inside a component.
 import { authorIsLocal as authorIsLocalImpl, authorLabel as authorLabelImpl, countLabel as countLabelImpl, filterHref as filterHrefImpl, lastPage as lastPageImpl, listFilter as listFilterImpl, PAGE_SIZE as PAGE_SIZE_IMPL, pageHref as pageHrefImpl, pageNumber as pageNumberImpl, pageOffset as pageOffsetImpl, statePill as statePillImpl, stateLabel as stateLabelImpl, statesFor as statesForImpl } from '../../app/Actions/Browse/lists'
+import { resolveIssueNarrowing as resolveIssueNarrowingImpl } from '../../app/Actions/Browse/listsNarrowing'
 
 /** The tree entry shape, so this file's own signatures can name it. */
 type TreeEntry = TreeEntryImpl
@@ -178,6 +179,7 @@ export const authorIsLocal = authorIsLocalImpl
 export const countLabel = countLabelImpl
 export const filterHref = filterHrefImpl
 export const pageHref = pageHrefImpl
+export const resolveIssueNarrowing = resolveIssueNarrowingImpl
 export const PAGE_SIZE = PAGE_SIZE_IMPL
 
 /**

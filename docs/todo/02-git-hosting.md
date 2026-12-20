@@ -1005,3 +1005,6 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] A writable deploy key cannot push into an archived repository
 - [x] A member withheld their organization role for want of a second factor carries no team seats into a push restriction
 - [x] A blank `GIT_HOOK_SECRET` is derived from `APP_KEY` on every instance, as managed deployments already did, and handed to the hooks through git's environment, so failing closed refuses pushes only where there is no secret at all
+- [x] The commit history and the run list are paged, with newer and older links; they stopped at fifty with no way past
+- [x] Release asset and source archive links are built with `URLSearchParams`, so a tag like `v1.2.0+build.5` or an asset called `app & tools.zip` downloads, and a draft offers no download links that the endpoint would refuse
+- [x] An organization's page lists the private and internal repositories the reader may read, through the same batched check search uses, and a profile's contribution counts re-check each repository's current visibility as the feed does

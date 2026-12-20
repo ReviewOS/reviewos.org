@@ -21,7 +21,7 @@
  * Rendered entirely on the server. A profile is a list of links.
  */
 import { profileFeed, withHandles } from '../../../app/Actions/Feed/read'
-import { ownerRepositories, profileOrganizations, profileReadme } from '../../../app/Actions/Profile/read'
+import { contributionCounts, ownerRepositories, profileOrganizations, profileReadme } from '../../../app/Actions/Profile/read'
 import { cookieJarFromHeader, organizationRoleOf, peopleIn, viewerFromCookies } from '../../functions/identity'
 import { relativeTime } from '../../functions/browse'
 import { aliasTarget, pathUnderOwner } from '../../functions/aliases'
@@ -121,6 +121,11 @@ const memberships = account ? await profileOrganizations(Number(account.id), vie
  * first bug is a disclosure, and the repository is reachable from its own URL
  * anyway.
  *
+ * An organization is different, because nobody is ever "self" on one: its
+ * members saw only its public repositories on its own page, owners included.
+ * There the reader is named, and each private or internal repository is asked
+ * the same read check its own URL asks - see `ownerRepositories`.
+ *
  * The search box and the pager narrow it. Both are plain query parameters on a
  * GET form, so the page they produce is a link somebody can send.
  */
@@ -129,7 +134,14 @@ const ownerType = account ? 'user' : 'organization'
 const search = String(queryBag.q ?? '').slice(0, 100)
 
 const repositories = ownerId
-  ? await ownerRepositories({ ownerId, ownerType, includePrivate: isSelf, query: search, page: queryBag.page })
+  ? await ownerRepositories({
+      ownerId,
+      ownerType,
+      includePrivate: isSelf,
+      readerId: organization && viewer ? Number(viewer.id) : null,
+      query: search,
+      page: queryBag.page,
+    })
   : { rows: [], total: 0, matched: 0, page: 1, pages: 1, perPage: 24, query: '' }
 
 const now = new Date()
@@ -207,28 +219,12 @@ const feedRows = feed.entries.map(entry => ({
  * a self-hosted forge for one team it is a wall of empty boxes. Three counts
  * that say what somebody actually did are more information in less space.
  */
-// Counted by the database, for the three verbs shown and nothing else. This
-// read up to two thousand rows of every verb and counted three of them here,
-// so anybody with more than two thousand events had numbers that stopped
-// growing and said nothing about having stopped.
-const summary: any[] = account
-  ? await db
-      .selectFrom('activity_events')
-      .select(['verb', db.fn.count('id').as('times')])
-      .where('actor_id', '=', Number(account.id))
-      .where(...(isSelf ? ['id', '>', 0] as const : ['is_public', '=', true] as const))
-      .where('verb', 'in', ['opened_pull_request', 'reviewed', 'opened_issue'])
-      .groupBy('verb')
-      .execute()
-  : []
-
-const timesFor = (verb: string): number => Number(summary.find((row: any) => String(row.verb) === verb)?.times) || 0
-
-const counts = {
-  pullRequests: timesFor('opened_pull_request'),
-  reviews: timesFor('reviewed'),
-  issues: timesFor('opened_issue'),
-}
+// Counted by the database, and only what this reader may know about - see
+// `contributionCounts`, which also re-checks each repository's visibility now
+// rather than trusting what it was when the event happened.
+const counts = account
+  ? await contributionCounts(Number(account.id), isSelf)
+  : { pullRequests: 0, reviews: 0, issues: 0 }
 
 const displayName = String(account?.name || organization?.name || handle)
 const bio = String(account?.bio ?? organization?.description ?? '')

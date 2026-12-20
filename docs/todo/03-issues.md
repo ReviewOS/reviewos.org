@@ -355,3 +355,6 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] Opening an issue no longer applies labels or a milestone from a caller who may not triage; a template's own labels still apply when the form sends its `template` slug
 - [x] Bulk close, label and milestone record a timeline entry per issue and notify each thread on close, as the single-issue actions do, and bulk selections of more than one issue are no longer refused by the validator
 - [x] An issue's author may reopen it only if they closed it themselves
+- [x] The labels and milestones pages and the new-issue form resolve their repository through `repositoryForView`, so a private repository's labels, milestones and issue templates answer 404 to anybody who cannot read it, and the create, edit, close and delete forms render only for `label:manage` and `milestone:manage`
+- [x] The issue list narrows to `?label=` and `?milestone=` (the links the labels and milestones pages always made), keeps the narrowing across its state tabs and pager, and the label and milestone counts leave pull requests out
+- [x] The issue and pull request lists answer 404 for a repository that is missing or unreadable, rather than a not-found panel under a 200

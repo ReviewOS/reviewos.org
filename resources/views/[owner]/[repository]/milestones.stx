@@ -11,7 +11,7 @@
  * maintained on every transition - but this page is where a drift would show,
  * so it counts.
  */
-import { resolveRepository } from '../../../functions/issues'
+import { repositoryForView } from '../../../functions/repo'
 // Asked for here rather than through a helper: `setResponseStatus` is a
 // context binding, in scope only inside this script. See the note in
 // `resources/components/RepoBrowser.stx`.
@@ -33,10 +33,27 @@ const repositoryName = String(params.repository)
 const search: Record<string, string> = useRoute().query ?? {}
 const showClosed = String(search.state ?? 'open') === 'closed'
 
-// `repository` is the route parameter in this view, so the resolved row needs
-// its own name: assigning to `repository` silently loses the row and every
-// query below it reads as empty.
-const repositoryRow: any = await resolveRepository(ownerHandle, repositoryName)
+// The request, without naming a binding that may not exist on this rendering
+// path: an undeclared identifier throws before optional chaining is reached.
+const serveContext = typeof __stxServeContext === 'undefined' ? undefined : __stxServeContext
+
+/*
+ * The repository, through the same visibility check as every other page.
+ *
+ * This resolved the row by owner and name alone, so a signed-out visitor saw a
+ * private repository's milestones - and its create, close and delete forms -
+ * by knowing the URL. Null covers "no such repository" and "not yours to read"
+ * alike, so the 404 below says nothing about whether it exists.
+ *
+ * `repository` is the route parameter in this view, so the resolved row needs
+ * its own name: assigning to `repository` silently loses the row and every
+ * query below it reads as empty.
+ */
+const repoAccess = await repositoryForView(ownerHandle, repositoryName, serveContext?.cookies)
+const repositoryRow: any = repoAccess?.repository ?? null
+
+// The forms post to `ManageMilestoneAction`, which asks for `milestone:manage`.
+const canManage = Boolean(repoAccess?.can('milestone:manage'))
 
 // A page that renders "no such repository" under a 200 tells a crawler, a
 // cache and an uptime check that the page is fine. Only the render knows.
@@ -55,11 +72,16 @@ const milestoneRows: any[] = repositoryRow
 // One query for every milestone's issues, rather than two per row - and
 // counted by the database, one row per milestone and state. This read every
 // issue on every milestone to add them up here.
+//
+// Issues only. The issues table carries pull requests too, so a milestone with
+// three issues and five pull requests read "8 open" and linked to an issue list
+// that showed three.
 const issueRows: any[] = milestoneRows.length
   ? await db
       .selectFrom('issues')
       .select(['milestone_id', 'state', db.fn.count('id').as('issues')])
       .where('milestone_id', 'in', milestoneRows.map(row => Number(row.id)))
+      .where('is_pull_request', '=', false)
       .groupBy('milestone_id', 'state')
       .execute()
   : []
@@ -75,6 +97,14 @@ for (const row of issueRows) {
   tally.set(key, entry)
 }
 
+const base = `/${ownerHandle}/${repositoryName}`
+
+// The issue list filtered to one milestone, built with URLSearchParams so the
+// query string is encoded rather than assembled.
+function issuesHref(milestoneId: number, state: string): string {
+  return `${base}/issues?${new URLSearchParams({ milestone: String(milestoneId), state }).toString()}`
+}
+
 const milestoneList = milestoneRows
   .map((row) => {
     const counts = tally.get(Number(row.id)) ?? { open: 0, closed: 0 }
@@ -87,6 +117,8 @@ const milestoneList = milestoneRows
       // The date input wants `YYYY-MM-DD`, and that is how it is stored, but a
       // driver may hand back a Date. Slicing the ISO form covers both.
       dueOn: row.due_on ? String(row.due_on).slice(0, 10) : '',
+      openHref: issuesHref(Number(row.id), 'open'),
+      closedHref: issuesHref(Number(row.id), 'closed'),
       open: counts.open,
       closed: counts.closed,
       total,
@@ -100,8 +132,6 @@ const milestoneList = milestoneRows
 
     return a.dueOn.localeCompare(b.dueOn) || a.title.localeCompare(b.title)
   })
-
-const base = `/${ownerHandle}/${repositoryName}`
 </script>
 
 @layout('app')
@@ -131,6 +161,7 @@ const base = `/${ownerHandle}/${repositoryName}`
         <a class="set-link" href="{{ base }}/labels">Labels</a>
       </header>
 
+      @if (canManage)
       <form class="panel set-new" method="post" action="/api/repos/milestones">
         <CsrfField />
         <input type="hidden" name="owner" value="{{ ownerHandle }}">
@@ -143,6 +174,7 @@ const base = `/${ownerHandle}/${repositoryName}`
         </div>
         <input class="field field-full" name="description" placeholder="Description (optional)" maxlength="200" aria-label="Description">
       </form>
+      @endif
 
       @if (milestoneList.length === 0)
         <div class="panel" style="padding: 28px; text-align: center;">
@@ -180,11 +212,12 @@ const base = `/${ownerHandle}/${repositoryName}`
               <p class="milestone-counts muted">
                 {{ milestone.percent }}% complete
                 &middot;
-                <a href="{{ base }}/issues?milestone={{ milestone.id }}&state=open">{{ milestone.open }} open</a>
+                <a href="{{ milestone.openHref }}">{{ milestone.open }} open</a>
                 &middot;
-                <a href="{{ base }}/issues?milestone={{ milestone.id }}&state=closed">{{ milestone.closed }} closed</a>
+                <a href="{{ milestone.closedHref }}">{{ milestone.closed }} closed</a>
               </p>
 
+              @if (canManage)
               <div class="milestone-actions">
                 <form class="set-form" method="post" action="/api/repos/milestones">
                   <CsrfField />
@@ -217,6 +250,7 @@ const base = `/${ownerHandle}/${repositoryName}`
                   <button class="btn btn-danger" type="submit">Delete</button>
                 </form>
               </div>
+              @endif
             </li>
           @endforeach
         </ul>
