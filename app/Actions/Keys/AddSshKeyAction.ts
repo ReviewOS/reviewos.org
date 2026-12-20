@@ -5,6 +5,7 @@ import { auditFrom } from '../Git/audit'
 import { currentUser } from '../Identity/lookup'
 import { fingerprintOf, parseSshPublicKey } from './ssh'
 import { refuse, succeed } from '../Support/forge'
+import { refuseAccessToken } from '../Tokens/guard'
 
 /**
  * Register a public key for pushing.
@@ -29,6 +30,12 @@ export default new Action({
   },
 
   async handle(request: RequestInstance) {
+    // An access token cannot manage the account it was issued from, whatever
+    // it carries. See `app/Actions/Tokens/guard.ts`.
+    const tokenRefusal = await refuseAccessToken(request)
+    if (tokenRefusal)
+      return tokenRefusal
+
     const user = await currentUser(request)
     if (!user)
       return refuse(request, 'Unauthenticated', 401)
@@ -49,6 +56,27 @@ export default new Action({
     if (clash) {
       return refuse(request, Number(clash.user_id) === user.id ? 'You have already added this key.' : 'That key is already registered to another account.', 409)
     }
+
+    /*
+     * And not a deploy key either.
+     *
+     * `readDeployKey` refuses a key an account already holds, and nothing here
+     * refused the other direction. It mattered more than it looks, because the
+     * SSH transport resolves an account key *before* a deploy key: registering
+     * a repository's deploy public key - which is a public key, and is pasted
+     * into CI settings and READMEs - made every connection that machine opened
+     * arrive as this account instead. Its pushes ran with the account's
+     * permissions and were attributed to it, and the deploy key stopped
+     * working as itself. One fingerprint, one identity, in both directions.
+     */
+    const deploy = await db
+      .selectFrom('deploy_keys')
+      .select(['id'])
+      .where('fingerprint', '=', fingerprint)
+      .executeTakeFirst()
+
+    if (deploy)
+      return refuse(request, 'That key is already in use as a deploy key. Generate a key of your own for this account: ssh-keygen -t ed25519', 409)
 
     const title = String(request.get('title') ?? '').trim() || parsed.comment || 'SSH key'
 

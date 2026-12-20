@@ -112,7 +112,10 @@ test('browser forms retain a revocable 30-day session after the API bearer expir
   expect(await browserSessions(users[0]!)).toHaveLength(0)
 
   // A verified fine-grained bearer keeps its own identity even when another
-  // account's browser cookie accompanies it. Revocation cannot select that cookie.
+  // account's browser cookie accompanies it, and the cookie does not stand in
+  // for it: an access token cannot manage an account's sessions at all, so it
+  // is refused rather than answered as the cookie's account. Revocation cannot
+  // select that cookie either.
   const { generateToken } = await import('../../app/Actions/Tokens/secret')
   const fine = generateToken()
   const token = await db.insertInto('access_tokens').values({
@@ -121,8 +124,8 @@ test('browser forms retain a revocable 30-day session after the API bearer expir
     expires_at: new Date(Date.now() + 60_000).toISOString(),
   }).returning(['id']).executeTakeFirstOrThrow()
   const fineSessions = await post('/api/user/sessions', { operation: 'list' }, { cookie: otherCookie, authorization: `Bearer ${fine.token}`, csrf: false })
-  expect(fineSessions.status).toBe(200)
-  expect((await fineSessions.json() as { sessions: unknown[] }).sessions).toHaveLength(0)
+  expect(fineSessions.status).toBe(403)
+  await fineSessions.text()
   await db.updateTable('access_tokens').set({ revoked_at: new Date().toISOString() }).where('id', '=', Number(token.id)).execute()
   const revoked = await post('/api/user/sessions', { operation: 'list' }, { cookie: otherCookie, authorization: `Bearer ${fine.token}`, csrf: false })
   await revoked.text()

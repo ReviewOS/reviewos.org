@@ -42,10 +42,15 @@ export default new Action({
       return refuse(request, 'Unauthenticated', 401)
 
     const commentId = Number(request.get('comment_id'))
+    // Conversation comments only: an imported pull request comment's
+    // `commentable_id` is a `pull_requests` id, and reading it as an issue id
+    // let a comment in another repository be deleted - and recounted against
+    // the wrong issue. See `UpdateCommentAction`.
     const comment = await db
       .selectFrom('issue_comments')
       .select(['id', 'author_id', 'commentable_id'])
       .where('id', '=', commentId)
+      .where('commentable_type', '=', 'issue')
       .executeTakeFirst()
 
     if (!comment)
@@ -62,8 +67,15 @@ export default new Action({
     if (!issue || Number(issue.repository_id) !== Number(repository.id))
       return refuse(request, 'No such comment', 404)
 
+    // A delete is a write on the author path too: what the author may do to
+    // their own comment is what they may do by commenting, asked of the person
+    // and the token both, and never on an archived repository. See
+    // `UpdateCommentAction`.
+    if (repository.is_archived)
+      return refuse(request, 'This repository is archived. Unarchive it to make changes.', 409)
+
     const isAuthor = Number(comment.author_id) === user.id
-    if (!isAuthor && !can('issue:edit-any'))
+    if (!can('issue:edit-any') && !(isAuthor && can('issue:comment')))
       return refuse(request, 'Forbidden', 403)
 
     await db.deleteFrom('issue_comments').where('id', '=', Number(comment.id)).execute()

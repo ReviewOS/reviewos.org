@@ -23,8 +23,12 @@ import { REPOSITORY_SCOPES } from '../../TokenScopes'
  *
  * ## Why it holds
  *
- * - **Nothing is stored.** The code is a signed statement, not a row, so there
- *   is no table of pending logins to expire, sweep or leak.
+ * - **Nothing is stored until it is spent.** The code is a signed statement,
+ *   not a row, so there is no table of pending logins to expire, sweep or leak.
+ *   What is written is the *redemption*: a signed statement alone is valid
+ *   for its whole two minutes, so without a record of having been exchanged
+ *   one approval minted a fresh all-repository token every time it was posted.
+ *   See `cliGrantRedemption`.
  * - **The code alone is worth nothing.** It passes through the browser's
  *   address bar and history, and it is redeemable only with the verifier, which
  *   never left the terminal that made it. That is PKCE, for the same reason
@@ -189,6 +193,32 @@ export function openCliGrant(code: unknown, verifier: unknown, nowMs: number = D
     return refused
 
   return { ok: true, grant: { ...grant, device: deviceName(grant.device) } }
+}
+
+/**
+ * The row that marks an approval as spent.
+ *
+ * Kept in `webauthn_challenges`, the framework's table of single-use
+ * server-issued challenges, because that is exactly what this is - and because
+ * its unique `(user_id, purpose)` index is what makes the redemption atomic.
+ * Two exchanges of one code race to insert the same pair and the database lets
+ * one of them win; a read-then-write check would let both through.
+ *
+ * `purpose` is twenty characters wide, so it carries a prefix of the challenge
+ * rather than all of it: 96 bits of a SHA-256, per account, which no two of
+ * one person's logins will share. The full challenge goes in `challenge`. The
+ * row expires with the approval, after which the signature refuses the code on
+ * its own and the row can be swept.
+ */
+export const CLI_REDEMPTION_PREFIX = 'cli:'
+
+export function cliGrantRedemption(grant: CliGrant): { user_id: number, purpose: string, challenge: string, expiresAtMs: number } {
+  return {
+    user_id: grant.userId,
+    purpose: `${CLI_REDEMPTION_PREFIX}${grant.challenge.slice(0, 16)}`,
+    challenge: grant.challenge,
+    expiresAtMs: grant.expiresAtMs,
+  }
 }
 
 /**

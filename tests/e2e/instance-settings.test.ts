@@ -12,6 +12,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test
 const created = {
   adminId: 0,
   adminToken: '',
+  /** The administrator signed in, which is the only credential the settings take. */
+  adminSession: '',
   personId: 0,
   personToken: '',
   personHandle: '',
@@ -65,7 +67,7 @@ async function post(path: string, body: Record<string, unknown>, token?: string)
 
 /** Set a setting the way an administrator would, through the endpoint. */
 async function set(key: string, value: string): Promise<number> {
-  return (await post('/api/instance/settings', { key, value }, created.adminToken)).status
+  return (await post('/api/instance/settings', { key, value }, created.adminSession)).status
 }
 
 beforeAll(async () => {
@@ -127,6 +129,10 @@ beforeAll(async () => {
     const admin = await make('setadmin', true)
     created.adminId = admin.id
     created.adminToken = admin.token
+
+    const { createToken } = await import('@stacksjs/auth')
+    const signedIn: any = await createToken(admin.id, 'settings test session')
+    created.adminSession = String(signedIn?.plainTextToken ?? signedIn?.token ?? signedIn)
 
     const person = await make('setperson', false)
     created.personId = person.id
@@ -197,7 +203,7 @@ describe('who may change them', () => {
     if (!available)
       return
 
-    const answer = await post('/api/instance/settings', {}, created.adminToken)
+    const answer = await post('/api/instance/settings', {}, created.adminSession)
 
     expect(answer.status).toBe(200)
 
@@ -218,6 +224,17 @@ describe('who may change them', () => {
     // Whether an endpoint exists is not something to confirm to somebody who
     // may not use it.
     expect((await post('/api/instance/settings', {}, created.personToken)).status).toBe(404)
+  }, 30_000)
+
+  test('an administrator\'s access token is refused, even one carrying administration', async () => {
+    if (!available)
+      return
+
+    // `administration: admin` is a repository scope. Nothing a token can carry
+    // reaches the instance's settings, and before this one did by virtue of
+    // its owner.
+    expect((await post('/api/instance/settings', {}, created.adminToken)).status).toBe(403)
+    expect((await post('/api/instance/settings', { key: 'registration', value: 'closed' }, created.adminToken)).status).toBe(403)
   }, 30_000)
 
   test('a request with no credential at all does not get in either', async () => {
@@ -255,7 +272,7 @@ describe('validation', () => {
     if (!available)
       return
 
-    const answer = await post('/api/instance/settings', { key: 'registration', value: 'invite' }, created.adminToken)
+    const answer = await post('/api/instance/settings', { key: 'registration', value: 'invite' }, created.adminSession)
 
     expect(answer.status).toBe(422)
     expect(String(answer.body?.error)).toContain('open, closed')

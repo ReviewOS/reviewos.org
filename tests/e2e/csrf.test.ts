@@ -214,7 +214,20 @@ describe('a token', () => {
      * would mean every API client had to hold a cookie, which is the shape
      * that makes people turn the check off.
      */
-    expect(await attempt({ Authorization: `Bearer ${created.token}` })).toBe(422)
+    //
+    // The action itself refuses an access token - keys are the account's to
+    // manage, never a token's - so what proves the request got past the CSRF
+    // check is *which* 403 it is: the action's, naming the token, rather than
+    // the router's.
+    const answer = await fetch(`http://127.0.0.1:${port}/api/user/keys`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'Authorization': `Bearer ${created.token}` },
+      body: JSON.stringify({ title: 'csrf test', key: 'not a key' }),
+    })
+    const body: any = await answer.json().catch(() => null)
+
+    expect(answer.status).toBe(403)
+    expect(String(body?.error ?? '')).toContain('access token cannot manage an account')
   })
 
   test('does not let a session ride along without one', async () => {

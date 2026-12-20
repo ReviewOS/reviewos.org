@@ -919,3 +919,27 @@ The half of this nobody builds, and the half that decides whether an instance is
 - [x] Show owner marks in shared repository headers, preserve organization logos with a padded
       square contain treatment, and apply the same treatment to organization profile images.
       Reserve image dimensions and retain an initial when an owner has no uploaded mark.
+
+## Audit, December 2026
+
+- [x] **A fine-grained access token acted with its owner's full authority outside repositories.**
+  Only repository endpoints applied a token's grants and reach, so a token with `issues:read` on one
+  repository could mint an admin token, rotate itself, add an SSH key, or delete an organization.
+  Account endpoints (tokens, keys, two-factor, passkeys, sessions, profile, forge credentials, AT
+  Protocol linking, instance administration) now refuse any access token, and organization and team
+  endpoints require the token to reach the organization and carry the ability
+  (`app/Actions/Tokens/guard.ts`). A token issued for selected repositories reaches no organization.
+- [x] **Removing someone from an organization left their team seats**, and `permissionOn` counted
+  team grants with no membership check, so they kept every repository their teams could reach. Their
+  seats go with the membership now, team grants need an accepted membership that passes the
+  organization's two-factor rule, and a team can only seat a member who has accepted.
+- [x] **A pending invitation already carried the organization role** on its repositories.
+- [x] **An organization admin could demote or remove an owner.** Acting on an owner takes an owner.
+- [x] **The author path of comment and issue edits ignored the token**, so a read-only token could
+  edit or delete its owner's comments and close their issues, archived repositories included. The
+  comment lookups also read a pull request comment as an issue comment with the same id.
+- [x] **An account SSH key could shadow a deploy key** and take over its identity.
+- [x] **A CLI login grant could be redeemed repeatedly** within its window. Redemption is recorded,
+  and a replay is refused.
+- [x] **A webhook's secret could be chosen by the caller.** It is generated on create and only
+  rotated, never set, on update.

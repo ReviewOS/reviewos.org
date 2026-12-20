@@ -86,6 +86,9 @@ afterAll(async () => {
       for (const token of tokens)
         await db.deleteFrom('access_token_permissions').where('access_token_id', '=', token.id).execute()
       await db.deleteFrom('access_tokens').where('user_id', '=', created.userId).execute()
+      // The redemption the exchange recorded, so a spent approval does not
+      // outlive the account it was for.
+      await db.deleteFrom('webauthn_challenges').where('user_id', '=', created.userId).execute()
       await db.deleteFrom('users').where('id', '=', created.userId).execute()
     }
   }
@@ -170,6 +173,13 @@ describe('signing the command line in through the browser', () => {
       const token = String((issued as any).data?.token ?? '')
       expect(token.startsWith('ros_')).toBe(true)
       expect((issued as any).data?.handle).toBe(created.handle)
+
+      // Once. A signed approval is valid for its whole two minutes, so without
+      // a record of the exchange the same code and verifier minted a fresh
+      // all-repository token every time they were posted.
+      const replayed = await call({ instance: origin(), token: null }, 'POST', '/api/cli/login/token', { body: { code, verifier: attempt.verifier } })
+      expect(replayed.ok).toBe(false)
+      expect(replayed.status).toBe(403)
 
       // What `reviewos login` checks before storing it.
       const who = await call({ instance: origin(), token }, 'GET', '/api/user')

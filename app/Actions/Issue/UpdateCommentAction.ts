@@ -45,10 +45,19 @@ export default new Action({
       return refuse(request, 'A comment needs a body', 422)
 
     const commentId = Number(request.get('comment_id'))
+    /*
+     * Conversation comments only. `commentable_id` means an `issues` id only
+     * when the type says so: an imported pull request comment is stored against
+     * `pull_requests.id`, and reading that id as an issue found whichever issue
+     * happened to share the number - so a comment in another, possibly private,
+     * repository was editable by anyone who could edit the issue it collided
+     * with. `ReactAction` and `ToggleTaskAction` already filter this way.
+     */
     const comment = await db
       .selectFrom('issue_comments')
       .select(['id', 'author_id', 'commentable_id'])
       .where('id', '=', commentId)
+      .where('commentable_type', '=', 'issue')
       .executeTakeFirst()
 
     if (!comment)
@@ -66,8 +75,21 @@ export default new Action({
     if (!issue || Number(issue.repository_id) !== Number(repository.id))
       return refuse(request, 'No such comment', 404)
 
+    /*
+     * The author path is a write, and is authorized as one.
+     *
+     * The endpoint authorizes `repository:read` so it can find the comment, and
+     * only non-authors were then asked for anything more. So a token carrying
+     * `contents: read` edited its owner's comments, and an archived repository
+     * - frozen, by definition - took the edit. The author may edit their own
+     * comment because they may comment, so that is what is asked, of the person
+     * and the token both; `can` applies both.
+     */
+    if (repository.is_archived)
+      return refuse(request, 'This repository is archived. Unarchive it to make changes.', 409)
+
     const isAuthor = Number(comment.author_id) === user.id
-    if (!isAuthor && !can('issue:edit-any'))
+    if (!can('issue:edit-any') && !(isAuthor && can('issue:comment')))
       return refuse(request, 'Forbidden', 403)
 
     if (issue.locked && !can('issue:close'))

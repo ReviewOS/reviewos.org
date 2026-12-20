@@ -4,6 +4,7 @@ import { auditEvent } from '../../Audit/events'
 import { auditFrom } from '../Git/audit'
 import { currentUser } from '../Identity/lookup'
 import { issueRecoveryCodes, remainingRecoveryCodes, verifySecondFactor } from './twoFactor'
+import { refuseAccessToken } from '../Tokens/guard'
 
 /**
  * Turning the second factor on, and off, and getting new recovery codes.
@@ -34,6 +35,12 @@ export default new Action({
   },
 
   async handle(request: RequestInstance) {
+    // An access token cannot manage the account it was issued from, whatever
+    // it carries. See `app/Actions/Tokens/guard.ts`.
+    const tokenRefusal = await refuseAccessToken(request)
+    if (tokenRefusal)
+      return tokenRefusal
+
     const user = await currentUser(request)
     if (!user)
       return response.json({ error: 'Unauthenticated' }, 401)

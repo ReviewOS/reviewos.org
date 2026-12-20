@@ -4,6 +4,7 @@ import { canInOrganization } from '../../Permissions'
 import { currentUser, handleAvailable, organizationRoleOf } from '../Identity/lookup'
 import { normalizeHandle } from '../Identity/handles'
 import { coerced } from '../inputs'
+import { accessTokenAllowsInOrganization, refuseOrganizationToken } from '../Tokens/guard'
 import { refuse, succeed } from '../Support/forge'
 
 /**
@@ -48,6 +49,11 @@ export default new Action({
 
     if (!canInOrganization(role, 'settings:manage'))
       return refuse(request, 'Forbidden', 403)
+
+    // The role says what the person may do; the token says what this credential
+    // may do of it. See `app/Actions/Tokens/guard.ts`.
+    if (!await accessTokenAllowsInOrganization(request, organizationId, 'settings:manage'))
+      return refuseOrganizationToken(request, 'settings:manage')
 
     const organization = await db
       .selectFrom('organizations')

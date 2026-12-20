@@ -5,6 +5,7 @@ import { canInOrganization, wouldOrphanOrganization } from '../../Permissions'
 import { auditFrom } from '../Git/audit'
 import { currentUser, organizationOwnerCount, organizationRoleOf } from '../Identity/lookup'
 import { coerced } from '../inputs'
+import { accessTokenAllowsInOrganization, refuseOrganizationToken } from '../Tokens/guard'
 import { refuse, succeed } from '../Support/forge'
 
 /**
@@ -42,20 +43,62 @@ export default new Action({
     if (!leavingSelf && !canInOrganization(actorRole, 'members:manage'))
       return refuse(request, 'Forbidden', 403)
 
+    // Asked of a token even when somebody is leaving: leaving needs no role, but
+    // a token is only ever an upper bound, and one issued to read issues has
+    // no business taking its owner out of an organization. See
+    // `app/Actions/Tokens/guard.ts`.
+    if (!await accessTokenAllowsInOrganization(request, organizationId, 'members:manage'))
+      return refuseOrganizationToken(request, 'members:manage')
+
     const memberRole = await organizationRoleOf(organizationId, memberUserId)
     if (!memberRole)
       return refuse(request, 'Not a member of this organization', 404)
+
+    // Only an owner may remove an owner, for the reason written on
+    // `ChangeMemberRoleAction`: `members:manage` reaches admins, and without
+    // this an admin could remove every owner but the last.
+    if (!leavingSelf && memberRole === 'owner' && actorRole !== 'owner')
+      return refuse(request, 'Only an owner can remove another owner', 403)
 
     const ownerCount = await organizationOwnerCount(organizationId)
     if (wouldOrphanOrganization({ memberRole, ownerCount, nextRole: null })) {
       return refuse(request, leavingSelf ? 'Appoint another owner before leaving' : 'An organization must keep at least one owner', 422)
     }
 
-    await db
-      .deleteFrom('org_members')
-      .where('organization_id', '=', organizationId)
-      .where('user_id', '=', memberUserId)
-      .execute()
+    /*
+     * The membership and every team seat in this organization, together.
+     *
+     * Deleting only the `org_members` row left the `team_members` rows behind,
+     * and `permissionOn` unioned team grants with no membership check - so
+     * somebody removed from an organization kept every repository their teams
+     * reached, invisibly: they no longer appeared on the people page. One
+     * transaction, so a failure between the two cannot leave that state either.
+     * `permissionOn` now refuses team grants without an accepted membership as
+     * well; this removes the rows so nothing else that reads them is fooled.
+     */
+    await db.transaction(async (handle: unknown) => {
+      const tx: any = handle
+      const teams: any[] = await tx
+        .selectFrom('teams')
+        .select(['id'])
+        .where('organization_id', '=', organizationId)
+        .execute()
+      const teamIds = teams.map(row => Number(row.id))
+
+      if (teamIds.length > 0) {
+        await tx
+          .deleteFrom('team_members')
+          .where('user_id', '=', memberUserId)
+          .where('team_id', 'in', teamIds)
+          .execute()
+      }
+
+      await tx
+        .deleteFrom('org_members')
+        .where('organization_id', '=', organizationId)
+        .where('user_id', '=', memberUserId)
+        .execute()
+    })
 
     // Whether they left or were removed, recorded as a fact rather than left to
     // be inferred from the actor. They are the same row when somebody leaves,

@@ -134,12 +134,16 @@ export async function suggestRepositories(owner: string, name: string, limit = 3
  * Only the framework's own bearer token, which is exactly what that middleware
  * accepts - the same credential, resolved in the same way, one step later.
  *
- * Deliberately **not** this application's fine-grained tokens. Those carry a
- * reach and a set of grants, and answering "who is this" with a bare user id
- * would drop both: a read-only token scoped to one repository would arrive
- * here as its owner, with everything its owner can do. They are resolved where
- * those limits are enforced instead - `tokenFromBasicAuth` and
- * `browseContext`, which pass the whole token to the permission check.
+ * This application's fine-grained tokens are answered only once the `auth`
+ * middleware has verified one and stashed it on the request, and then the
+ * answer is its **owner** - which drops the token's reach and grants. That is
+ * right for "who", and wrong for "may they": a read-only token scoped to one
+ * repository arrives here as everything its owner can do. So an answer from
+ * here is identity only. Repository endpoints narrow it in
+ * `authorizeRepository`; account endpoints refuse a token outright and
+ * organization endpoints apply its organization scopes, both through
+ * `app/Actions/Tokens/guard.ts`. An endpoint that acts on this answer alone
+ * hands a token its owner's authority.
  */
 export async function currentUser(request: any): Promise<{ id: number, handle: string, is_admin: boolean } | null> {
   const { requestToken } = await import('@stacksjs/auth')

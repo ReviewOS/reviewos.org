@@ -4,6 +4,7 @@ import { handleAvailable } from '../Identity/lookup'
 import { normalizeHandle } from '../Identity/handles'
 import { currentUser } from '../Identity/lookup'
 import { refuse, succeed } from '../Support/forge'
+import { refuseAccessToken } from '../Tokens/guard'
 
 /**
  * Create an organization and make the caller its owner.
@@ -31,6 +32,13 @@ export default new Action({
   },
 
   async handle(request: RequestInstance) {
+    // Joining, leaving the public list of, or founding an organization is the
+    // person's own decision, and no token scope names it. See
+    // `app/Actions/Tokens/guard.ts`.
+    const tokenRefusal = await refuseAccessToken(request)
+    if (tokenRefusal)
+      return tokenRefusal
+
     const user = await currentUser(request)
     if (!user)
       return refuse(request, 'Unauthenticated', 401)

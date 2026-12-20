@@ -4,6 +4,7 @@ import { auditEvent } from '../../Audit/events'
 import { auditFrom } from '../Git/audit'
 import { currentUser } from '../Identity/lookup'
 import { coerced } from '../inputs'
+import { refuseAccessToken } from '../Tokens/guard'
 import { refuse, succeed } from '../Support/forge'
 
 /**
@@ -36,6 +37,13 @@ export default new Action({
   },
 
   async handle(request: RequestInstance) {
+    // Joining, leaving the public list of, or founding an organization is the
+    // person's own decision, and no token scope names it. See
+    // `app/Actions/Tokens/guard.ts`.
+    const tokenRefusal = await refuseAccessToken(request)
+    if (tokenRefusal)
+      return tokenRefusal
+
     const user = await currentUser(request)
     if (!user)
       return refuse(request, 'Unauthenticated', 401)

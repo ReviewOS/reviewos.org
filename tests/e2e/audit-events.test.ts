@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 const created = {
   ownerId: 0,
   ownerToken: '',
+  ownerSession: '',
   memberId: 0,
   otherId: 0,
   organizationId: 0,
@@ -55,11 +56,11 @@ function ed25519Body(): string {
   return Buffer.concat([length(type), length(key)]).toString('base64')
 }
 
-async function post(path: string, body: Record<string, unknown>): Promise<{ status: number, body: any }> {
+async function post(path: string, body: Record<string, unknown>, bearer: string = created.ownerToken): Promise<{ status: number, body: any }> {
   const answer = await fetch(`http://127.0.0.1:${port}${path}`, {
     method: 'POST',
     headers: {
-      'Authorization': `Bearer ${created.ownerToken}`,
+      'Authorization': `Bearer ${bearer}`,
       'Content-Type': 'application/json',
       'Accept': 'application/json',
       // Recorded on the row, and asserted below: the fastest way to tell a
@@ -136,6 +137,12 @@ beforeAll(async () => {
     }).returning(['id']).executeTakeFirst()
 
     created.ownerToken = token.token
+
+    // The person's own sign-in, for the account endpoints: an access token
+    // cannot manage the account it was issued from, whatever it carries.
+    const { createToken } = await import('@stacksjs/auth')
+    const signedIn: any = await createToken(created.ownerId, 'audit events test session')
+    created.ownerSession = String(signedIn?.plainTextToken ?? signedIn?.token ?? signedIn)
 
     // `administration` at `admin`, because these endpoints are the two that
     // `app/TokenScopes.ts` puts there: protecting a branch and handing out
@@ -462,7 +469,7 @@ describe('keys', () => {
     const added = await post('/api/user/keys', {
       title: 'Audit test key',
       key: `ssh-ed25519 ${ed25519Body()} audit@test`,
-    })
+    }, created.ownerSession)
 
     expect(added.status).toBe(201)
 
@@ -480,7 +487,7 @@ describe('keys', () => {
     expect(detail.kind).toBe('ssh')
     expect(String(detail.fingerprint).length).toBeGreaterThan(0)
 
-    await post('/api/user/keys/delete', { id: Number(added.body?.id) })
+    await post('/api/user/keys/delete', { id: Number(added.body?.id) }, created.ownerSession)
 
     const removed: any = await db
       .selectFrom('audit_events')

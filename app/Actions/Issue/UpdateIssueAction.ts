@@ -49,8 +49,21 @@ export default new Action({
     if (!issue)
       return refuse(request, 'No such issue', 404)
 
+    /*
+     * The author path is a write, and is authorized as one.
+     *
+     * Only non-authors were asked for more than `repository:read`, so a token
+     * carrying `contents: read` rewrote its owner's issues and an archived
+     * repository took the edit. An author may edit what they opened because
+     * they may open it, so that is what is asked - of the person and the token
+     * both, which `can` applies.
+     */
+    if (repository.is_archived)
+      return refuse(request, 'This repository is archived. Unarchive it to make changes.', 409)
+
     const isAuthor = Number(issue.author_id) === user.id
-    if (!isAuthor && !can('issue:edit-any'))
+    const authorAbility = issue.is_pull_request ? 'pull:open' : 'issue:open'
+    if (!can('issue:edit-any') && !(isAuthor && can(authorAbility)))
       return refuse(request, 'Forbidden', 403)
 
     // A lock ends the conversation, and editing the opening post is part of the

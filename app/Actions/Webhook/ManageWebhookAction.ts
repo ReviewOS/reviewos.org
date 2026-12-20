@@ -42,7 +42,10 @@ export default new Action({
     operation: { rule: schema.enum(['create', 'update', 'delete', 'deliveries']) },
     id: { rule: schema.number() },
     url: { rule: schema.string() },
+    // Accepted only to be refused on update with a reason: a secret is
+    // generated, never chosen. `rotate_secret` asks for a new one.
     secret: { rule: schema.string() },
+    rotate_secret: { rule: schema.boolean() },
     content_type: { rule: schema.string() },
     active: { rule: schema.boolean() },
     limit: { rule: schema.number() },
@@ -150,10 +153,25 @@ export default new Action({
       if (!existing)
         return refuse(request, 'No such webhook', 404)
 
-      // The secret is only replaced when a new one is sent. An update that
-      // blanked it would silently turn signature checking off at the receiver,
-      // which is the one failure nobody would look for.
-      const secret = String(request.get('secret') ?? '')
+      /*
+       * The secret is replaced only by rotation, and rotation generates it.
+       *
+       * This used to take whatever `secret` the caller sent, so the rule the
+       * create path states - generated, never chosen - held for exactly one
+       * request: the next update could set it to `password` and the receiver
+       * would verify signatures against that. A supplied value is refused
+       * rather than ignored, because a caller who sent one believes the
+       * receiver should now use it, and silently keeping the old one would
+       * fail every delivery with no hint why.
+       *
+       * Still never blanked: an update that cleared it would quietly turn
+       * signature checking off at the receiver, which is the one failure
+       * nobody would look for.
+       */
+      if (String(request.get('secret') ?? '') !== '')
+        return refuse(request, 'A webhook secret is generated, never chosen. Send rotate_secret to replace it with a new one.', 422)
+
+      const secret = readFlag(request.get('rotate_secret')) ? crypto.randomUUID().replaceAll('-', '') : ''
 
       await db
         .updateTable('webhooks')
@@ -171,13 +189,20 @@ export default new Action({
         .where('id', '=', id)
         .execute()
 
-      return succeed(request, { id, url, events, active }, 'Webhook updated')
+      // A rotated secret is shown once, here, exactly as a new webhook's is.
+      return succeed(request, { id, url, events, active, ...(secret ? { secret } : {}) }, secret ? 'Webhook secret rotated' : 'Webhook updated')
     }
 
     // Generated rather than accepted. A secret somebody chooses is one they
     // reuse, and there is nothing a caller gains by picking it: they are told
     // it once, here, and it is the only time it leaves the server in the clear.
-    const secret = String(request.get('secret') ?? '') || crypto.randomUUID().replaceAll('-', '')
+    //
+    // This said so and then accepted one anyway - `secret` from the request
+    // won whenever it was sent, so the generator only ran for callers who left
+    // it out. A supplied value is ignored here rather than refused, because the
+    // response carries the secret actually stored, so the caller cannot be
+    // misled about it; on update, where nothing would tell them, it is refused.
+    const secret = crypto.randomUUID().replaceAll('-', '')
 
     const created = await db
       .insertInto('webhooks')

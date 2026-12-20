@@ -2,6 +2,7 @@ import { HttpError } from '@stacksjs/error-handling'
 import { Middleware } from '@stacksjs/router'
 import { ORGANIZATION_ABILITIES, canInOrganization, type OrganizationAbility } from '../Permissions'
 import { currentUser, organizationRoleOf } from '../Actions/Identity/lookup'
+import { accessTokenAllowsInOrganization } from '../Actions/Tokens/guard'
 
 /**
  * Require an ability in the organization the request names.
@@ -53,5 +54,17 @@ export default new Middleware({
 
     if (!canInOrganization(role, ability))
       throw new HttpError(403, 'Forbidden')
+
+    /*
+     * And what the credential is for, after what the person is.
+     *
+     * `currentUser` answers a fine-grained token with its owner, so without
+     * this a token carrying `issues: read` on one repository passed here with
+     * its owner's role and deleted the organization. The token's organization
+     * scopes and reach are an upper bound on the role, exactly as the
+     * repository scopes are on a repository.
+     */
+    if (!await accessTokenAllowsInOrganization(request, organizationId, ability))
+      throw new HttpError(403, 'This token does not carry the organization permission this needs')
   },
 })

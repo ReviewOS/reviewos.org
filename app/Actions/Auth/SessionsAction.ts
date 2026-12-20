@@ -7,6 +7,7 @@ import { auditFrom } from '../Git/audit'
 import { currentUser } from '../Identity/lookup'
 import { describeAgent, sessionsFor } from './sessions'
 import { currentSessionCredential } from './session'
+import { refuseAccessToken } from '../Tokens/guard'
 
 /**
  * The browsers signed in as you, and the button that ends one.
@@ -44,6 +45,12 @@ export default new Action({
   },
 
   async handle(request: RequestInstance) {
+    // An access token cannot manage the account it was issued from, whatever
+    // it carries. See `app/Actions/Tokens/guard.ts`.
+    const tokenRefusal = await refuseAccessToken(request)
+    if (tokenRefusal)
+      return tokenRefusal
+
     const user = await currentUser(request)
     if (!user)
       return response.json({ error: 'Unauthenticated' }, 401)

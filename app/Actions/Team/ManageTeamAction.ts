@@ -2,6 +2,7 @@ import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
 import { canInOrganization } from '../../Permissions'
 import { currentUser, organizationRoleOf } from '../Identity/lookup'
+import { accessTokenAllowsInOrganization } from '../Tokens/guard'
 import { coerced } from '../inputs'
 
 /** A team's URL segment, on the same rules a handle follows. */
@@ -56,6 +57,11 @@ export default new Action({
     const role = await organizationRoleOf(organizationId, actor.id)
     if (!canInOrganization(role, 'members:manage'))
       return response.json({ error: 'Forbidden' }, 403)
+
+    // The role says what the person may do; the token says what this credential
+    // may do of it. See `app/Actions/Tokens/guard.ts`.
+    if (!await accessTokenAllowsInOrganization(request, organizationId, 'teams:manage'))
+      return response.json({ error: 'This token does not carry the organization permission teams:manage needs, or does not reach this organization' }, 403)
 
     const operation = String(request.get('operation') ?? 'create').trim().toLowerCase()
 

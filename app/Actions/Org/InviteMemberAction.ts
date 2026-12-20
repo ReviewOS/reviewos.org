@@ -6,6 +6,7 @@ import { auditFrom } from '../Git/audit'
 import { currentUser, organizationRoleOf } from '../Identity/lookup'
 import { normalizeHandle } from '../Identity/handles'
 import { coerced } from '../inputs'
+import { accessTokenAllowsInOrganization, refuseOrganizationToken } from '../Tokens/guard'
 import { refuse, succeed } from '../Support/forge'
 
 /**
@@ -46,6 +47,11 @@ export default new Action({
     const actorRole = await organizationRoleOf(organizationId, actor.id)
     if (!canInOrganization(actorRole, 'members:manage'))
       return refuse(request, 'Forbidden', 403)
+
+    // The role says what the person may do; the token says what this credential
+    // may do of it. See `app/Actions/Tokens/guard.ts`.
+    if (!await accessTokenAllowsInOrganization(request, organizationId, 'members:manage'))
+      return refuseOrganizationToken(request, 'members:manage')
 
     if (role === 'owner' && actorRole !== 'owner')
       return refuse(request, 'Only an owner can appoint another owner', 403)

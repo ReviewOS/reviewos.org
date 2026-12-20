@@ -90,10 +90,13 @@ beforeAll(async () => {
     created.orgId = Number(org?.id)
 
     for (const [userId, role] of [[created.ownerId, 'owner'], [created.memberId, 'member']] as const) {
+      // Accepted: a pending invitation is not a membership, and neither its
+      // role nor its team seats grant anything.
       await db.insertInto('org_members').values({
         organization_id: created.orgId,
         user_id: userId,
         role,
+        joined_at: new Date().toISOString(),
       }).execute()
     }
 
@@ -234,7 +237,7 @@ describe('inheritance', () => {
       .returning(['id'])
       .executeTakeFirst()
 
-    await db.insertInto('org_members').values({ organization_id: created.orgId, user_id: Number(only.id), role: 'member' }).execute()
+    await db.insertInto('org_members').values({ organization_id: created.orgId, user_id: Number(only.id), role: 'member', joined_at: new Date().toISOString() }).execute()
     await db.insertInto('team_members').values({ team_id: created.parentTeamId, user_id: Number(only.id), role: 'member' }).execute()
 
     // Parent grants maintain; the child's `write` must not reach them - and it
@@ -315,5 +318,252 @@ describe('deleting a team', () => {
      * get wrong in the direction that leaves access behind.
      */
     expect(await permissionFor(created.memberId)).toBeNull()
+  })
+})
+
+/*
+ * Standing in the organization, and the grants that hang off it.
+ *
+ * `permissionOn` read `org_members.role` with no `joined_at` filter and unioned
+ * team grants with no membership check at all. So an invitation carried its
+ * role from the moment it was sent, and somebody removed from the organization
+ * kept everything their team seats reached - removal deleted the membership and
+ * left the seats. Each test here uses a fresh person, so nothing above leaks in.
+ */
+describe('standing in the organization', () => {
+  const people: number[] = []
+
+  async function person(prefix: string): Promise<number> {
+    const db = (globalThis as any).db
+    const handle = unique(prefix)
+    const row: any = await db
+      .insertInto('users')
+      .values({ name: 'Standing Person', email: `${handle}@example.com`, handle, password: 'x' })
+      .returning(['id'])
+      .executeTakeFirst()
+
+    people.push(Number(row?.id))
+    return Number(row?.id)
+  }
+
+  afterAll(async () => {
+    const db = (globalThis as any).db
+    if (!db || people.length === 0)
+      return
+
+    await db.deleteFrom('team_members').where('user_id', 'in', people).execute()
+    await db.deleteFrom('org_members').where('user_id', 'in', people).execute()
+    await db.deleteFrom('users').where('id', 'in', people).execute()
+  })
+
+  test('a pending invitation grants no organization role', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    const invited = await person('tpi')
+    await db.insertInto('org_members').values({ organization_id: created.orgId, user_id: invited, role: 'admin', joined_at: null }).execute()
+
+    const grants = await permissionOn(repository, invited)
+    expect(grants.organizationRole).toBeNull()
+    expect(await permissionFor(invited)).toBeNull()
+
+    await db.updateTable('org_members').set({ joined_at: new Date().toISOString() })
+      .where('organization_id', '=', created.orgId).where('user_id', '=', invited).execute()
+
+    expect(await permissionFor(invited)).toBe('admin')
+  })
+
+  test('a team seat is worth nothing without an accepted membership', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    const seated = await person('tps')
+    await db.deleteFrom('team_repositories').where('team_id', '=', created.otherTeamId).execute()
+    await grant(created.otherTeamId, 'write')
+    await db.insertInto('team_members').values({ team_id: created.otherTeamId, user_id: seated, role: 'member' }).execute()
+
+    // Seated, never a member: the side door `ManageTeamMemberAction` closes.
+    expect(await permissionFor(seated)).toBeNull()
+
+    // Invited and not yet accepted.
+    await db.insertInto('org_members').values({ organization_id: created.orgId, user_id: seated, role: 'member', joined_at: null }).execute()
+    expect(await permissionFor(seated)).toBeNull()
+
+    await db.updateTable('org_members').set({ joined_at: new Date().toISOString() })
+      .where('organization_id', '=', created.orgId).where('user_id', '=', seated).execute()
+    expect(await permissionFor(seated)).toBe('write')
+
+    // Removed the way removal used to work: the membership gone, the seat left.
+    await db.deleteFrom('org_members').where('organization_id', '=', created.orgId).where('user_id', '=', seated).execute()
+    expect(await permissionFor(seated)).toBeNull()
+  })
+
+  test('a required second factor withholds team grants along with the role', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    const lacking = await person('tpf')
+    await db.deleteFrom('team_repositories').where('team_id', '=', created.otherTeamId).execute()
+    await grant(created.otherTeamId, 'write')
+    await db.insertInto('org_members').values({ organization_id: created.orgId, user_id: lacking, role: 'member', joined_at: new Date().toISOString() }).execute()
+    await db.insertInto('team_members').values({ team_id: created.otherTeamId, user_id: lacking, role: 'member' }).execute()
+
+    expect(await permissionFor(lacking)).toBe('write')
+
+    await db.updateTable('organizations').set({ require_two_factor: true }).where('id', '=', created.orgId).execute()
+
+    try {
+      expect(await permissionFor(lacking)).toBeNull()
+    }
+    finally {
+      await db.updateTable('organizations').set({ require_two_factor: false }).where('id', '=', created.orgId).execute()
+    }
+  })
+})
+
+/*
+ * The endpoints that change standing, called the way the router calls them.
+ *
+ * An admin could demote or remove an owner - the only owner-specific rule was
+ * on *appointing* one - and a token scoped to reading issues acted on the
+ * organization with its owner's full role. Removal left team seats behind.
+ */
+describe('the membership endpoints', () => {
+  const people: number[] = []
+
+  async function member(prefix: string, role: 'owner' | 'admin' | 'member' | null, joined = true): Promise<number> {
+    const db = (globalThis as any).db
+    const handle = unique(prefix)
+    const row: any = await db
+      .insertInto('users')
+      .values({ name: 'Endpoint Person', email: `${handle}@example.com`, handle, password: 'x' })
+      .returning(['id'])
+      .executeTakeFirst()
+
+    const id = Number(row?.id)
+    people.push(id)
+
+    if (role) {
+      await db.insertInto('org_members').values({
+        organization_id: created.orgId,
+        user_id: id,
+        role,
+        joined_at: joined ? new Date().toISOString() : null,
+      }).execute()
+    }
+
+    return id
+  }
+
+  /** The shape an Action's handler reads, with `actorId` signed in. */
+  function as(actorId: number, values: Record<string, unknown>, token: unknown = null): any {
+    return {
+      get: (key: string) => values[key],
+      user: async () => ({ id: actorId }),
+      headers: { get: () => null },
+      __fineGrainedToken: token,
+    }
+  }
+
+  async function roleOf(userId: number): Promise<string | null> {
+    const row: any = await (globalThis as any).db
+      .selectFrom('org_members')
+      .select(['role'])
+      .where('organization_id', '=', created.orgId)
+      .where('user_id', '=', userId)
+      .executeTakeFirst()
+
+    return row ? String(row.role) : null
+  }
+
+  afterAll(async () => {
+    const db = (globalThis as any).db
+    if (!db || people.length === 0)
+      return
+
+    await db.deleteFrom('team_members').where('user_id', 'in', people).execute()
+    await db.deleteFrom('org_members').where('user_id', 'in', people).execute()
+    await db.deleteFrom('users').where('id', 'in', people).execute()
+  })
+
+  test('an admin cannot demote an owner', async () => {
+    if (!available)
+      return
+
+    const admin = await member('tea', 'admin')
+    const owner = await member('teo', 'owner')
+    const ChangeMemberRole = (await import('../../app/Actions/Org/ChangeMemberRoleAction')).default
+
+    const answer: any = await ChangeMemberRole.handle(as(admin, { organization_id: created.orgId, user_id: owner, role: 'member' }))
+
+    expect(answer.status).toBe(403)
+    expect(await roleOf(owner)).toBe('owner')
+  })
+
+  test('nor remove one', async () => {
+    if (!available)
+      return
+
+    const admin = await member('tea', 'admin')
+    const owner = await member('teo', 'owner')
+    const RemoveMember = (await import('../../app/Actions/Org/RemoveMemberAction')).default
+
+    const answer: any = await RemoveMember.handle(as(admin, { organization_id: created.orgId, user_id: owner }))
+
+    expect(answer.status).toBe(403)
+    expect(await roleOf(owner)).toBe('owner')
+  })
+
+  test('removing somebody takes their team seats with them', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    const leaving = await member('tel', 'member')
+    await db.insertInto('team_members').values({ team_id: created.otherTeamId, user_id: leaving, role: 'member' }).execute()
+    const RemoveMember = (await import('../../app/Actions/Org/RemoveMemberAction')).default
+
+    const answer: any = await RemoveMember.handle(as(created.ownerId, { organization_id: created.orgId, user_id: leaving }))
+
+    expect(answer.status).toBe(200)
+    expect(await roleOf(leaving)).toBeNull()
+
+    const seats: any[] = await db.selectFrom('team_members').select(['id']).where('user_id', '=', leaving).execute()
+    expect(seats).toHaveLength(0)
+  })
+
+  test('a pending invitee cannot be seated in a team', async () => {
+    if (!available)
+      return
+
+    const invited = await member('tei', 'member', false)
+    const ManageTeamMember = (await import('../../app/Actions/Team/ManageTeamMemberAction')).default
+
+    const answer: any = await ManageTeamMember.handle(as(created.ownerId, { team_id: created.otherTeamId, user_id: invited, role: 'member' }))
+
+    expect(answer.status).toBe(422)
+  })
+
+  test('a token for reading issues cannot remove a member, whoever owns it', async () => {
+    if (!available)
+      return
+
+    const target = await member('tet', 'member')
+    const RemoveMember = (await import('../../app/Actions/Org/RemoveMemberAction')).default
+    const narrow = {
+      tokenId: 1,
+      userId: created.ownerId,
+      grants: [{ scope: 'issues', level: 'read' }],
+      reach: { selection: 'all' },
+      limits: { pull_requests: null, comments: null, reviews: null },
+    }
+
+    const answer: any = await RemoveMember.handle(as(created.ownerId, { organization_id: created.orgId, user_id: target }, narrow))
+
+    expect(answer.status).toBe(403)
+    expect(await roleOf(target)).toBe('member')
   })
 })

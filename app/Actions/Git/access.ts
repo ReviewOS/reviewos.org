@@ -264,12 +264,26 @@ export async function permissionOn(repository: Pick<GitRepositoryRow, 'id' | 'ow
     .executeTakeFirst()
 
   let organizationRole: 'owner' | 'admin' | 'member' | null = null
+  // Whether this person may receive anything through the organization at all:
+  // an accepted member, holding any factor it requires. Teams are asked only
+  // when this is true.
+  let organizationStanding = false
   if (repository.owner_type === 'organization') {
+    /*
+     * Accepted memberships only, as `organizationRoleOf` has always read it.
+     *
+     * This query had no `joined_at` filter, so a pending invitation carried its
+     * role into every repository the organization owned from the moment it was
+     * sent: invite somebody as an admin and they could administer everything
+     * before - or without ever - accepting. `organizationRoleOf` refused that;
+     * this, the one that decides repository access, did not.
+     */
     const membership = await db
       .selectFrom('org_members')
       .select(['role'])
       .where('organization_id', '=', repository.owner_id)
       .where('user_id', '=', userId)
+      .whereNotNull('joined_at')
       .executeTakeFirst()
     organizationRole = (membership?.role as 'owner' | 'admin' | 'member' | undefined) ?? null
 
@@ -289,6 +303,8 @@ export async function permissionOn(repository: Pick<GitRepositoryRow, 'id' | 'ow
      */
     if (organizationRole)
       organizationRole = await holdsRequiredFactor(Number(repository.owner_id), userId) ? organizationRole : null
+
+    organizationStanding = organizationRole !== null
   }
 
   const user = await db.selectFrom('users').select(['is_admin']).where('id', '=', userId).executeTakeFirst()
@@ -304,8 +320,15 @@ export async function permissionOn(repository: Pick<GitRepositoryRow, 'id' | 'ow
    * Teams are scoped to the organization that owns the repository. A team
    * elsewhere cannot grant anything here, and a personal repository has no
    * organization, so it has no team grants either.
+   *
+   * **And only to somebody who stands in that organization.** Team grants were
+   * unioned with no membership check, so somebody removed from an
+   * organization kept everything their teams reached - removal deleted the
+   * membership and left the team seats - and a member withheld their role for
+   * want of a required second factor got the same access back through a team.
+   * The role and the teams are one standing, granted and withheld together.
    */
-  const teamIds = repository.owner_type === 'organization'
+  const teamIds = organizationStanding
     ? await effectiveTeamsFor(userId, Number(repository.owner_id))
     : []
 

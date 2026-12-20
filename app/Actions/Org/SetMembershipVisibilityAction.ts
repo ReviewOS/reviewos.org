@@ -4,6 +4,7 @@ import { response } from '@stacksjs/router'
 import { schema } from '@stacksjs/validation'
 import { currentUser } from '../Identity/lookup'
 import { coerced } from '../inputs'
+import { refuseAccessToken } from '../Tokens/guard'
 import { refuse, succeed } from '../Support/forge'
 
 /** Members choose whether their own accepted membership is on their profile. */
@@ -23,6 +24,13 @@ export default new Action({
     422: { description: 'An organization and a public or private visibility are required.' },
   },
   async handle(request: RequestInstance) {
+    // Joining, leaving the public list of, or founding an organization is the
+    // person's own decision, and no token scope names it. See
+    // `app/Actions/Tokens/guard.ts`.
+    const tokenRefusal = await refuseAccessToken(request)
+    if (tokenRefusal)
+      return tokenRefusal
+
     const user = await currentUser(request)
     if (!user) return refuse(request, 'Unauthenticated', 401)
     const organizationId = Number(request.get('organization_id'))

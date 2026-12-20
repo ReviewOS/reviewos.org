@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions'
 import { canInOrganization } from '../../Permissions'
 import { currentUser, organizationRoleOf } from '../Identity/lookup'
+import { accessTokenAllowsInOrganization } from './guard'
 import { tokensReaching } from './organization'
 import { coerced } from '../inputs'
 
@@ -51,6 +52,12 @@ export default new Action({
     // exists and that its token list is worth asking about.
     if (!canInOrganization(role, 'settings:manage'))
       return response.json({ error: 'No such organization' }, 404)
+
+    // A list of who holds standing credentials, and which, is an administrator's
+    // reading: a token carrying it needs the scope that names that, not merely
+    // an owner behind it. See `guard.ts`.
+    if (!await accessTokenAllowsInOrganization(request, organizationId, 'settings:manage'))
+      return response.json({ error: 'This token does not carry the organization permission settings:manage needs, or does not reach this organization' }, 403)
 
     const tokens = await tokensReaching(organizationId)
 

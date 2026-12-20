@@ -2,6 +2,7 @@ import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
 import { canInOrganization } from '../../Permissions'
 import { currentUser, organizationRoleOf } from '../Identity/lookup'
+import { accessTokenAllowsInOrganization } from '../Tokens/guard'
 import { coerced } from '../inputs'
 
 /**
@@ -52,12 +53,19 @@ export default new Action({
     const organizationRole = await organizationRoleOf(organizationId, actor.id)
 
     // Either authority is enough, and they are genuinely different people in a
-    // real organization.
+    // real organization. A maintainer still has to be a member: a seat left
+    // behind by an older removal must not keep running the team.
     const mayManageOrganization = canInOrganization(organizationRole, 'members:manage')
-    const mayManageTeam = mayManageOrganization || await isMaintainerOf(teamId, actor.id)
+    const mayManageTeam = mayManageOrganization
+      || (organizationRole !== null && await isMaintainerOf(teamId, actor.id))
 
     if (!mayManageTeam)
       return response.json({ error: 'Forbidden' }, 403)
+
+    // The role says what the person may do; the token says what this credential
+    // may do of it. See `app/Actions/Tokens/guard.ts`.
+    if (!await accessTokenAllowsInOrganization(request, organizationId, 'teams:manage'))
+      return response.json({ error: 'This token does not carry the organization permission teams:manage needs, or does not reach this organization' }, 403)
 
     const userId = Number(request.get('user_id'))
     if (!Number.isInteger(userId) || userId <= 0)
@@ -80,11 +88,15 @@ export default new Action({
     if (role !== 'member' && role !== 'maintainer')
       return response.json({ error: 'A team role is member or maintainer' }, 422)
 
+    // An accepted membership. A pending invitation is not one - see
+    // `organizationRoleOf` - and seating an invitee in a team handed them the
+    // team's repositories before they had agreed to join anything.
     const membership = await db
       .selectFrom('org_members')
       .select(['id'])
       .where('organization_id', '=', organizationId)
       .where('user_id', '=', userId)
+      .whereNotNull('joined_at')
       .executeTakeFirst()
 
     if (!membership)

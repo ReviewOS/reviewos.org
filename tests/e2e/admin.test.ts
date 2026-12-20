@@ -14,6 +14,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 const created = {
   adminId: 0,
   adminToken: '',
+  /** The administrator signed in, which is the only credential this surface takes. */
+  adminSession: '',
   personId: 0,
   personHandle: '',
   personToken: '',
@@ -30,7 +32,7 @@ function unique(prefix: string): string {
   return `${prefix}${Buffer.from(crypto.getRandomValues(new Uint8Array(5))).toString('hex')}`
 }
 
-async function admin(body: Record<string, unknown>, token = created.adminToken): Promise<{ status: number, body: any }> {
+async function admin(body: Record<string, unknown>, token = created.adminSession): Promise<{ status: number, body: any }> {
   const answer = await fetch(`http://127.0.0.1:${port}/api/instance/admin`, {
     method: 'POST',
     headers: {
@@ -88,6 +90,10 @@ beforeAll(async () => {
     const administrator = await make('adminuser', true)
     created.adminId = administrator.id
     created.adminToken = administrator.token
+
+    const { createToken } = await import('@stacksjs/auth')
+    const signedIn: any = await createToken(administrator.id, 'admin test session')
+    created.adminSession = String(signedIn?.plainTextToken ?? signedIn?.token ?? signedIn)
 
     const person = await make('adminother', false)
     created.personId = person.id
@@ -196,6 +202,21 @@ describe('the gate', () => {
      */
     for (const operation of ['stats', 'users', 'repositories', 'queue', 'promote', 'demote', 'retry-job'])
       expect((await admin({ operation }, created.personToken)).status).toBe(404)
+  }, 30_000)
+
+  test('an administrator\'s access token is refused, whatever it carries', async () => {
+    if (!available)
+      return
+
+    /*
+     * `currentActor` resolves a token to its owner, so this one - carrying no
+     * scope at all - drove the whole surface for as long as its owner was an
+     * administrator. No scope reaches instance administration, so a token gets
+     * no answer here but no. A 403 rather than the 404: whoever holds an
+     * administrator's token already knows the endpoint exists.
+     */
+    for (const operation of ['stats', 'users', 'promote', 'deprovision'])
+      expect((await admin({ operation }, created.adminToken)).status).toBe(403)
   }, 30_000)
 })
 

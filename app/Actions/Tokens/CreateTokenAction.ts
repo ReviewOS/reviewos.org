@@ -6,6 +6,7 @@ import { list } from '../inputs'
 import { refuse } from '../Support/forge'
 import { currentUser, organizationRoleOf } from '../Identity/lookup'
 import { issueAccessToken } from './issue'
+import { refuseAccessToken } from './guard'
 
 /**
  * Issue an access token.
@@ -50,6 +51,12 @@ export default new Action({
   },
 
   async handle(request: RequestInstance) {
+    // An access token cannot manage the account it was issued from, whatever
+    // it carries. See `app/Actions/Tokens/guard.ts`.
+    const tokenRefusal = await refuseAccessToken(request)
+    if (tokenRefusal)
+      return tokenRefusal
+
     const caller = await currentUser(request)
     if (!caller)
       return refuse(request, 'Unauthenticated', 401)

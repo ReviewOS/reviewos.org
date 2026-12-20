@@ -4,6 +4,7 @@ import { auditEvent } from '../../Audit/events'
 import { auditFrom } from '../Git/audit'
 import { currentUser } from '../Identity/lookup'
 import { refuse, succeed } from '../Support/forge'
+import { refuseAccessToken } from '../Tokens/guard'
 
 /**
  * Remove an SSH key.
@@ -33,6 +34,12 @@ export default new Action({
   },
 
   async handle(request: RequestInstance) {
+    // An access token cannot manage the account it was issued from, whatever
+    // it carries. See `app/Actions/Tokens/guard.ts`.
+    const tokenRefusal = await refuseAccessToken(request)
+    if (tokenRefusal)
+      return tokenRefusal
+
     const user = await currentUser(request)
     if (!user)
       return refuse(request, 'Unauthenticated', 401)

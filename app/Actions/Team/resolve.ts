@@ -118,6 +118,30 @@ export async function effectiveTeamsFor(userId: number, organizationId: number |
   if (memberships.length === 0)
     return []
 
+  /*
+   * A team seat is only worth anything to an accepted member of the
+   * organization that owns the team.
+   *
+   * Removing somebody from an organization used to leave their team seats in
+   * place, and nothing here asked whether they were still a member - so the
+   * seats kept granting. `RemoveMemberAction` now deletes them, and
+   * `permissionOn` asks for standing first; this is the same rule for every
+   * other caller, `pushActorFor` among them, so a stale row is inert wherever
+   * it is read.
+   */
+  if (organizationId) {
+    const member = await db
+      .selectFrom('org_members')
+      .select(['id'])
+      .where('organization_id', '=', organizationId)
+      .where('user_id', '=', userId)
+      .whereNotNull('joined_at')
+      .executeTakeFirst()
+
+    if (!member)
+      return []
+  }
+
   let query = db.selectFrom('teams').select(['id', 'parent_team_id'])
 
   // Scoped to the owning organization when there is one. A team in another
@@ -128,8 +152,16 @@ export async function effectiveTeamsFor(userId: number, organizationId: number |
 
   const teams: any[] = await query.execute()
 
+  // Seats in this organization's teams only. `effectiveTeams` always keeps the
+  // team somebody joined, so a seat in another organization's team would
+  // otherwise ride along into this one's permission query.
+  const here = new Set(teams.map(row => Number(row.id)))
+  const joined = memberships
+    .map(row => Number(row.team_id))
+    .filter(teamId => !organizationId || here.has(teamId))
+
   return effectiveTeams(
-    memberships.map(row => Number(row.team_id)),
+    joined,
     teams.map(row => ({ id: Number(row.id), parentTeamId: row.parent_team_id === null ? null : Number(row.parent_team_id) })),
   )
 }

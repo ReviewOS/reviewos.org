@@ -53,8 +53,21 @@ export default new Action({
     if (!issue)
       return response.json({ error: 'No such issue' }, 404)
 
+    /*
+     * The author path is a write, and is authorized as one.
+     *
+     * Only non-authors were asked for more than `repository:read`, so a token
+     * carrying `contents: read` closed and reopened its owner's issues and an
+     * archived repository took the change. An author may close what they
+     * opened because they may open it, so that is what is asked - of the person
+     * and the token both, which `can` applies.
+     */
+    if (repository.is_archived)
+      return response.json({ error: 'This repository is archived. Unarchive it to make changes.' }, 409)
+
     const isAuthor = Number(issue.author_id) === user.id
-    if (!isAuthor && !can('issue:close'))
+    const authorAbility = issue.is_pull_request ? 'pull:open' : 'issue:open'
+    if (!can('issue:close') && !(isAuthor && can(authorAbility)))
       return response.json({ error: 'Forbidden' }, 403)
 
     const result = transitionIssue(

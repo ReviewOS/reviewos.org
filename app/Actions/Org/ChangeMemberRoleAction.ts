@@ -5,6 +5,7 @@ import { canInOrganization, wouldOrphanOrganization, type OrganizationRole } fro
 import { auditFrom } from '../Git/audit'
 import { currentUser, organizationOwnerCount, organizationRoleOf } from '../Identity/lookup'
 import { coerced } from '../inputs'
+import { accessTokenAllowsInOrganization, refuseOrganizationToken } from '../Tokens/guard'
 import { refuse, succeed } from '../Support/forge'
 
 /**
@@ -46,6 +47,11 @@ export default new Action({
     if (!canInOrganization(actorRole, 'members:manage'))
       return refuse(request, 'Forbidden', 403)
 
+    // The role says what the person may do; the token says what this credential
+    // may do of it. See `app/Actions/Tokens/guard.ts`.
+    if (!await accessTokenAllowsInOrganization(request, organizationId, 'members:manage'))
+      return refuseOrganizationToken(request, 'members:manage')
+
     // Only an owner may create another owner. An admin promoting itself would
     // be a privilege escalation with extra steps.
     if (nextRole === 'owner' && actorRole !== 'owner')
@@ -54,6 +60,17 @@ export default new Action({
     const memberRole = await organizationRoleOf(organizationId, memberUserId)
     if (!memberRole)
       return refuse(request, 'Not a member of this organization', 404)
+
+    /*
+     * Only an owner may change an owner.
+     *
+     * The rule above stopped an admin *making* an owner and said nothing about
+     * unmaking one, so an admin could demote every owner but the last and run
+     * an organization they were never trusted to run. The orphan check below
+     * does not catch it, because it only protects the last owner.
+     */
+    if (memberRole === 'owner' && actorRole !== 'owner')
+      return refuse(request, 'Only an owner can change another owner\'s role', 403)
 
     const ownerCount = await organizationOwnerCount(organizationId)
     if (wouldOrphanOrganization({ memberRole, ownerCount, nextRole }))

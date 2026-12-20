@@ -43,6 +43,21 @@ export default new Action({
   },
 
   async handle(request: any) {
+    /*
+     * Never for an access token, even to list.
+     *
+     * These are the person's credentials on *other* forges, and storing one
+     * points this instance's mirroring at an upstream account; a token that
+     * could add, replace or remove them could redirect what gets imported, or
+     * plant a credential the owner never chose. No scope names this, for the
+     * same reason none names this instance's own keys. See
+     * `app/Actions/Tokens/guard.ts`.
+     */
+    const { refuseAccessToken } = await import('../Tokens/guard')
+    const tokenRefusal = await refuseAccessToken(request)
+    if (tokenRefusal)
+      return tokenRefusal
+
     const { response } = await import('@stacksjs/router')
     const { currentUser } = await import('../Identity/lookup')
     const user = await currentUser(request)

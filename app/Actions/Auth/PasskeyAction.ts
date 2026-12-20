@@ -17,6 +17,7 @@ import {
 } from './passkeys'
 import { dbTimestamp } from '../Support/sql'
 import { coerced } from '../inputs'
+import { refuseAccessToken } from '../Tokens/guard'
 
 /**
  * Registering a passkey, listing them, and removing one.
@@ -51,6 +52,12 @@ export default new Action({
   },
 
   async handle(request: RequestInstance) {
+    // An access token cannot manage the account it was issued from, whatever
+    // it carries. See `app/Actions/Tokens/guard.ts`.
+    const tokenRefusal = await refuseAccessToken(request)
+    if (tokenRefusal)
+      return tokenRefusal
+
     const user = await currentUser(request)
 
     if (!user)

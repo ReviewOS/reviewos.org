@@ -4,6 +4,7 @@ import { currentUser } from '../Identity/lookup'
 import { checkHandle, normalizeHandle } from '../Identity/handles'
 import { handleAvailable } from '../Identity/lookup'
 import { refuse } from '../Support/forge'
+import { refuseAccessToken } from '../Tokens/guard'
 
 /** What a reader may put in each field. Long enough to be useful, short enough to render. */
 const LIMITS = { name: 100, bio: 300, location: 100, website: 200 }
@@ -39,6 +40,12 @@ export default new Action({
   },
 
   async handle(request: RequestInstance) {
+    // An access token cannot manage the account it was issued from, whatever
+    // it carries. See `app/Actions/Tokens/guard.ts`.
+    const tokenRefusal = await refuseAccessToken(request)
+    if (tokenRefusal)
+      return tokenRefusal
+
     const user = await currentUser(request)
     if (!user)
       return refuse(request, 'Unauthenticated', 401)

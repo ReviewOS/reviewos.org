@@ -5,6 +5,7 @@ import { canInOrganization } from '../../Permissions'
 import { auditFrom } from '../Git/audit'
 import { currentUser, organizationRoleOf } from '../Identity/lookup'
 import { coerced } from '../inputs'
+import { accessTokenAllowsInOrganization, refuseOrganizationToken } from '../Tokens/guard'
 import { refuse, succeed } from '../Support/forge'
 
 /**
@@ -52,6 +53,11 @@ export default new Action({
 
     if (!canInOrganization(role, 'organization:delete'))
       return refuse(request, 'Forbidden', 403)
+
+    // The role says what the person may do; the token says what this credential
+    // may do of it. See `app/Actions/Tokens/guard.ts`.
+    if (!await accessTokenAllowsInOrganization(request, organizationId, 'organization:delete'))
+      return refuseOrganizationToken(request, 'organization:delete')
 
     const organization = await db
       .selectFrom('organizations')

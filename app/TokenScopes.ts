@@ -310,6 +310,33 @@ export function tokenReaches(
   }
 }
 
+/**
+ * Whether a token reaches an organization itself, before any ability is asked.
+ *
+ * `tokenAllowsInOrganization` answers what the grants permit and says nothing
+ * about *where*: on its own, a token issued for one organization with
+ * `members: write` would manage the members of every organization its owner
+ * administers. The reach is the other half, and it is narrower than the
+ * repository answer on purpose:
+ *
+ * - `all` reaches every organization its owner belongs to, which is what it
+ *   says.
+ * - `organization` reaches the one it names.
+ * - `selected` reaches no organization at all. It was issued for a list of
+ *   repositories, and "may push to these two" is not "may administer whoever
+ *   owns them" - reading it that way is the widening this file exists to stop.
+ */
+export function tokenReachesOrganization(reach: TokenReach, organizationId: number): boolean {
+  switch (reach.selection) {
+    case 'all':
+      return true
+    case 'organization':
+      return Number(reach.organizationId ?? 0) === Number(organizationId) && Number(organizationId) > 0
+    default:
+      return false
+  }
+}
+
 export type TokenState = 'active' | 'expired' | 'revoked'
 
 /**

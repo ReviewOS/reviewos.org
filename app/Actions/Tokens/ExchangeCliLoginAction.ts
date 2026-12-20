@@ -1,6 +1,8 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
-import { CLI_TOKEN_PERMISSIONS, cliTokenName, openCliGrant } from './cliLogin'
+import type { CliGrant } from './cliLogin'
+import { dbTimestamp } from '../Support/sql'
+import { CLI_REDEMPTION_PREFIX, CLI_TOKEN_PERMISSIONS, cliGrantRedemption, cliTokenName, openCliGrant } from './cliLogin'
 import { issueAccessToken } from './issue'
 
 /**
@@ -49,6 +51,12 @@ export default new Action({
     if (!owner)
       return response.json({ error: 'That account no longer exists.' }, 403)
 
+    // Spent before the token is issued, so a second exchange racing this one
+    // loses at the database rather than after both have minted. Answered
+    // exactly as an expired code is, for the reason on `openCliGrant`.
+    if (!await redeem(opened.grant))
+      return response.json({ error: 'That sign-in was not approved, or it has expired. Run `reviewos login` again.' }, 403)
+
     const issued = await issueAccessToken({
       userId: Number(owner.id),
       name: cliTokenName(opened.grant.device),
@@ -68,3 +76,39 @@ export default new Action({
     }, 201)
   },
 })
+
+/**
+ * Mark an approval spent, or report that it already was.
+ *
+ * The insert is the check: the unique `(user_id, purpose)` index refuses the
+ * second one. Any failure refuses the exchange - a sign-in that cannot be
+ * recorded as used is one that could be used twice, and running the command
+ * again costs the person a click.
+ */
+async function redeem(grant: CliGrant): Promise<boolean> {
+  const marker = cliGrantRedemption(grant)
+
+  try {
+    // This account's spent approvals that have expired since. Their codes are
+    // refused by the signature now, so the rows guard nothing and would only
+    // accumulate, one per sign-in.
+    await db
+      .deleteFrom('webauthn_challenges')
+      .where('user_id', '=', marker.user_id)
+      .where('purpose', 'like', `${CLI_REDEMPTION_PREFIX}%`)
+      .where('expires_at', '<', dbTimestamp(new Date()))
+      .execute()
+
+    await db.insertInto('webauthn_challenges').values({
+      user_id: marker.user_id,
+      purpose: marker.purpose,
+      challenge: marker.challenge,
+      expires_at: dbTimestamp(new Date(marker.expiresAtMs)),
+    }).execute()
+
+    return true
+  }
+  catch {
+    return false
+  }
+}
