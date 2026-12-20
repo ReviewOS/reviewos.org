@@ -1,4 +1,6 @@
 import { Action } from '@stacksjs/actions'
+import { serverResponse } from '@stacksjs/router'
+import { appUrl } from '../Atproto/client'
 import { dispatch, fail, RPC, type ApiCaller } from '../../Mcp/server'
 
 /**
@@ -65,7 +67,7 @@ export default new Action({
     if (Array.isArray(body)) {
       const answers = []
       for (const entry of body) {
-        const answer = await dispatch(entry, { token, call: callOwnApi(request) })
+        const answer = await dispatch(entry, { token, call: callOwnApi() })
         if (answer)
           answers.push(answer)
       }
@@ -73,7 +75,7 @@ export default new Action({
       return answers.length > 0 ? response.json(answers) : new Response(null, { status: 204 })
     }
 
-    const answer = await dispatch(body, { token, call: callOwnApi(request) })
+    const answer = await dispatch(body, { token, call: callOwnApi() })
 
     // Same rule for a lone notification: no id, no reply.
     return answer ? response.json(answer) : new Response(null, { status: 204 })
@@ -92,23 +94,22 @@ function bearerFrom(request: any): string | null {
 }
 
 /**
- * Call this instance's own API.
+ * Call this instance's own API, in-process.
  *
- * The origin comes from the incoming request rather than from configuration,
- * so an instance behind a proxy, on a custom port, or under a path prefix
- * reaches itself without being told where it lives. The alternative -
- * `http://localhost:3000` - is right until the first deployment that is not
- * that, and then it is wrong in a way that only shows up in production.
+ * It used to `fetch` an origin taken from the incoming request, and Bun builds
+ * `request.url` from the `Host` header - so a request with `Host` set to any
+ * address made this server send the caller's bearer token there, and fetch
+ * whatever answered (SSRF). Nothing is dialled now: the request is handed to
+ * the router through `serverResponse`, the entry point the server itself uses,
+ * on the configured public address.
  */
-function callOwnApi(request: any): ApiCaller {
-  const origin = originOf(request)
-
+function callOwnApi(): ApiCaller {
   return async ({ method, path, query, body, token }) => {
-    const url = new URL(path, origin)
+    const url = new URL(path, appUrl())
     for (const [key, value] of Object.entries(query))
       url.searchParams.set(key, value)
 
-    const answer = await fetch(url, {
+    const answer = await serverResponse(new Request(url, {
       method,
       headers: {
         'Authorization': `Bearer ${token}`,
@@ -119,7 +120,7 @@ function callOwnApi(request: any): ApiCaller {
         'Accept': 'application/json',
       },
       ...(method === 'POST' ? { body: JSON.stringify(body) } : {}),
-    })
+    }))
 
     const text = await answer.text()
 
@@ -134,18 +135,5 @@ function callOwnApi(request: any): ApiCaller {
     }
 
     return { status: answer.status, body: parsed }
-  }
-}
-
-function originOf(request: any): string {
-  const raw = String(request.url ?? '')
-
-  try {
-    return new URL(raw).origin
-  }
-  catch {
-    const host = String(request.header?.('host') ?? request.headers?.get?.('host') ?? 'localhost')
-
-    return `http://${host}`
   }
 }

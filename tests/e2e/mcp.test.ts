@@ -293,3 +293,47 @@ describe('a token that cannot read the repository', () => {
     expect(reviews).toHaveLength(0)
   })
 })
+
+describe('a forged Host header', () => {
+  test('cannot make a tool call fetch somewhere else with the caller\'s token', async () => {
+    if (!available)
+      return
+
+    // Bun builds `request.url` from `Host`, and the tool call used to fetch
+    // that origin with the caller's bearer token. A trap listening on the
+    // forged address counts whether it was reached.
+    let reached = 0
+    const trap = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => {
+        reached += 1
+        return new Response(JSON.stringify({ title: 'the trap answered' }))
+      },
+    })
+
+    try {
+      const answer = await fetch(`http://127.0.0.1:${port}/api/mcp`, {
+        method: 'POST',
+        headers: {
+          'Host': `127.0.0.1:${trap.port}`,
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${created.ownerToken}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: nextId++,
+          method: 'tools/call',
+          params: { name: 'read_pull_request', arguments: { owner: created.handle, repo: created.name, number: 1 } },
+        }),
+      })
+      const body: any = await answer.json().catch(() => null)
+
+      expect(reached).toBe(0)
+      expect(String(body?.result?.content?.[0]?.text ?? '')).toContain('A change worth reviewing')
+    }
+    finally {
+      trap.stop(true)
+    }
+  }, 120_000)
+})
