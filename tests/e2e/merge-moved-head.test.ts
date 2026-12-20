@@ -115,10 +115,12 @@ afterAll(async () => {
 
   if (created.repositoryId) {
     await quietly(() => db.deleteFrom('issues').where('repository_id', '=', created.repositoryId).execute())
+    await quietly(() => db.updateTable('pull_requests').set({ stack_parent_id: null }).where('repository_id', '=', created.repositoryId).execute())
     await quietly(() => db.deleteFrom('pull_requests').where('repository_id', '=', created.repositoryId).execute())
     // The push job and the merge write these, and each one holds the repository.
     await quietly(() => db.deleteFrom('repository_contributors').where('repository_id', '=', created.repositoryId).execute())
     await quietly(() => db.deleteFrom('activity_events').where('repository_id', '=', created.repositoryId).execute())
+    await quietly(() => db.deleteFrom('protected_branches').where('repository_id', '=', created.repositoryId).execute())
     await quietly(() => db.deleteFrom('repositories').where('id', '=', created.repositoryId).execute())
   }
   if (created.ownerId) {
@@ -212,5 +214,69 @@ describe('merging a pull request whose branch has moved', () => {
         await db.deleteFrom('pull_requests').where('id', '=', id).execute()
       await db.deleteFrom('users').where('id', '=', Number(author.id)).execute()
     }
+  }, 30_000)
+
+  /** Open a pull request from a new branch off main, against `base`. */
+  async function openOn(branch: string, base: string, number: number): Promise<number> {
+    await git(created.work, 'checkout', '-q', '-B', branch, base === 'main' ? 'main' : base)
+    await git(created.work, 'fetch', '-q', created.bare, 'main:main-latest').catch(() => '')
+    const head = await commit(`${branch}.txt`, `${branch}\n`)
+    await git(created.work, 'push', '-q', '-f', created.bare, `${branch}:${branch}`)
+    const baseSha = await git(created.bare, 'rev-parse', `refs/heads/${base}`)
+    const pr: any = await (globalThis as any).db.insertInto('pull_requests').values({
+      repository_id: created.repositoryId, number, title: `On ${branch}`, author_id: created.ownerId, state: 'open',
+      head_branch: branch, head_sha: head, base_branch: base, base_sha: baseSha, draft: false, mergeable_state: 'clean',
+    }).returning(['id']).executeTakeFirst()
+    return Number(pr.id)
+  }
+
+  async function mergeNumber(number: number): Promise<number> {
+    const answer = await fetch(`http://127.0.0.1:${port}/api/repos/pulls/merge`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${created.token}`, 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify({ owner: created.handle, repo: created.name, number, strategy: 'merge' }),
+    })
+    return answer.status
+  }
+
+  async function branchExists(branch: string): Promise<boolean> {
+    try {
+      await git(created.bare, 'rev-parse', '--verify', `refs/heads/${branch}`)
+      return true
+    }
+    catch {
+      return false
+    }
+  }
+
+  /*
+   * Delete on merge used to look only at whether the head was the default
+   * branch or had other pull requests from it. A rule saying the branch may
+   * not be deleted, and a pull request proposed against it, were both ignored.
+   */
+  test('delete on merge keeps a head branch its rule protects', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    await db.updateTable('repositories').set({ delete_branch_on_merge: true }).where('id', '=', created.repositoryId).execute()
+    await git(created.work, 'fetch', '-q', created.bare, '+refs/heads/main:refs/heads/main')
+    await openOn('release-1', 'main', 3)
+    await db.insertInto('protected_branches').values({ repository_id: created.repositoryId, pattern: 'release-*', required_approvals: 0, required_checks: '[]', allow_deletion: false }).execute()
+
+    expect(await mergeNumber(3)).toBeLessThan(300)
+    expect(await branchExists('release-1')).toBe(true)
+  }, 30_000)
+
+  test('and keeps a head branch another pull request is proposed against', async () => {
+    if (!available)
+      return
+
+    await git(created.work, 'fetch', '-q', created.bare, '+refs/heads/main:refs/heads/main')
+    await openOn('feature-base', 'main', 4)
+    await openOn('feature-top', 'feature-base', 5)
+
+    expect(await mergeNumber(4)).toBeLessThan(300)
+    expect(await branchExists('feature-base')).toBe(true)
   }, 30_000)
 })

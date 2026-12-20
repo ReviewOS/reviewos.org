@@ -291,6 +291,10 @@ describe('mayDeleteHeadBranch', () => {
   test('keeps a branch another open pull request is built on', () => {
     expect(mayDeleteHeadBranch({ ...base, openPullRequestsOnHead: 1 })).toBe(false)
   })
+
+  test('keeps a branch a rule says may not be deleted', () => {
+    expect(mayDeleteHeadBranch({ ...base, headIsProtected: true })).toBe(false)
+  })
 })
 
 /**

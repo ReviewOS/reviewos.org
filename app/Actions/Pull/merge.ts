@@ -429,6 +429,14 @@ export function mayDeleteHeadBranch(input: {
   headIsDefaultBranch: boolean
   headIsFork: boolean
   openPullRequestsOnHead: number
+  /**
+   * Whether a branch rule covering the head forbids deleting it.
+   *
+   * Optional so a caller that predates it keeps its answer, but the merge
+   * passes it: a protected `release/1.x` merged into `main` with delete on
+   * merge used to go, rule or no rule.
+   */
+  headIsProtected?: boolean
 }): boolean {
   if (!input.deleteOnMerge)
     return false
@@ -438,6 +446,9 @@ export function mayDeleteHeadBranch(input: {
 
   // A fork's branch belongs to its owner.
   if (input.headIsFork)
+    return false
+
+  if (input.headIsProtected)
     return false
 
   return input.openPullRequestsOnHead === 0

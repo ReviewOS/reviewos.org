@@ -18,7 +18,8 @@ import { reviewersWithAuthority } from './reviewAuthority'
 import { pushActorFor } from '../Git/access'
 import { auditEvent } from '../../Audit/events'
 import { auditFrom } from '../Git/audit'
-import { isNotFalse } from '../Support/sql'
+import { isNotFalse, isTrue } from '../Support/sql'
+import { rulesFor } from '../Git/protection'
 import { refuse } from '../Support/forge'
 
 /**
@@ -451,6 +452,26 @@ export default new Action({
       .where('id', '!=', Number(pullRequest.id))
       .executeTakeFirst()
 
+    /*
+     * And the ones proposed *against* it that the retarget below will not
+     * move. Those stacked on this pull request are retargeted; one opened
+     * against this branch before this pull request existed has no stack parent,
+     * so deleting the branch left it with a base that no longer exists and a
+     * merge that answered "base branch no longer exists" forever.
+     */
+    const basedOnHead: any[] = await db
+      .selectFrom('pull_requests')
+      .select(['id', 'stack_parent_id'])
+      .where('repository_id', '=', repository.id)
+      .where('base_branch', '=', head)
+      .where('state', '=', 'open')
+      .execute()
+    const builtOnHead = basedOnHead.filter(row => Number(row.stack_parent_id ?? 0) !== Number(pullRequest.id)).length
+
+    // The head branch's own rules, which say whether it may be deleted at all.
+    const headRules = await db.selectFrom('protected_branches').selectAll().where('repository_id', '=', repository.id).execute()
+    const headIsProtected = rulesFor(headRules as any[], head).some((rule: any) => !isTrue(rule.allow_deletion))
+
     let deletedBranch = false
     const mayDelete = head !== '' && mayDeleteHeadBranch({
       deleteOnMerge: Boolean((repository as any).delete_branch_on_merge),
@@ -459,7 +480,8 @@ export default new Action({
       // always in this repository. Named rather than assumed, so the day forks
       // arrive this reads as a thing to revisit rather than as a silent bug.
       headIsFork: false,
-      openPullRequestsOnHead: Number(stillOnHead?.count ?? 0),
+      openPullRequestsOnHead: Number(stillOnHead?.count ?? 0) + builtOnHead,
+      headIsProtected,
     })
 
     if (mayDelete) {
