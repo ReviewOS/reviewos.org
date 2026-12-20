@@ -230,6 +230,16 @@ How many committed entries to keep behind the newest checkpoint.
 
 *No direct reader found in `app/`, `routes/` or `resources/`. Check `config/` and framework readers.*
 
+### `GIT_SSH_IDLE_TIMEOUT_MS`
+
+Default: `600000`, and the line is commented out.
+
+An SSH git session with no traffic either way for this long is closed and its
+git process stopped, so idle connections cannot hold every transfer slot.
+Ten minutes by default.
+
+Read by `app/Actions/Git/ssh.ts`.
+
 ## Database
 
 ### `DB_CONNECTION`
@@ -1824,14 +1834,6 @@ writing objects into somebody else's directory.
 - `LOGNAME`
 - `PATH`
 - `USER`
-
-## Read but not declared
-
-These are read by the application and absent from `.env.example`, which means the only way to
-find them is to read the source. That is the same as undocumented, so the list is here rather
-than nowhere - and the fix is a line in `.env.example`, not a line here.
-
-- `GIT_SSH_IDLE_TIMEOUT_MS`, read by `app/Actions/Git/ssh.ts`
 
 ## Set where the work runs, not on the instance
 
