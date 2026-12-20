@@ -179,3 +179,50 @@ describe('codeSpans', () => {
     expect(codeSpans('just words here')).toEqual([])
   })
 })
+
+/**
+ * Every body and comment is scanned on write, so a scan that is quadratic in
+ * some shape of input is a way for one request to hold a worker for minutes.
+ * The old issue pattern took over twenty seconds on the first of these. The
+ * bound here is loose on purpose: linear work finishes in milliseconds, and the
+ * regression this guards against is measured in seconds.
+ */
+describe('hostile input', () => {
+  const scanAll = (text: string): number => {
+    const started = performance.now()
+    issueReferences(text)
+    closingReferences(text)
+    userReferences(text)
+    commitReferences(text)
+
+    return performance.now() - started
+  }
+
+  test('a 200KB run of word characters with no reference', () => {
+    expect(scanAll('a'.repeat(200_000))).toBeLessThan(1000)
+  })
+
+  test('a 200KB URL holding a reference every two characters', () => {
+    const text = `https://example.com/${'#1'.repeat(100_000)}`
+
+    expect(scanAll(text)).toBeLessThan(1000)
+    expect(issueReferences(text)).toEqual([])
+  })
+
+  test('a closing keyword followed by 200KB of whitespace', () => {
+    expect(scanAll(`fixes${' '.repeat(200_000)}x`)).toBeLessThan(1000)
+  })
+
+  test('thousands of inline code spans and references together', () => {
+    const text = '`a` #1 '.repeat(30_000)
+
+    expect(scanAll(text)).toBeLessThan(1000)
+    expect(issueReferences(text)).toHaveLength(30_000)
+  })
+
+  test('a name run before the hash still reads as owner and repository', () => {
+    expect(issueReferences(`${'x'.repeat(50_000)} acme/forge#3`)).toEqual([
+      { owner: 'acme', repository: 'forge', number: 3 },
+    ])
+  })
+})

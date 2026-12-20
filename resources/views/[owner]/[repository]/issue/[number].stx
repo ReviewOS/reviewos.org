@@ -186,6 +186,7 @@ const { opening, items: conversation, pagination: conversationPagination, commen
           createdAt: String(issue.created_at ?? ''),
           authorHandle,
           externalAuthor,
+          authorId: issue.author_id ? Number(issue.author_id) : null,
         },
         locked: Boolean(issue.locked),
       },
@@ -199,6 +200,9 @@ const { opening, items: conversation, pagination: conversationPagination, commen
         comment: search.conversation_comment,
         reactionAction,
         taskAction,
+        tasks: repoAccess
+          ? { editAny: repoAccess.can('issue:edit-any'), opening: repoAccess.can('issue:open'), comment: repoAccess.can('issue:comment') }
+          : undefined,
       },
     )
   : { opening: {}, items: [], pagination: null, commentCount: 0 }

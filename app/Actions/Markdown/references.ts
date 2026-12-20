@@ -96,36 +96,116 @@ export function codeSpans(text: string): Array<[number, number]> {
   if (fenceMarker !== null)
     spans.push([fenceStart, text.length])
 
+  // The fences are already in order and do not overlap, so whether an inline
+  // span sits inside one is a binary search. It was `spans.some(...)` per
+  // match, which is fences times backticks - quadratic in a body made of both.
+  const fences = spans.slice()
   const inline = /`+[^`\n]*`+/g
   for (const match of text.matchAll(inline)) {
     const start = match.index!
-    if (!spans.some(([from, to]) => start >= from && start < to))
+    if (!within(fences, start))
       spans.push([start, start + match[0].length])
   }
 
-  return spans
+  return spans.sort((a, b) => a[0] - b[0])
 }
 
 /**
- * Whether the whitespace-delimited token containing `index` is a URL.
+ * Whether `index` falls inside one of these ranges.
+ *
+ * The ranges are sorted by start and do not overlap, which every caller here
+ * guarantees, so this is a binary search rather than a walk.
+ */
+function within(ranges: ReadonlyArray<readonly [number, number]>, index: number): boolean {
+  let low = 0
+  let high = ranges.length - 1
+
+  while (low <= high) {
+    const middle = (low + high) >> 1
+    const [from, to] = ranges[middle]!
+
+    if (index < from)
+      high = middle - 1
+    else if (index >= to)
+      low = middle + 1
+    else
+      return true
+  }
+
+  return false
+}
+
+/**
+ * The whitespace-delimited tokens of a text that are URLs.
  *
  * `https://example.com/page#12` is an anchor and `owner/repo#12` is a
  * reference, and they are the same shape once the scheme is out of view.
+ *
+ * Computed once per text. The check used to walk outwards from every match to
+ * find the token around it, so a single long token holding a thousand `#1`s
+ * was walked a thousand times - quadratic in exactly the input somebody
+ * hostile would choose.
  */
-function inUrl(text: string, index: number): boolean {
-  let start = index
-  while (start > 0 && !/\s/.test(text[start - 1]!))
-    start -= 1
+function urlTokens(text: string): Array<[number, number]> {
+  const tokens: Array<[number, number]> = []
 
-  let end = index
-  while (end < text.length && !/\s/.test(text[end]!))
-    end += 1
+  for (const match of text.matchAll(/\S+/g)) {
+    if (match[0].includes('://'))
+      tokens.push([match.index!, match.index! + match[0].length])
+  }
 
-  return text.slice(start, end).includes('://')
+  return tokens
 }
 
-function inCode(spans: Array<[number, number]>, index: number): boolean {
-  return spans.some(([from, to]) => index >= from && index < to)
+/** Characters an owner or repository name may contain after its first. */
+function isNameCharacter(character: string | undefined): boolean {
+  return character !== undefined && /[\w.-]/.test(character)
+}
+
+function isAlphanumeric(character: string | undefined): boolean {
+  return character !== undefined && /[A-Za-z0-9]/.test(character)
+}
+
+/**
+ * The `owner/repo` written immediately before the `#` at `hash`, if any.
+ *
+ * Read backwards from the `#` rather than forwards from wherever a name might
+ * begin. The forwards pattern - an optional `owner/repo` group in front of
+ * `#(\d+)` - is what the regex engine had to retry from every position in a
+ * run of word characters, each attempt scanning to the end of the run, so a
+ * long word with no `#` in it cost the square of its length. Anchored on the
+ * `#`, every character is looked at a bounded number of times.
+ *
+ * `floor` is where the previous reference ended. A name cannot reach back into
+ * text that already belonged to another reference, which is the same rule the
+ * global regex enforced by resuming its search after each match.
+ */
+function prefixBefore(text: string, hash: number, floor: number): { start: number, owner: string, repository: string } | null {
+  let repositoryStart = hash
+  while (repositoryStart > floor && isNameCharacter(text[repositoryStart - 1]))
+    repositoryStart -= 1
+
+  const slash = repositoryStart - 1
+  if (repositoryStart === hash || slash < floor || text[slash] !== '/' || !isAlphanumeric(text[repositoryStart]))
+    return null
+
+  let ownerStart = slash
+  while (ownerStart > floor && isNameCharacter(text[ownerStart - 1]))
+    ownerStart -= 1
+
+  // A name starts with a letter or digit, so a run like `_.acme` names `acme`:
+  // the leftmost start the old pattern would have accepted.
+  while (ownerStart < slash && !isAlphanumeric(text[ownerStart]))
+    ownerStart += 1
+
+  if (ownerStart === slash)
+    return null
+
+  return {
+    start: ownerStart,
+    owner: text.slice(ownerStart, slash),
+    repository: text.slice(repositoryStart, hash),
+  }
 }
 
 /**
@@ -136,33 +216,39 @@ function inCode(spans: Array<[number, number]>, index: number): boolean {
  */
 export function scanIssueReferences(text: string): Array<Located<IssueReference>> {
   const spans = codeSpans(text)
+  const urls = urlTokens(text)
   const found: Array<Located<IssueReference>> = []
-  const pattern = /(?:([A-Za-z0-9][\w.-]*)\/([A-Za-z0-9][\w.-]*))?#(\d+)\b/g
+  let floor = 0
 
-  for (const match of text.matchAll(pattern)) {
-    const index = match.index!
+  for (const match of text.matchAll(/#(\d+)\b/g)) {
+    const hash = match.index!
+    const end = hash + match[0].length
+    const prefix = prefixBefore(text, hash, floor)
+    floor = end
 
-    if (inCode(spans, index) || inUrl(text, index))
+    const index = prefix ? prefix.start : hash
+
+    if (within(spans, index) || within(urls, index))
       continue
 
     const before = index > 0 ? text[index - 1]! : ''
     // Only skip when the character before the `#` itself is a word character
     // and there is no owner/repo prefix.
-    if (!match[1] && /[\w]/.test(before))
+    if (!prefix && /\w/.test(before))
       continue
 
-    const number = Number(match[3])
+    const number = Number(match[1])
     if (number === 0)
       continue
 
     found.push({
       value: {
-        owner: match[1] ?? null,
-        repository: match[2] ?? null,
+        owner: prefix?.owner ?? null,
+        repository: prefix?.repository ?? null,
         number,
       },
       index,
-      length: match[0].length,
+      length: end - index,
     })
   }
 
@@ -182,7 +268,7 @@ export function scanUserReferences(text: string): Array<Located<UserReference>> 
   for (const match of text.matchAll(pattern)) {
     const index = match.index!
 
-    if (inCode(spans, index))
+    if (within(spans, index))
       continue
 
     // `user@example.com` is an email address, not a mention.
@@ -212,7 +298,7 @@ export function scanCommitReferences(text: string): Array<Located<string>> {
   const pattern = /\b([0-9a-f]{7,40})\b/g
 
   for (const match of text.matchAll(pattern)) {
-    if (inCode(spans, match.index!))
+    if (within(spans, match.index!))
       continue
 
     // A run of decimal digits is a number, not a SHA.
@@ -238,15 +324,20 @@ export function commitReferences(text: string): string[] {
  */
 export function closingReferences(text: string): ClosingReference[] {
   const spans = codeSpans(text)
+  const urls = urlTokens(text)
   const found: ClosingReference[] = []
   const keywords = CLOSING_KEYWORDS.join('|')
+  // `(?:\s*:)?\s+` rather than `\s*:?\s+`. They accept the same text, but the
+  // second gives a run of spaces two quantifiers to share, and the engine tries
+  // every way of splitting it before giving up: a keyword followed by a long
+  // run of whitespace and no `#` cost the square of the run.
   const pattern = new RegExp(
-    `\\b(${keywords})\\b\\s*:?\\s+(?:([A-Za-z0-9][\\w.-]*)\\/([A-Za-z0-9][\\w.-]*))?#(\\d+)\\b`,
+    `\\b(${keywords})\\b(?:\\s*:)?\\s+(?:([A-Za-z0-9][\\w.-]*)\\/([A-Za-z0-9][\\w.-]*))?#(\\d+)\\b`,
     'gi',
   )
 
   for (const match of text.matchAll(pattern)) {
-    if (inCode(spans, match.index!) || inUrl(text, match.index!))
+    if (within(spans, match.index!) || within(urls, match.index!))
       continue
 
     const number = Number(match[4])

@@ -320,3 +320,22 @@ One pipeline, used by issues, pull requests, reviews, releases, and repository f
       a recount could not change the answer.
 
 - [x] Bound discussion rendering to fifty chronologically ordered comments and timeline entries per page; preserve reaction pickers and new-comment return links, and skip discussion work on other pull request tabs.
+
+## Audit, December 2026
+
+- [x] **An @-mention notified people who could not read the repository**, with the title and an
+  excerpt of a private issue, and subscribed them to it. Recipients are checked for read access
+  when the notification is sent, mentions are capped at fifty, and an explicit unsubscribe beats a
+  mention.
+- [x] **Reference scanning was quadratic**: a 200 KB comment of words took 22 seconds of the
+  request. It anchors on `#\d+` now and takes about a millisecond; bodies are capped at 64 KB.
+- [x] **A self-closing tag in comment HTML swallowed the rest of the comment** into the element.
+- [x] **Ticking a task could tick the wrong one**, because the toggler counted checkboxes its own
+  way and the renderer numbered nested lists innermost first. Both use the renderer's parser and
+  document order.
+- [x] **Anybody who could comment could tick anybody's tasks**, closed issues and archived
+  repositories included. The author or a maintainer may, and only they are shown the checkbox.
+- [x] **Two label or assignee saves at once lost one of them**; each runs in a transaction on the
+  issue row, with input deduplicated.
+- [x] **Filtering the issue list by a popular label bound every matching id** into the query. It is
+  an `EXISTS` subquery.

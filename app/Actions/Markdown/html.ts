@@ -524,8 +524,21 @@ export function createHtmlWriter(resolve?: ReferenceResolver): HtmlWriter {
 
           // `<br/>` is how half the world writes it, and an author closing an
           // element inline meant it to be closed.
-          if (!empty && !token.selfClosing)
+          //
+          // **Closed here, not merely left off the stack.** HTML has no
+          // self-closing syntax for a non-void element: a browser reads
+          // `<a href="x"/>` and `<div/>` as open tags and ignores the slash. So
+          // emitting the open tag while not tracking it left an element nothing
+          // would ever close, and it ran past the end of the markdown container
+          // into the page around it - the one thing this writer exists to stop.
+          // The author meant it empty, so it is written empty.
+          if (!empty && token.selfClosing) {
+            if (built.kind === 'tag')
+              out += `</${token.name}>`
+          }
+          else if (!empty) {
             open.push({ name: token.name, elided: built.kind === 'elide' })
+          }
 
           continue
         }

@@ -21,7 +21,7 @@ import type { SubscriptionReason } from './definitions'
 
 import type { EventSubject, NotificationEvent } from './definitions'
 import { dispatch } from '@stacksjs/events'
-import { subscribe } from './recipients'
+import { MENTION_LIMIT, readersAmong, repositoryForAccess, subscribe } from './recipients'
 
 /**
  * The events only programs hear.
@@ -49,6 +49,14 @@ export type ProgramEvent =
 export interface EmitOptions extends EventSubject {
   /** People to reach whatever they are subscribed to. A requested reviewer. */
   addressed?: number[]
+  /** People just assigned. Reached directly, and subscribed as `assigned`. */
+  assigned?: number[]
+  /**
+   * People `@mentioned` in what was just written. Reached unless they opted
+   * out of the thread or ignore the repository, and subscribed as `mentioned`.
+   * At most `MENTION_LIMIT` of them.
+   */
+  mentioned?: number[]
   /**
    * Subscribe the actor to what they just touched.
    *
@@ -72,26 +80,69 @@ export async function notify(event: NotificationEvent, options: EmitOptions): Pr
       })
     }
 
-    // Anybody addressed directly is subscribed too, so the next event on the
-    // thread reaches them without being addressed again. A reviewer asked once
-    // should hear about the reply to their own comment.
-    for (const userId of options.addressed ?? []) {
-      await subscribe({
-        userId,
-        subjectType: options.subjectType,
-        subjectId: options.subjectId,
-        reason: 'review_requested',
-      })
+    /*
+     * Anybody addressed directly is subscribed too, so the next event on the
+     * thread reaches them without being addressed again. A reviewer asked once
+     * should hear about the reply to their own comment.
+     *
+     * **Only people who can read the repository.** A mention is whatever handle
+     * the author typed, so every `@name` in a private issue used to become a
+     * permanent subscription for that person - recorded as a review request,
+     * which it was not - and a notification carrying the issue's title.
+     * Each kind is subscribed under its own reason, because the reason is the
+     * sentence the reader is shown and acts on when they want less of it.
+     */
+    const mentioned = unique(options.mentioned, options.actorId).slice(0, MENTION_LIMIT)
+    const assigned = unique(options.assigned, options.actorId)
+    const addressed = unique(options.addressed, options.actorId)
+
+    const everyone = [...mentioned, ...assigned, ...addressed]
+    const readers = everyone.length > 0
+      ? await readersAmong(await repositoryForAccess(options.subjectType === 'repository' ? options.subjectId : options.repositoryId), everyone)
+      : new Set<number>()
+
+    const direct: Array<[number[], SubscriptionReason]> = [
+      [addressed, 'review_requested'],
+      [assigned, 'assigned'],
+      [mentioned, 'mentioned'],
+    ]
+
+    for (const [people, reason] of direct) {
+      for (const userId of people.filter(id => readers.has(id))) {
+        // `subscribe` never overwrites, so somebody who unsubscribed from the
+        // thread stays unsubscribed however often they are mentioned in it.
+        await subscribe({
+          userId,
+          subjectType: options.subjectType,
+          subjectId: options.subjectId,
+          reason,
+        })
+      }
+    }
+
+    // The payload carries the filtered lists. The listener checks access again
+    // anyway, because that is the rule's home, but nothing downstream - the
+    // webhook listener included - should be handed the ids of strangers.
+    const payload: EmitOptions = {
+      ...options,
+      addressed: addressed.filter(id => readers.has(id)),
+      assigned: assigned.filter(id => readers.has(id)),
+      mentioned: mentioned.filter(id => readers.has(id)),
     }
 
     // The event name travels in the payload as well as being the channel. The
     // listener needs it to pick a sentence, and the two event libraries in play
     // disagree about whether a handler is told which event fired.
-    dispatch(event, { ...options, event })
+    dispatch(event, { ...payload, event })
   }
   catch (error) {
     console.error(`[notify] ${event} could not be emitted:`, error)
   }
+}
+
+/** Positive integer ids, once each, without the actor. */
+function unique(ids: readonly number[] | undefined, actorId: number): number[] {
+  return [...new Set((ids ?? []).map(Number))].filter(id => Number.isInteger(id) && id > 0 && id !== actorId)
 }
 
 /**

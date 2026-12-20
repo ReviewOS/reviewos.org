@@ -25,6 +25,7 @@ import { neutralizeTemplateSyntax } from '@stacksjs/stx/template-syntax-escape'
 import { highlightLines } from '../Browse/highlight'
 import { scanEmoji } from './emoji'
 import { createHtmlWriter } from './html'
+import { PARSER_OPTIONS, withoutMarkerCharacters } from './parser'
 import { scanCommitReferences, scanIssueReferences, scanUserReferences } from './references'
 import { resolveRepositoryReference } from './urls'
 
@@ -84,28 +85,6 @@ const DEFAULT_HEADING_PREFIX = 'user-content-'
 
 /** Schemes a link may use. Everything else renders as plain text. */
 const SAFE_SCHEMES = new Set(['http', 'https', 'mailto'])
-
-/**
- * Parser options.
- *
- * Raw HTML is left enabled, which sounds like the dangerous choice and is the
- * safe one here. md4c does not emit raw HTML as markup: it splits a run at
- * every tag boundary and hands each tag to the `text` callback as its own run,
- * so a tag reaches this file as a *string* that nothing has decided about yet.
- * `createHtmlWriter` is what decides, and disabling the parser options would
- * only mean the same strings arrived glued to their neighbours and unlabelled.
- *
- * The rest is GitHub-flavoured markdown as people expect to write it.
- */
-const PARSER_OPTIONS = {
-  noHtmlBlocks: false,
-  noHtmlSpans: false,
-  tables: true,
-  strikethrough: true,
-  tasklists: true,
-  autolinks: true,
-  headings: { ids: true },
-} as const
 
 /** Bare no-arg STX block directives that `neutralizeTemplateSyntax` does not yet catch. */
 const BARE_STX_DIRECTIVE = /@(?=(?:auth|guest|production|development|staging|testing|once|verbatim|raw|csrf)(?![a-z]))/g
@@ -390,6 +369,18 @@ function blockMarker(index: number): string {
 }
 
 /**
+ * Where a task item's checkbox goes, carrying its state until it is numbered.
+ *
+ * Safe for the same reason as the two above: the characters are stripped from
+ * the input, so a body cannot forge one.
+ */
+const TASK_MARKER = /\u0005([01])\u0006/g
+
+function taskMarker(checked: boolean): string {
+  return `\u0005${checked ? '1' : '0'}\u0006`
+}
+
+/**
  * Render markdown to HTML that is safe to place in a page.
  *
  * The return value is trusted output and is meant to be emitted raw
@@ -403,13 +394,9 @@ export function renderMarkdown(source: string, context: MarkdownContext = {}): s
   const prefix = context.headingIdPrefix ?? DEFAULT_HEADING_PREFIX
 
   // NUL is dropped because browsers treat it inconsistently inside markup, and
-  // the marker characters because otherwise a body could forge a marker.
-  const input = source
-    .replaceAll('\0', '')
-    .replaceAll('\u0001', '')
-    .replaceAll('\u0002', '')
-    .replaceAll('\u0003', '')
-    .replaceAll('\u0004', '')
+  // the marker characters because otherwise a body could forge a marker. The
+  // task toggler strips the same set, so it parses the same document.
+  const input = withoutMarkerCharacters(source)
 
   const runs: string[] = []
   const park = (value: string): string => `\u0001${runs.push(value) - 1}\u0002`
@@ -472,10 +459,6 @@ export function renderMarkdown(source: string, context: MarkdownContext = {}): s
   /** Text as written, unescaped, for a caller that will escape it itself. */
   const raw = (children: string): string => resolve(children, run => run)
 
-  // Counted across the whole render so a checkbox's index matches the position
-  // `taskItems` gives the same item in the source.
-  let taskIndex = 0
-
   const html = Bun.markdown.render(input, {
     text: park,
 
@@ -533,17 +516,15 @@ export function renderMarkdown(source: string, context: MarkdownContext = {}): s
       if (typeof meta.checked !== 'boolean')
         return `<li>${children}</li>`
 
-      const checked = meta.checked ? ' checked' : ''
-      // Counted in the order the parser emits them, which is source order, so
-      // the index means the same item here and in `taskItems`. Ticking one
-      // sends this number back; anything that made the two disagree would tick
-      // the wrong box.
-      const index = taskIndex++
-
-      if (!context.taskForm)
-        return `<li class="task-item"><input type="checkbox" disabled${checked}>${children}</li>`
-
-      return `<li class="task-item">${taskButton(context.taskForm, index, meta.checked)}${children}</li>`
+      // A stand-in for the checkbox, numbered once the whole tree is built.
+      //
+      // Not numbered here. The parser calls this on the way *out* of an item,
+      // so a nested item finishes before the item containing it, and a counter
+      // here numbered `- [ ] outer` / `  - [ ] inner` as 1 and 0 while the
+      // toggler numbered them 0 and 1. Ticking the outer box ticked the inner
+      // one. Numbered by position in the finished document instead, which is
+      // source order, and which `taskItems` reproduces with the same parser.
+      return `<li class="task-item">${taskMarker(meta.checked)}${children}</li>`
     },
 
     table: children => `<table>${children}</table>`,
@@ -577,10 +558,23 @@ export function renderMarkdown(source: string, context: MarkdownContext = {}): s
     html: children => children,
   }, PARSER_OPTIONS)
 
+  // The checkboxes, numbered in document order. Done before the prose pass,
+  // while every run of user text is still parked behind a marker, so nothing a
+  // body contains can be counted as a checkbox.
+  let taskIndex = 0
+  const tasks = html.replace(TASK_MARKER, (_, state: string) => {
+    const index = taskIndex++
+    const checked = state === '1'
+
+    return context.taskForm
+      ? taskButton(context.taskForm, index, checked)
+      : `<input type="checkbox" disabled${checked ? ' checked' : ''}>`
+  })
+
   // Everything still carrying a marker is prose, and gets its references and
   // its tags. `close` is what makes an unclosed `<details>` end with the
   // document instead of with the page.
-  return prose(html) + markup.close()
+  return prose(tasks) + markup.close()
 }
 
 /**

@@ -55,7 +55,9 @@ export default new Action({
       scope: outcome.scope,
       page: outcome.page,
       per_page: outcome.perPage,
+      // Null when it is not known without reading every hit. See `run.ts`.
       total: outcome.total,
+      has_more: outcome.has_more,
       results: outcome.results,
     })
   },

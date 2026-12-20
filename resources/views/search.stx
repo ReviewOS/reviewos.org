@@ -49,6 +49,26 @@ const outcome = term
 const results = outcome.results ?? []
 const onIssues = scope !== 'repositories'
 
+/** What the empty state calls the thing that did not match, per tab. */
+const nounPlural = scope === 'pulls' ? 'pull requests' : scope === 'issues' ? 'issues' : 'repositories'
+
+/*
+ * The count line. `total` is a number when the backend counted, and absent
+ * when it only knows whether another page exists (`has_more`), so both are
+ * read with a type check rather than trusted to be there.
+ */
+const shown = results.length
+const countLabel = typeof outcome.total === 'number'
+  ? `${outcome.total} ${outcome.total === 1 ? 'result' : 'results'}`
+  : (typeof outcome.has_more === 'boolean' && outcome.has_more)
+      ? `More than ${shown} results`
+      : `${shown} ${shown === 1 ? 'result' : 'results'}`
+
+/** A hit's page: pull requests and issues live under different views. */
+function hitHref(hit) {
+  return `/${hit.repository}/${hit.is_pull_request ? 'pull' : 'issue'}/${hit.number}`
+}
+
 // A search node that is down is a degraded page, not a broken one, and it is
 // certainly not an empty result list - that reads as "nothing matched".
 if (outcome.unavailable)
@@ -81,7 +101,7 @@ function tabHref(key) {
           type="search"
           name="q"
           value="{{ term }}"
-          autofocus
+          @if (!term) autofocus @endif
           placeholder="Search repositories, issues and pull requests"
           aria-label="Search">
         <button type="submit" class="btn btn-primary">Search</button>
@@ -117,7 +137,7 @@ function tabHref(key) {
       </div>
     @elseif (results.length === 0)
       <div class="panel search-empty">
-        <p>No {{ onIssues ? 'issues' : 'repositories' }} matched <strong>{{ term }}</strong>.</p>
+        <p>No {{ nounPlural }} matched <strong>{{ term }}</strong>.</p>
         <p class="muted">
           Only what you have access to is searched, so a private repository you are not a member of
           will not appear here.
@@ -125,7 +145,7 @@ function tabHref(key) {
       </div>
     @else
       <p class="muted search-count">
-        {{ outcome.total }} {{ outcome.total === 1 ? 'result' : 'results' }}
+        {{ countLabel }}
       </p>
 
       <ul class="panel search-results">
@@ -133,7 +153,7 @@ function tabHref(key) {
           <li class="search-result">
             @if (onIssues)
               <div class="search-result-main">
-                <a class="search-result-title" href="/{{ hit.repository }}/issues/{{ hit.number }}">{{ hit.title }}</a>
+                <a class="search-result-title" href="{{ hitHref(hit) }}">{{ hit.title }}</a>
                 <p class="muted search-result-meta">
                   <span class="mono">{{ hit.repository }}</span> #{{ hit.number }}
                   @if (hit.author)

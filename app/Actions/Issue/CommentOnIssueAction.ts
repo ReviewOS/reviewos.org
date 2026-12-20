@@ -2,7 +2,9 @@ import { Action } from '@stacksjs/actions'
 import { wantsHtml } from '../Auth/session'
 import { schema } from '@stacksjs/validation'
 import { appendAttachments } from '../Attachment/upload'
+import { BODY_TOO_LONG, bodyTooLong } from '../Markdown/limits'
 import { userReferences } from '../Markdown/references'
+import { MENTION_LIMIT } from '../../Notifications/recipients'
 import { authorizeRepository } from '../Repo/authorize'
 import { recountComments } from '../Repo/counters'
 import { recordCrossReferences } from './crossReferences'
@@ -40,7 +42,7 @@ export default new Action({
     201: { description: 'The comment, rendered.' },
     401: { description: 'Unauthenticated.' },
     403: { description: 'The issue is locked, and this caller is not somebody who may comment on a locked issue.' },
-    422: { description: 'An empty comment. Nothing is not a remark.' },
+    422: { description: 'An empty comment, or one over 65,536 characters. Nothing is not a remark.' },
     404: { description: 'No such repository or issue, or none this caller may see. A private repository answers this rather than 403, because a 403 confirms it exists.' },
   },
 
@@ -61,6 +63,12 @@ export default new Action({
     // type "here" first.
     if (!written && files.length === 0)
       return refuse(request, 'A comment needs a body', 422)
+
+    // Before anything is stored or parsed. Mentions and references are scanned
+    // on write and the body is rendered on every read, so an unbounded comment
+    // is a cost every reader of the thread pays.
+    if (bodyTooLong(written))
+      return refuse(request, BODY_TOO_LONG, 422)
 
     const number = Number(request.get('number'))
     const issue = await db
@@ -124,12 +132,15 @@ export default new Action({
       body,
     )
 
-    // Mentions are addressed rather than broadcast: naming somebody in a
-    // comment reaches them whether or not they were following the thread, which
-    // is the whole reason people write an @.
-    const mentionedIds: any[] = mentioned.length === 0
+    // Mentions reach somebody whether or not they were following the thread,
+    // which is the whole reason people write an @. Capped before the lookup,
+    // in the order they were written, so a comment naming a thousand handles
+    // costs one bounded query and notifies the first fifty; `notify` then
+    // drops anybody who cannot read this repository.
+    const handles = [...new Set(mentioned)].slice(0, MENTION_LIMIT)
+    const mentionedIds: any[] = handles.length === 0
       ? []
-      : await db.selectFrom('users').select(['id']).where('handle', 'in', [...new Set(mentioned)]).execute()
+      : await db.selectFrom('users').select(['id']).where('handle', 'in', handles).execute()
 
     const { notify } = await import('../../Notifications/emit')
     await notify('comment:created', {
@@ -141,7 +152,7 @@ export default new Action({
       subjectType: issue.is_pull_request ? 'pull_request' : 'issue',
       subjectId: Number(issue.id),
       number,
-      addressed: mentionedIds.map(row => Number(row.id)),
+      mentioned: mentionedIds.map(row => Number(row.id)),
       // Commenting on something subscribes you to it.
       subscribeActor: 'participating',
     })

@@ -26,8 +26,22 @@ export interface SearchOutcome {
   scope: string
   page: number
   perPage: number
-  /** What this reader may see, which is never the index's own count. */
-  total: number
+  /**
+   * How many results this reader may see in all, when that is known, and null
+   * when it is not.
+   *
+   * Known only once the walk below reached the end of the index's answer: the
+   * index's own `found` counts documents this reader may not see, so it is
+   * never reported, and counting the readable ones means reading all of them.
+   * It used to be the readable count of one over-fetched window, which was
+   * neither the page's size nor the total.
+   */
+  total: number | null
+  /**
+   * Whether a next page has something on it. Snake case because the search
+   * page reads it under this name, as the JSON endpoint publishes it.
+   */
+  has_more: boolean
   results: Record<string, unknown>[]
   /** Set when the search engine could not be reached. */
   unavailable?: string
@@ -46,7 +60,7 @@ export async function runSearch(input: {
   const page = Math.max(1, Number(input.page ?? 1))
 
   if (!raw)
-    return { query: '', scope, page, perPage, total: 0, results: [] }
+    return { query: '', scope, page, perPage, total: 0, has_more: false, results: [] }
 
   const viewerId = input.viewerId
 
@@ -62,8 +76,7 @@ export async function runSearch(input: {
   const onIssues = scope === 'issues' || onPulls
   const index = onPulls ? PULL_INDEX : (scope === 'issues' ? ISSUE_INDEX : REPOSITORY_INDEX)
 
-  let hits: any[] = []
-  try {
+  const ask = async (enginePage: number, size: number): Promise<any[]> => {
     const answer = await engine.search(index, {
       query: freeText(parsed) || '*',
       queryBy: onPulls
@@ -73,14 +86,26 @@ export async function runSearch(input: {
           : ['name', 'full_name', 'owner', 'description', 'topics'],
       filter_by: onIssues ? issueFilters(parsed, scope) : filtersFor(parsed),
       sort: onIssues ? issueSort(parsed) : sortClause(parsed),
-      // Over-fetched, so the visibility filter has room to remove without
-      // leaving the page short. Capped so a query cannot ask the search node
-      // for an unbounded result set.
-      perPage: Math.min(250, perPage * 5),
-      page,
+      perPage: size,
+      page: enginePage,
     })
 
-    hits = answer?.hits ?? []
+    return (answer?.hits ?? []).map((hit: any) => hit?.document ?? hit).filter(Boolean)
+  }
+
+  let walked: ReadablePage<any>
+  try {
+    // The only thing standing between this reader and a private repository's
+    // name. See `visibility.ts`: the index is a candidate generator and the
+    // database is the authority. Repositories are filtered on their own id;
+    // issues on the repository they live in, because an issue is readable
+    // exactly when its repository is.
+    walked = await readablePage({
+      page,
+      perPage,
+      fetch: ask,
+      readable: documents => filterToReadable(documents, doc => Number(onIssues ? doc.repository_id : doc.id), viewerId),
+    })
   }
   catch (error) {
     // A search node that is down is a degraded feature, not a broken page, so
@@ -93,32 +118,22 @@ export async function runSearch(input: {
       page,
       perPage,
       total: 0,
+      has_more: false,
       results: [],
       unavailable: String((error as Error).message ?? error),
     }
   }
 
-  const documents = hits.map((hit: any) => hit?.document ?? hit).filter(Boolean)
-
-  // The only thing standing between this reader and a private repository's
-  // name. See `visibility.ts`: the index is a candidate generator and the
-  // database is the authority.
-  // Repositories are filtered on their own id; issues on the repository they
-  // live in, because an issue is readable exactly when its repository is.
-  const visible = await filterToReadable(
-    documents,
-    doc => Number(onIssues ? doc.repository_id : doc.id),
-    viewerId,
-  )
-
+  const visible = walked.results
 
   return {
     query: raw,
     scope,
     page,
     perPage,
-    total: visible.length,
-    results: visible.slice(0, perPage).map((doc: any) => onIssues
+    total: walked.total,
+    has_more: walked.hasMore,
+    results: visible.map((doc: any) => onIssues
       ? {
           id: Number(doc.id),
           repository: String(doc.repository ?? ''),
@@ -142,6 +157,90 @@ export async function runSearch(input: {
           stars_count: Number(doc.stars_count ?? 0),
           pushed_at: Number(doc.pushed_at ?? 0),
         }),
+  }
+}
+
+export interface ReadablePage<T> {
+  results: T[]
+  hasMore: boolean
+  /** The readable total, when the walk reached the end of the index's answer. */
+  total: number | null
+}
+
+/** The most hits one search will read from the index to fill a page. */
+export const SCAN_LIMIT = 1000
+
+/**
+ * One page of the hits this reader may see.
+ *
+ * **Pages are counted in readable hits, not index hits.** Page 2 is the 21st
+ * to 40th result *this reader may see*, so the walk starts at the index's first
+ * hit and filters its way forward, skipping the readable ones that belong to
+ * earlier pages. The previous version asked the index for its page `page` at
+ * five times the page size and kept the first `perPage` readable hits, so page
+ * 2 began at index hit 100 for a page size of 20: eighty results nobody could
+ * reach, on every page boundary.
+ *
+ * One more readable hit than the page is collected, which is what `hasMore`
+ * is - knowing whether there is a next page without counting them all.
+ *
+ * Bounded by `SCAN_LIMIT` index hits, so a deep page or a reader who can see
+ * little of a large index cannot turn one request into a walk of the whole
+ * corpus. A page past that bound is empty, and says there is no more.
+ *
+ * Pure over its two callbacks, so it is tested without a search node.
+ */
+export async function readablePage<T>(options: {
+  page: number
+  perPage: number
+  /** One page of index hits, `size` long, counting pages from one. */
+  fetch: (enginePage: number, size: number) => Promise<T[]>
+  /** The hits of these this reader may see, in the order given. */
+  readable: (hits: T[]) => Promise<T[]>
+  scanLimit?: number
+}): Promise<ReadablePage<T>> {
+  const perPage = Math.max(1, Math.floor(options.perPage))
+  const skip = (Math.max(1, Math.floor(options.page)) - 1) * perPage
+  const wanted = skip + perPage + 1
+  const scanLimit = options.scanLimit ?? SCAN_LIMIT
+
+  // One size for the whole walk, because the index pages by size: page 3 of
+  // 50 is hits 101 to 150 only if pages 1 and 2 were also 50. Sized to what
+  // is needed when everything is readable, which is the common case, so most
+  // pages cost one request; 250 is the most the search node will return.
+  const size = Math.min(250, Math.max(50, wanted))
+
+  let readableSeen = 0
+  let scanned = 0
+  let exhausted = false
+  const results: T[] = []
+
+  for (let enginePage = 1; results.length <= perPage; enginePage += 1) {
+    if (scanned >= scanLimit)
+      break
+
+    const hits = await options.fetch(enginePage, size)
+    scanned += hits.length
+
+    for (const hit of await options.readable(hits)) {
+      readableSeen += 1
+      if (readableSeen > skip && results.length <= perPage)
+        results.push(hit)
+    }
+
+    if (hits.length < size) {
+      exhausted = true
+      break
+    }
+  }
+
+  return {
+    results: results.slice(0, perPage),
+    // Only when the next page's first hit was actually seen. A walk stopped
+    // by the scan limit would stop at the same place for the next page too,
+    // so "there might be more" would be a link to an empty page.
+    hasMore: results.length > perPage,
+    total: exhausted ? readableSeen : null,
   }
 }
 

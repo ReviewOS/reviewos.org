@@ -12,11 +12,15 @@ import { coerced } from '../inputs'
  * body is left exactly as written, because a body is somebody's writing and
  * ticking a box is not permission to reformat it.
  *
- * Anybody who can comment can tick a box. That is the point of a checklist on a
- * shared issue - it is a coordination device, and gating it behind write access
- * makes it a status report from the maintainers instead. Editing the surrounding
- * *text* still needs the ordinary edit permission; this endpoint cannot change
- * anything but the three characters inside the brackets.
+ * **Ticking a box is editing the text, and needs the same permission.** The
+ * author may tick their own; anybody else needs `issue:edit-any`, exactly as
+ * `UpdateIssueAction` and `UpdateCommentAction` ask. This used to require only
+ * `issue:comment`, which is read access: anybody who could see a public
+ * repository could tick or untick the release checklist a maintainer wrote,
+ * and the change landed in the maintainer's own words with no edit marker.
+ * The edit is still confined to the one character inside the brackets, which
+ * is why it is not marked as an edit - but who may make it is the same
+ * question as who may make any other.
  */
 export default new Action({
   name: 'ToggleTask',
@@ -39,13 +43,19 @@ export default new Action({
   },
 
   async handle(request: RequestInstance) {
+    // Read access to find the issue at all; whether this person may edit the
+    // text they are ticking is decided below, once the author is known.
     const auth = await authorizeRepository(request, 'issue:comment')
     if (!auth.ok)
       return response.json({ error: auth.error }, auth.status)
 
-    const { repository, user } = auth.context
+    const { repository, user, can } = auth.context
     if (!user)
       return response.json({ error: 'Unauthenticated' }, 401)
+
+    // Frozen, by definition, the same as every other edit to an issue's text.
+    if (repository.is_archived)
+      return response.json({ error: 'This repository is archived. Unarchive it to make changes.' }, 409)
 
     const number = Number(request.get('number'))
     const commentId = request.get('comment_id') ? Number(request.get('comment_id')) : null
@@ -58,7 +68,7 @@ export default new Action({
 
     const issue = await db
       .selectFrom('issues')
-      .select(['id', 'body', 'locked'])
+      .select(['id', 'body', 'locked', 'author_id', 'is_pull_request'])
       .where('repository_id', '=', repository.id)
       .where('number', '=', number)
       .executeTakeFirst()
@@ -72,7 +82,14 @@ export default new Action({
       return response.json({ error: 'This conversation is locked' }, 403)
 
     if (commentId !== null)
-      return toggleOnComment(commentId, Number(issue.id), index, checked, expected)
+      return toggleOnComment(commentId, Number(issue.id), index, checked, expected, (authorId) => {
+        return can('issue:edit-any') || (authorId === Number(user.id) && can('issue:comment'))
+      })
+
+    const isAuthor = Number(issue.author_id) === Number(user.id)
+    const authorAbility = issue.is_pull_request ? 'pull:open' : 'issue:open'
+    if (!can('issue:edit-any') && !(isAuthor && can(authorAbility)))
+      return response.json({ error: 'Only the author or a maintainer can tick these tasks' }, 403)
 
     const result = toggleTask(String(issue.body ?? ''), index, checked, expected)
     if (!result.ok)
@@ -102,10 +119,11 @@ async function toggleOnComment(
   index: number,
   checked: boolean,
   expected: boolean | undefined,
+  mayEdit: (authorId: number) => boolean,
 ) {
   const comment = await db
     .selectFrom('issue_comments')
-    .select(['id', 'body'])
+    .select(['id', 'body', 'author_id'])
     .where('id', '=', commentId)
     .where('commentable_type', '=', 'issue')
     .where('commentable_id', '=', issueId)
@@ -113,6 +131,9 @@ async function toggleOnComment(
 
   if (!comment)
     return response.json({ error: 'No such comment' }, 404)
+
+  if (!mayEdit(Number(comment.author_id)))
+    return response.json({ error: 'Only the author or a maintainer can tick these tasks' }, 403)
 
   const result = toggleTask(String(comment.body ?? ''), index, checked, expected)
   if (!result.ok)

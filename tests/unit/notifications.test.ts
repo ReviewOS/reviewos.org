@@ -51,6 +51,11 @@ group('describe', () => {
       .toBe('alice asked you to review acme/forge#12')
   })
 
+  test('an assignment is addressed to the assignee', () => {
+    expect(describe('issue:assigned', subject({ subjectType: 'issue', title: 'Fix the cache' }))?.title)
+      .toBe('alice assigned you to acme/forge#12: Fix the cache')
+  })
+
   test('a close says it did not merge, because that is the part people check', () => {
     expect(describe('pr:closed', subject())?.title).toContain('without merging')
   })
@@ -101,11 +106,16 @@ group('urlFor', () => {
 group('reasonsFor', () => {
   /**
    * A review request is addressed at a person rather than broadcast to a
-   * thread, so it has to reach them whether or not they were watching. Every
-   * other event respects why somebody is subscribed.
+   * thread: the reviewer arrives through `addressed`, whatever they are
+   * subscribed to. Broadcasting it sent "asked you to review" to everybody on
+   * the pull request.
    */
-  test('a review request reaches its reviewer however they are subscribed', () => {
-    expect(reasonsFor('review:requested')).toBe('all')
+  test('a review request is addressed, not broadcast to the thread', () => {
+    expect(reasonsFor('review:requested')).toEqual([])
+  })
+
+  test('so is an assignment', () => {
+    expect(reasonsFor('issue:assigned')).toEqual([])
   })
 
   /**

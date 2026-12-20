@@ -2,6 +2,7 @@ import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
 import { appendAttachments } from '../Attachment/upload'
 import { list } from '../inputs'
+import { BODY_TOO_LONG, bodyTooLong } from '../Markdown/limits'
 import { allocateNumber, authorizeRepository } from '../Repo/authorize'
 import { recountOpenIssues } from '../Repo/counters'
 import { recordCrossReferences } from './crossReferences'
@@ -42,7 +43,7 @@ export default new Action({
   responses: {
     201: { description: 'The issue, with the number it was given.' },
     401: { description: 'Unauthenticated.' },
-    422: { description: 'A title is required. An issue with no title is a row nobody can find again.' },
+    422: { description: 'A title is required, and a body holds at most 65,536 characters. An issue with no title is a row nobody can find again.' },
     404: { description: 'No such repository or issue, or none this caller may see. A private repository answers this rather than 403, because a 403 confirms it exists.' },
   },
 
@@ -63,6 +64,12 @@ export default new Action({
 
     if (title.length > 255)
       return refuse(request, 'That title is too long', 422)
+
+    // Measured on what was typed, before any attachment links are appended:
+    // those are ours, and refusing a report because its screenshots made it
+    // long would be refusing it for something the author did not write.
+    if (bodyTooLong(String(request.get('body') ?? '')))
+      return refuse(request, BODY_TOO_LONG, 422)
 
     const milestoneId = request.get('milestone_id') ? Number(request.get('milestone_id')) : null
     if (milestoneId !== null) {

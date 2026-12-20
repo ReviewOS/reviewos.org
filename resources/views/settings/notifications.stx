@@ -146,6 +146,7 @@ const mutes = muteRows
 const EVENT_LABELS = {
   'review:requested': 'Somebody asks for your review',
   'review:submitted': 'Somebody reviews your pull request',
+  'issue:assigned': 'Somebody assigns you',
   'pr:opened': 'A pull request is opened',
   'pr:merged': 'A pull request is merged',
   'pr:closed': 'A pull request is closed without merging',

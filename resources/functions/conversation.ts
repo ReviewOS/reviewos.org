@@ -52,6 +52,8 @@ export interface ConversationSubject {
     createdAt: string
     authorHandle: string | null
     externalAuthor: string | null
+    /** The local author, when there is one; decides who may tick its tasks. */
+    authorId?: number | null
   }
   /** Reactions on the opening post hang off this, like comments do. */
   reactions?: { type: string, id: number } | null
@@ -70,6 +72,13 @@ export interface ConversationContext {
   picking: string
   reactionAction: string
   taskAction: string
+  /**
+   * Who may tick a task box, mirroring `ToggleTaskAction`: anybody with
+   * `issue:edit-any`, or the post's author with `ownAbility`. Omitted, nobody
+   * gets the form - a box that answers 403 when pressed is worse than one
+   * that is plainly read-only.
+   */
+  tasks?: { editAny: boolean, opening: boolean, comment: boolean }
 }
 
 export interface ConversationResult {
@@ -159,6 +168,7 @@ export async function loadConversation(subject: ConversationSubject, context: Co
       'issue_comments.created_at as created_at',
       'issue_comments.edited_at as edited_at',
       'issue_comments.external_author as external_author',
+      'issue_comments.author_id as author_id',
       'users.handle as handle',
     ])
       .where('issue_comments.commentable_type', '=', subject.comments.type)
@@ -220,7 +230,15 @@ export async function loadConversation(subject: ConversationSubject, context: Co
   // them anyway, and offering a control that will be turned down is worse than
   // not offering it.
   const taskFields = { owner: context.owner, repo: context.repository, number: context.number }
-  const bodyTaskForm = subject.locked ? undefined : { action: context.taskAction, fields: taskFields }
+  const viewer = context.viewerId
+  const tasks = context.tasks
+  const mayTick = (authorId: unknown, own: boolean | undefined): boolean => Boolean(
+    !subject.locked && viewer != null && tasks
+    && (tasks.editAny || (own && authorId != null && Number(authorId) === viewer)),
+  )
+  const bodyTaskForm = mayTick(subject.opening.authorId, tasks?.opening)
+    ? { action: context.taskAction, fields: taskFields }
+    : undefined
 
   const reactionFields = [
     { name: 'owner', value: context.owner },
@@ -252,7 +270,9 @@ export async function loadConversation(subject: ConversationSubject, context: Co
       edited: Boolean(row.edited_at),
       bodyHtml: await renderMarkdownHighlighted(String(row.body ?? ''), {
         ...markdownContext,
-        taskForm: bodyTaskForm ? { action: context.taskAction, fields: { ...taskFields, comment_id: id } } : undefined,
+        taskForm: mayTick(row.author_id, tasks?.comment)
+          ? { action: context.taskAction, fields: { ...taskFields, comment_id: id } }
+          : undefined,
       }),
       // All eight when the picker is open on this comment, and otherwise only
       // the ones somebody has pressed: a row of eight grey buttons under every

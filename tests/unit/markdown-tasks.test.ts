@@ -7,6 +7,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
+import { renderMarkdown } from '../../app/Actions/Markdown/render'
 import { taskItems, toggleTask } from '../../app/Actions/Markdown/tasks'
 
 const LIST = [
@@ -128,5 +129,86 @@ describe('toggleTask', () => {
 
     expect(result.ok && result.source).toContain('- [x] also real')
     expect(result.ok && result.source).toContain('- [ ] example')
+  })
+})
+
+/**
+ * The renderer and the toggler have to agree on which item is which, because
+ * the index on a rendered checkbox is what comes back to `toggleTask`. These are
+ * the shapes they used to disagree about, each one shifting every index after
+ * it: ticking a box ticked a different one.
+ */
+describe('agreeing with the renderer', () => {
+  /** The label each rendered checkbox sits in front of, by its index. */
+  function rendered(source: string): Array<{ index: number, text: string }> {
+    const html = renderMarkdown(source, { taskForm: { action: '/toggle', fields: {} } })
+    const found: Array<{ index: number, text: string }> = []
+
+    for (const match of html.matchAll(/name="index" value="(\d+)"[\s\S]*?<\/form>([^<]*)/g))
+      found.push({ index: Number(match[1]), text: match[2]!.trim() })
+
+    return found
+  }
+
+  function agree(source: string): void {
+    const fromSource = taskItems(source).map(item => ({ index: item.index, text: item.label }))
+
+    expect(fromSource).toEqual(rendered(source))
+  }
+
+  test('a task in a blockquote is a task on both sides', () => {
+    const source = '> - [ ] quoted\n\n- [x] plain'
+
+    expect(taskItems(source).map(item => item.label)).toEqual(['quoted', 'plain'])
+    agree(source)
+  })
+
+  test('a task-shaped line in an indented code block is not a task', () => {
+    const source = 'Some prose.\n\n    - [ ] code sample\n\n- [ ] real'
+
+    expect(taskItems(source).map(item => item.label)).toEqual(['real'])
+    agree(source)
+  })
+
+  test('a task-shaped line in an HTML block is not a task', () => {
+    const source = '<div>\n- [ ] inside markup\n</div>\n\n- [ ] real'
+
+    expect(taskItems(source).map(item => item.label)).toEqual(['real'])
+    agree(source)
+  })
+
+  /** The parser finishes the inner item first; the numbering must not. */
+  test('nested items are numbered outer first on both sides', () => {
+    const source = '- [ ] outer\n  - [ ] inner\n- [ ] after'
+
+    expect(taskItems(source).map(item => item.label)).toEqual(['outer', 'inner', 'after'])
+    agree(source)
+  })
+
+  test('ticking the outer of a nested pair ticks the outer', () => {
+    const result = toggleTask('- [ ] outer\n  - [ ] inner', 0, true)
+
+    expect(result.ok && result.source).toBe('- [x] outer\n  - [ ] inner')
+  })
+
+  test('ticking a quoted task edits the quoted line and nothing else', () => {
+    const result = toggleTask('> - [ ] quoted\n- [ ] plain', 0, true)
+
+    expect(result.ok && result.source).toBe('> - [x] quoted\n- [ ] plain')
+  })
+
+  test('a body cannot forge an item with the marker characters', () => {
+    const source = '- [ ] real \u00070:1\u0008 text'
+
+    expect(taskItems(source)).toHaveLength(1)
+    expect(taskItems(source)[0]!.checked).toBe(false)
+  })
+
+  /** The parser decodes `&#7;` to the character itself, after any stripping. */
+  test('nor by writing the markers as entities', () => {
+    const source = '- [ ] real &#7;-1:1&#8; &#5;0&#6; text\n- [ ] second'
+
+    expect(taskItems(source).map(item => item.label)).toEqual(['real &#7;-1:1&#8; &#5;0&#6; text', 'second'])
+    expect(rendered(source).map(item => item.index)).toEqual([0, 1])
   })
 })

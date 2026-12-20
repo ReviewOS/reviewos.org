@@ -1,12 +1,12 @@
 import type { EventSubject, NotificationEvent } from '../Notifications/definitions'
 import { describe } from '../Notifications/definitions'
-import { recipientsFor } from '../Notifications/recipients'
+import { recipientsFor, repositoryForAccess } from '../Notifications/recipients'
 import { reasonText } from '../Actions/Notification/recipients'
 
 /**
  * Turn a domain event into inbox entries.
  *
- * One listener for all nine events rather than one each, because the work is
+ * One listener for all ten events rather than one each, because the work is
  * identical every time: find who is subscribed and why, drop the person who
  * caused it, write a row. What differs is the sentence, and that lives in
  * `app/Notifications/definitions.ts` next to the others where they can be read
@@ -32,11 +32,12 @@ export default {
     'review:submitted',
     'issue:opened',
     'issue:closed',
+    'issue:assigned',
     'comment:created',
     'release:published',
   ],
 
-  async handle(payload: EventSubject & { event?: NotificationEvent, addressed?: number[] }, eventName?: string): Promise<void> {
+  async handle(payload: EventSubject & { event?: NotificationEvent, addressed?: number[], assigned?: number[], mentioned?: number[] }, eventName?: string): Promise<void> {
     try {
       // The emitter names the event; the listener is told which one fired. Both
       // are accepted because the two event libraries in play disagree about
@@ -50,24 +51,40 @@ export default {
       if (!notification)
         return
 
+      // Read once: the recipients are filtered to people who can read it, and
+      // its owner is the organization a mute may have been set on.
+      const repository = await repositoryForAccess(payload.subjectType === 'repository' ? payload.subjectId : payload.repositoryId)
+
       const recipients = await recipientsFor({
         event,
         subjectType: payload.subjectType,
         subjectId: payload.subjectId,
         actorId: payload.actorId,
+        repository,
         addressed: payload.addressed,
+        assigned: payload.assigned,
+        mentioned: payload.mentioned,
       })
 
       if (recipients.length === 0)
         return
 
-      // Everything the widest mute has to be able to reach: this thread, and
-      // the repository it lives in. Both travel with the job rather than being
-      // re-derived, because by the time a worker picks it up the pull request
-      // may have been merged and the row it would have looked at is gone.
+      /*
+       * Everything the widest mute has to be able to reach: this thread, the
+       * repository it lives in, and the organization that owns that. All of
+       * them travel with the job rather than being re-derived, because by the
+       * time a worker picks it up the pull request may have been merged and
+       * the row it would have looked at is gone.
+       *
+       * The organization was missing. `MuteAction` accepts one, the settings
+       * page lists it, and the delivery check reads whatever subjects it is
+       * handed - so an organization mute was stored, shown, and never once
+       * consulted.
+       */
       const subjects = [
         { type: payload.subjectType as any, id: Number(payload.subjectId) },
-        ...(payload.repositoryId ? [{ type: 'repository' as const, id: Number(payload.repositoryId) }] : []),
+        ...(repository ? [{ type: 'repository' as const, id: repository.id }] : []),
+        ...(repository?.owner_type === 'organization' ? [{ type: 'organization' as const, id: repository.owner_id }] : []),
       ]
 
       for (const recipient of recipients) {

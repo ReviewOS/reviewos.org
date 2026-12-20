@@ -1,6 +1,7 @@
 import type { KeysetSegment } from './listing'
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
+import { raw } from 'bun-query-builder'
 import { authorizeRepository } from '../Repo/authorize'
 import {
   encodeCursor,
@@ -28,8 +29,9 @@ import {
  * `where(eb => ...)` returns the builder unchanged, so a filter written that way
  * silently matches everything - and its raw-fragment form drops bound values on
  * Postgres. A filter that quietly fails open is worse than one that is not
- * offered, so the relation filters resolve their ids in a separate query and
- * come back as a plain `whereIn`.
+ * offered. So the relation filters are raw `EXISTS` fragments that carry no
+ * bound values at all - only integer ids resolved here - and the text search,
+ * which is already capped at `MATCH_LIMIT`, stays a plain `whereIn`.
  *
  * Paging follows the same rule rather than working around it. A keyset boundary
  * over a column that ties is `col < v OR (col = v AND id < i)`, and the `OR` is
@@ -118,17 +120,28 @@ export default new Action({
       filters.push(builder => builder.where('issues.author_id', '=', Number(author.id)))
     }
 
+    /*
+     * Assignee and label filters are correlated `EXISTS` subqueries.
+     *
+     * They were resolved to ids first and applied as `whereIn` / `whereNotIn`:
+     * `assignee=none` read the id of every assigned issue in the repository
+     * and bound each one as a parameter, and a label did the same for every
+     * issue carrying it. On a large repository that is tens of thousands of
+     * parameters in one statement - past Postgres' 65,535 limit, at which
+     * point the list fails outright - and a list of ids shipped to the
+     * database only to be compared with the table it came from.
+     *
+     * Raw fragments, because the correlation to the outer `issues.id` is a
+     * column rather than a value, which the builder's `whereExists` (a
+     * standalone subquery) cannot express, and because a raw fragment's bound
+     * values are dropped on Postgres. So nothing here is bound: the only values
+     * are integer ids this handler resolved itself and checked to be integers,
+     * and the identifiers are unquoted, which both engines read the same way.
+     */
     if (query.assignee === NONE) {
-      const assigned = await db
-        .selectFrom('issue_assignees')
-        .innerJoin('issues', 'issues.id', '=', 'issue_assignees.issue_id')
-        .select(['issue_assignees.issue_id as issue_id'])
-        .where('issues.repository_id', '=', repository.id)
-        .execute()
-
-      const ids = [...new Set(assigned.map((row) => Number(row.issue_id)))]
-      if (ids.length > 0)
-        filters.push(builder => builder.whereNotIn('issues.id', ids))
+      filters.push(builder => builder.whereRaw(raw(
+        `NOT EXISTS (SELECT 1 FROM issue_assignees WHERE issue_assignees.issue_id = issues.id)`,
+      )))
     }
     else if (query.assignee) {
       const assignee = await db
@@ -137,20 +150,13 @@ export default new Action({
         .where('handle', '=', query.assignee)
         .executeTakeFirst()
 
-      if (!assignee)
+      const assigneeId = Number(assignee?.id)
+      if (!assignee || !Number.isSafeInteger(assigneeId))
         return empty()
 
-      const assigned = await db
-        .selectFrom('issue_assignees')
-        .select(['issue_id'])
-        .where('user_id', '=', Number(assignee.id))
-        .execute()
-
-      const ids = [...new Set(assigned.map((row) => Number(row.issue_id)))]
-      if (ids.length === 0)
-        return empty()
-
-      filters.push(builder => builder.whereIn('issues.id', ids))
+      filters.push(builder => builder.whereRaw(raw(
+        `EXISTS (SELECT 1 FROM issue_assignees WHERE issue_assignees.issue_id = issues.id AND issue_assignees.user_id = ${assigneeId})`,
+      )))
     }
 
     if (query.milestone === NONE) {
@@ -171,22 +177,32 @@ export default new Action({
     }
 
     // Every named label has to be present, not any of them: "bug and
-    // regression" is the question somebody naming two is asking. Intersecting
+    // regression" is the question somebody naming two is asking. One `EXISTS`
     // per label is what makes it an AND.
-    for (const label of query.labels) {
-      const tagged = await db
-        .selectFrom('issue_labels')
-        .innerJoin('repository_labels', 'repository_labels.id', '=', 'issue_labels.label_id')
-        .select(['issue_labels.issue_id as issue_id'])
-        .where('repository_labels.repository_id', '=', repository.id)
-        .where('repository_labels.name', '=', label)
+    if (query.labels.length > 0) {
+      const names = [...new Set(query.labels)]
+      const known: any[] = await db
+        .selectFrom('repository_labels')
+        .select(['id', 'name'])
+        .where('repository_id', '=', repository.id)
+        .where('name', 'in', names)
         .execute()
 
-      const ids = [...new Set(tagged.map((row) => Number(row.issue_id)))]
-      if (ids.length === 0)
-        return empty()
+      for (const name of names) {
+        const ids = known
+          .filter(row => String(row.name) === name)
+          .map(row => Number(row.id))
+          .filter(id => Number.isSafeInteger(id))
 
-      filters.push(builder => builder.whereIn('issues.id', ids))
+        // A label this repository does not have matches nothing rather than
+        // being ignored, for the same reason an unknown author does.
+        if (ids.length === 0)
+          return empty()
+
+        filters.push(builder => builder.whereRaw(raw(
+          `EXISTS (SELECT 1 FROM issue_labels WHERE issue_labels.issue_id = issues.id AND issue_labels.label_id IN (${ids.join(', ')}))`,
+        )))
+      }
     }
 
     if (query.search) {

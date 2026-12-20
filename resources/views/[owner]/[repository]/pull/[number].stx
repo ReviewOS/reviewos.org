@@ -763,6 +763,7 @@ const { opening: conversationOpening, items: conversation, pagination: conversat
           createdAt: String(pullRequest.created_at ?? ''),
           authorHandle: localAuthor?.handle ? String(localAuthor.handle) : null,
           externalAuthor: pullRequest.external_author ? String(pullRequest.external_author) : null,
+          authorId: pullRequest.author_id ? Number(pullRequest.author_id) : null,
         },
         locked: Boolean(pullRequest.locked),
       },
@@ -776,6 +777,9 @@ const { opening: conversationOpening, items: conversation, pagination: conversat
         comment: search.conversation_comment,
         reactionAction,
         taskAction,
+        tasks: access
+          ? { editAny: access.can('issue:edit-any'), opening: access.can('pull:open'), comment: access.can('issue:comment') }
+          : undefined,
       },
     )
   : { opening: {}, items: [], pagination: null, commentCount: 0 }

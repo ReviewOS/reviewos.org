@@ -175,8 +175,24 @@ describe('balance', () => {
     expect(write('<br>text')).toBe('<br>text')
   })
 
-  test('an element closed inline is not closed again at the end', () => {
-    expect(write('<span/>text')).toBe('<span>text')
+  /**
+   * A browser ignores the slash on a non-void element, so `<span/>` emitted as
+   * `<span>` is an open tag that nothing closes. It is closed where it was
+   * written, and not again at the end.
+   */
+  test('an element closed inline is closed where it was written', () => {
+    expect(write('<span/>text')).toBe('<span></span>text')
+  })
+
+  test('a self-closed element cannot escape the container', () => {
+    const writer = createHtmlWriter()
+    const out = writer.write('<div/><a href="https://example.com"/>after', text => text) + writer.close()
+
+    expect(out).toBe('<div></div><a href="https://example.com" rel="nofollow noopener noreferrer"></a>after')
+  })
+
+  test('a self-closed element that was elided leaves no closer behind', () => {
+    expect(write('<a href="javascript:alert(1)"/>text')).toBe('text')
   })
 
   test('an elided element leaves no closing tag behind', () => {

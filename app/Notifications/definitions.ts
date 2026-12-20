@@ -25,6 +25,7 @@ export type NotificationEvent =
   | 'review:submitted'
   | 'issue:opened'
   | 'issue:closed'
+  | 'issue:assigned'
   | 'comment:created'
   | 'release:published'
 
@@ -130,6 +131,9 @@ export function describe(event: NotificationEvent, subject: EventSubject): Notif
         return `${who} opened ${where}:${what}`
       case 'issue:closed':
         return `${who} closed ${where}`
+      case 'issue:assigned':
+        // Sent only to the people assigned, so it can say "you".
+        return `${who} assigned you to ${where}:${what}`
       case 'comment:created':
         return `${who} commented on ${where}`
       case 'release:published':
@@ -145,16 +149,19 @@ export function describe(event: NotificationEvent, subject: EventSubject): Notif
 /**
  * Which subscription reasons an event is worth sending for.
  *
- * `review:requested` is the one that ignores this: it is addressed at a person
- * rather than broadcast to a thread, so it reaches the reviewer whether or not
- * they were watching. Everything else respects why somebody is subscribed -
- * a repository watcher wants to hear that a pull request opened, and does not
- * want every comment on it.
+ * The addressed events - a review request, an assignment - return none. They
+ * are aimed at a person, who arrives through `addressed` or `assigned` and is
+ * told "asked you to review" or "assigned you". This used to be `'all'` for a
+ * review request, which sent that sentence, addressed to "you", to everybody
+ * subscribed to the pull request. Everything else respects why somebody is
+ * subscribed - a repository watcher wants to hear that a pull request opened,
+ * and does not want every comment on it.
  */
 export function reasonsFor(event: NotificationEvent): 'all' | SubscriptionReason[] {
   switch (event) {
     case 'review:requested':
-      return 'all'
+    case 'issue:assigned':
+      return []
     case 'comment:created':
       // The people in the conversation, not everybody watching the repository.
       return ['author', 'assigned', 'mentioned', 'participating', 'review_requested']

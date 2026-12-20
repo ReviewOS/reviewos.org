@@ -17,7 +17,12 @@ const created = {
   watcherId: 0,
   quietId: 0,
   strangerId: 0,
+  fanId: 0,
+  ignorerId: 0,
   subjectId: 4242,
+  privateSubjectId: 4243,
+  publicRepositoryId: 0,
+  privateRepositoryId: 0,
 }
 
 let available = false
@@ -45,7 +50,9 @@ async function fire(event: string, extra: Record<string, unknown> = {}): Promise
   await Notify.handle({
     actorId: created.actorId,
     actorHandle: 'actor',
-    repositoryId: 1,
+    // A real repository, because who may hear about an event is decided by who
+    // may read the repository it happened in.
+    repositoryId: created.publicRepositoryId,
     owner: 'acme',
     repository: 'forge',
     subjectType: 'pull_request',
@@ -79,6 +86,37 @@ beforeAll(async () => {
     created.watcherId = await make('nwat')
     created.quietId = await make('nqui')
     created.strangerId = await make('nstr')
+    created.fanId = await make('nfan')
+    created.ignorerId = await make('nign')
+
+    const repository = async (visibility: string): Promise<number> => {
+      const name = unique('nrepo')
+      const row: any = await db
+        .insertInto('repositories')
+        .values({
+          owner_type: 'user',
+          owner_id: created.actorId,
+          name,
+          visibility,
+          default_branch: 'main',
+          disk_path: `${name}/${name}.git`,
+        })
+        .returning(['id'])
+        .executeTakeFirst()
+
+      return Number(row?.id)
+    }
+
+    created.publicRepositoryId = await repository('public')
+    created.privateRepositoryId = await repository('private')
+
+    // One watcher who wants everything, one who wants nothing.
+    await db.insertInto('watches').values([
+      { repository_id: created.publicRepositoryId, user_id: created.fanId, subscription: 'all' },
+      { repository_id: created.publicRepositoryId, user_id: created.ignorerId, subscription: 'ignore' },
+      // Watching a repository that later went private, with no access to it.
+      { repository_id: created.privateRepositoryId, user_id: created.fanId, subscription: 'all' },
+    ]).execute()
 
     // The actor is subscribed too, as the author. That is the point: being
     // subscribed must not be enough to hear about your own action.
@@ -111,13 +149,22 @@ afterAll(async () => {
   if (!db)
     return
 
-  const ids = [created.actorId, created.watcherId, created.quietId, created.strangerId].filter(Boolean)
+  const ids = [created.actorId, created.watcherId, created.quietId, created.strangerId, created.fanId, created.ignorerId].filter(Boolean)
+  const repositories = [created.publicRepositoryId, created.privateRepositoryId].filter(Boolean)
+
+  if (repositories.length > 0)
+    await db.deleteFrom('watches').where('repository_id', 'in', repositories).execute()
 
   for (const id of ids) {
     await db.deleteFrom('notifications').where('user_id', '=', id).execute()
     await db.deleteFrom('notification_subscriptions').where('user_id', '=', id).execute()
-    await db.deleteFrom('users').where('id', '=', id).execute()
   }
+
+  if (repositories.length > 0)
+    await db.deleteFrom('repositories').where('id', 'in', repositories).execute()
+
+  for (const id of ids)
+    await db.deleteFrom('users').where('id', '=', id).execute()
 })
 
 describe('an event reaching an inbox', () => {
@@ -213,5 +260,79 @@ describe('an event reaching an inbox', () => {
 
     expect(await Notify.handle({} as any)).toBeUndefined()
     expect(await Notify.handle({ event: 'nonsense' } as any)).toBeUndefined()
+  })
+})
+
+describe('who may hear about it', () => {
+  /*
+   * A mention names whoever the author typed. In a private repository that
+   * used to subscribe the stranger permanently and send them the issue's
+   * title; the read check is what keeps the repository's contents in it.
+   */
+  test('a stranger mentioned in a private repository hears nothing', async () => {
+    if (!available)
+      return
+
+    const before = (await inboxOf(created.strangerId)).length
+    await fire('comment:created', {
+      repositoryId: created.privateRepositoryId,
+      subjectId: created.privateSubjectId,
+      mentioned: [created.strangerId],
+    })
+
+    expect(await inboxOf(created.strangerId)).toHaveLength(before)
+  })
+
+  test('nor does a watcher who can no longer read it', async () => {
+    if (!available)
+      return
+
+    const before = (await inboxOf(created.fanId)).length
+    await fire('pr:opened', { repositoryId: created.privateRepositoryId, subjectId: created.privateSubjectId })
+
+    expect(await inboxOf(created.fanId)).toHaveLength(before)
+  })
+
+  test('a mention in a public repository arrives as a mention', async () => {
+    if (!available)
+      return
+
+    await fire('comment:created', { mentioned: [created.fanId] })
+    const inbox = await inboxOf(created.fanId)
+
+    expect(inbox.at(-1)?.type).toBe('comment:created')
+    expect(inbox.at(-1)?.data.reason).toBe('mentioned')
+  })
+
+  test('a watcher at `all` hears a pull request open', async () => {
+    if (!available)
+      return
+
+    const before = (await inboxOf(created.fanId)).length
+    await fire('pr:opened')
+    const inbox = await inboxOf(created.fanId)
+
+    expect(inbox).toHaveLength(before + 1)
+    expect(inbox.at(-1)?.data.reason).toBe('watching')
+  })
+
+  test('a watcher at `ignore` hears nothing, even when mentioned', async () => {
+    if (!available)
+      return
+
+    await fire('pr:opened')
+    await fire('comment:created', { mentioned: [created.ignorerId] })
+
+    expect(await inboxOf(created.ignorerId)).toHaveLength(0)
+  })
+
+  test('a review request is not broadcast to the rest of the thread', async () => {
+    if (!available)
+      return
+
+    const before = (await inboxOf(created.watcherId)).length
+    await fire('review:requested', { addressed: [created.strangerId] })
+
+    expect(await inboxOf(created.watcherId)).toHaveLength(before)
   })
 })

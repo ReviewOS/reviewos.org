@@ -21,10 +21,11 @@ import type { Channel } from './delivery'
 
 export type Delivery = 'off' | 'immediate' | 'digest'
 
-/** Everything the nine events are, as `app/Notifications/definitions.ts` spells them. */
+/** Everything the ten events are, as `app/Notifications/definitions.ts` spells them. */
 export const PREFERENCE_EVENTS = [
   'review:requested',
   'review:submitted',
+  'issue:assigned',
   'pr:opened',
   'pr:merged',
   'pr:closed',
@@ -46,6 +47,8 @@ export const PREFERENCE_CHANNELS: readonly Channel[] = ['in_app', 'email', 'push
 const ADDRESSED_EVENTS = new Set<string>([
   'review:requested',
   'review:submitted',
+  // Being handed the work is the plainest case of something addressed to you.
+  'issue:assigned',
   // Sent to the instance's administrators by `app/Ops/alerts.ts`, once when
   // something they run breaks and once when it recovers. A day in a digest is
   // a day of somebody's CI not running.

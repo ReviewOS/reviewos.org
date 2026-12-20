@@ -234,3 +234,9 @@ Deliberately separate. This is where forges either invest heavily or ship someth
   interleaves them and a leading line arrives *before* its match, so attached
   naively a result reads as though the code above it is below it - worse than no
   context, because it is confidently wrong.
+
+## Audit, December 2026
+
+- [x] **Search pages came up short or empty when hits were filtered for visibility**, and the
+  total counted hits the reader could not see. Pages are counted in readable hits, with
+  `has_more`, and the search page links each hit to its issue or pull request.

@@ -152,6 +152,9 @@ export default {
    */
   'issue:opened': ['Notify', 'DispatchWebhooks', 'RecordActivity', 'DispatchSubjectRuns'],
   'issue:closed': ['Notify', 'DispatchWebhooks', 'RecordActivity', 'DispatchSubjectRuns'],
+  // Addressed to the people assigned, and to nobody else: an inbox entry and
+  // nothing a webhook or a feed is waiting for yet.
+  'issue:assigned': ['Notify'],
   'comment:created': ['Notify', 'DispatchWebhooks', 'RecordActivity', 'DispatchSubjectRuns'],
   'release:published': ['Notify', 'DispatchWebhooks', 'RecordActivity', 'DispatchSubjectRuns'],
 

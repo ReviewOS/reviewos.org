@@ -657,3 +657,7 @@ to prefer it to a badge nobody is looking at.
 - [x] **Web push endpoints were an unchecked SSRF**, any `https://` URL including internal ones,
   and registering somebody else's endpoint moved it to your account. Endpoints are vetted at
   subscribe and at send, and only the browser holding the keys can move one.
+- [x] **Watching a repository on "all" notified nothing**, an organization mute never applied,
+  and a review request went to every subscriber of the pull request, not the reviewer asked.
+  Watches, mutes and review requests mean what the settings page says; assignment has its own
+  event and notifies only the people newly assigned.
