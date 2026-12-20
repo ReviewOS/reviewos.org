@@ -74,6 +74,7 @@ export default new Action({
       return refuse(request, result.error, result.status)
 
     const changes: Record<string, unknown> = { ...result.changes }
+    let retargeted = false
     const base = result.changes.base_branch
 
     if (base !== undefined && base !== String(pullRequest.base_branch)) {
@@ -89,6 +90,20 @@ export default new Action({
         return refuse(request, `There is no branch named ${base}`, 422)
 
       changes.base_sha = baseSha
+
+      /*
+       * A new base is a new diff, and what was reviewed is not it.
+       *
+       * Retargeting from `develop` to `main` brings every commit on develop
+       * that main lacks into the change. Approvals of the one-file diff kept
+       * counting - with or without `dismiss_stale_reviews`, which only looks
+       * at the head - an armed auto-merge then fired into main, and the cached
+       * mergeability described the old base. All three start over.
+       */
+      changes.mergeable_state = 'unknown'
+      changes.auto_merge_strategy = null
+      changes.auto_merge_by_id = null
+      retargeted = true
 
       // The stack is derived from branch topology rather than declared, so
       // retargeting can join a stack, leave one, or move within it. Recomputing
@@ -138,6 +153,35 @@ export default new Action({
         .set(changes)
         .where('id', '=', Number(pullRequest.id))
         .execute()
+
+      if (retargeted) {
+        const approved: any[] = await db
+          .selectFrom('pull_request_reviews')
+          .select(['reviewer_id'])
+          .where('pull_request_id', '=', Number(pullRequest.id))
+          .where('state', '=', 'approved')
+          .execute()
+
+        await db
+          .updateTable('pull_request_reviews')
+          .set({ state: 'dismissed', dismissed_reason: `The base changed to ${String(changes.base_branch)}` })
+          .where('pull_request_id', '=', Number(pullRequest.id))
+          .where('state', '=', 'approved')
+          .execute()
+
+        // Asked again, as a dismissal by hand does: the approval answered a
+        // request about a diff that no longer exists.
+        const reviewers = [...new Set(approved.map(row => Number(row.reviewer_id)))]
+        if (reviewers.length > 0) {
+          await db
+            .updateTable('pull_request_reviewers')
+            .set({ responded_at: null })
+            .where('pull_request_id', '=', Number(pullRequest.id))
+            .where('reviewer_type', '=', 'user')
+            .where('reviewer_id', 'in', reviewers)
+            .execute()
+        }
+      }
 
       // The shadow row carries title and body, so an edit that changes either
       // has to reach it. `syncIssueRow` writes only the keys it is given, so
