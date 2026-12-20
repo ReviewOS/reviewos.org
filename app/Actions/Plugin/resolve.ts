@@ -17,7 +17,7 @@ import type { PluginReference } from './reference'
 import { db } from '@stacksjs/database'
 import { resolveOwner } from '../Identity/lookup'
 import { runGit } from '../Git/git'
-import { repositoryPath } from '../Git/storage'
+import { servablePathFor } from '../Git/access'
 import { HOOK_STAGES } from '../Runner/hooks'
 import { parseManifest } from './manifest'
 
@@ -143,7 +143,7 @@ async function pluginRepository(
 
   const repository = await db
     .selectFrom('repositories')
-    .select(['id', 'visibility'])
+    .select(['id', 'name', 'visibility'])
     .where('owner_type', '=', ownerType)
     .where('owner_id', '=', ownerId)
     .where('name', '=', name)
@@ -166,12 +166,22 @@ async function pluginRepository(
   if (String(repository.visibility) !== 'public' && !sameOwner && input.operatorAttached !== true)
     return { ok: false, reason: `\`${reference.raw}\`: that plugin is private to another owner` }
 
-  const resolved = repositoryPath(ownerHandle, name)
+  /*
+   * The directory from the row's spellings, through `servablePathFor`.
+   *
+   * The reference's spelling found the row - both lookups compare without case
+   * - and was then used for the directory, which on a case-sensitive
+   * filesystem is a different one, so `Acme/Tools#v1` resolved a repository and
+   * then found no directory for it. It also skipped `ensureLocal`, so a plugin
+   * repository this node had not materialized was reported as having no
+   * directory at all.
+   */
+  const gitDir = await servablePathFor(resolvedOwner.handle, String(repository.name))
 
-  if (!resolved.path)
+  if (!gitDir)
     return { ok: false, reason: `\`${reference.raw}\`: that repository has no directory on this instance` }
 
-  return commitOf(resolved.path, reference)
+  return commitOf(gitDir, reference)
 }
 
 /** Which commit a reference names, and whether the ref was a tag or a branch. */

@@ -186,6 +186,31 @@ describe('the policy, at three levels', () => {
     expect(combined.capabilities).toEqual([])
   })
 
+  test('reads two allowlists with nothing in common as allowing nothing', () => {
+    // The intersection is empty, and an empty allowlist on its own means "no
+    // opinion". Combined, that read as "every plugin": an instance allowing
+    // one plugin and an owner allowing another had between them allowed all.
+    const combined = effectivePolicy([
+      { allowlist: ['acme/one'], requirePinned: false, capabilities: [] },
+      { allowlist: ['acme/two'], requirePinned: false, capabilities: [] },
+    ])
+
+    for (const raw of ['acme/one#v1', 'acme/two#v1', 'evil/anything#v1'])
+      expect(pluginVerdict({ reference: reference(raw), policy: combined }).ok).toBe(false)
+  })
+
+  test('refuses everything when the policy could not be read', () => {
+    const combined = effectivePolicy([
+      { allowlist: [], requirePinned: true, capabilities: [], refusal: 'the plugin policy could not be read' },
+    ])
+
+    const verdict = pluginVerdict({ reference: reference('acme/one#v1'), policy: combined, resolvedRef: 'tag' })
+
+    expect(verdict.ok).toBe(false)
+    if (!verdict.ok)
+      expect(verdict.reason).toContain('could not be read')
+  })
+
   test('refuses a plugin off the allowlist', () => {
     const verdict = pluginVerdict({
       reference: reference('acme/four#v1'),

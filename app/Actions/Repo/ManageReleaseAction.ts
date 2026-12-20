@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
 import { runGit } from '../Git/git'
+import { assetPathsOf, removeAssetBlobs } from '../Release/assets'
 import { repositoryPath } from '../Git/storage'
 import { authorizeRepository } from './authorize'
 import { decideRelease, DRAFT, isUsableTagName, looksLikePrerelease, PUBLISHED } from './releases'
@@ -72,9 +73,14 @@ export default new Action({
 
       // The assets go with it. They are files that only make sense as part of
       // this release, and leaving them would be rows pointing at a release
-      // that is not there.
+      // that is not there - and the bytes behind them, once nothing points at
+      // them, are storage nobody can reach or reclaim. The paths are read
+      // first, while there are rows to read them from; the files go last.
+      const assets = await assetPathsOf({ releaseId: Number(existing.id) })
+
       await db.deleteFrom('release_assets').where('release_id', '=', Number(existing.id)).execute()
       await db.deleteFrom('releases').where('id', '=', Number(existing.id)).execute()
+      await removeAssetBlobs(assets).catch(() => 0)
 
       // The tag is left alone, deliberately. Deleting it would rewrite what a
       // clone contains as a side effect of removing some notes.

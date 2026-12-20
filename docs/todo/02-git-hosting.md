@@ -974,3 +974,21 @@ took effect. `overrides` pins a single version.
 - [x] **A root commit showed no diff, and merge commits showed no files.**
 - [x] **A failed repository create left its directory behind**, blocking the name, and could
   remove one it did not create.
+
+## Second audit
+
+Fixes from the second whole-codebase audit, each with a test that failed before it.
+
+- [x] Pages answer `/_pages/{owner}/...` only on that owner's own subdomain, never on the forge origin
+- [x] A private Pages site is readable by the people who can read its repository, and never cached publicly
+- [x] Raw and media bytes from a private repository are cached `private`, not `public`
+- [x] Changing visibility and managing deploy keys need admin, and the settings page offers them only to admins
+- [x] Settings, releases, Pages, secrets and webhooks are frozen on an archived repository, except unarchiving
+- [x] Release drafts are listed only for people who can manage releases
+- [x] Disk paths come from the stored owner and repository names, never the URL's spelling; a case-only rename is not a clash
+- [x] Release asset files are deleted with their release or repository
+- [x] The file view cuts very long lines and bounds a window at 1 MiB
+- [x] A GPG key verifies only the addresses its account has verified
+- [x] A plugin policy whose allowlists share nothing refuses everything, and a failed policy read refuses rather than allows
+- [x] Custom Pages domains cannot claim the forge's own host or the Pages domain
+- [x] Pages can be enabled and published on MySQL: timestamps go through `dbTimestamp()`

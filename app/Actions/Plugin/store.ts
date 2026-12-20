@@ -39,10 +39,22 @@ function lines(value: unknown): string[] {
 
 /** The instance's policy, and the owner's, in the order they narrow. */
 export async function policyLevels(input: { ownerType?: string, ownerId?: number, poolId?: number }): Promise<PluginPolicy[]> {
-  const rows: PolicyRow[] = await rescue(() => db
+  /*
+   * A policy that could not be read refuses rather than permits.
+   *
+   * This was `rescue(..., [])`, and no rows is the shape of an instance that
+   * never configured a policy: a database that would not answer for a moment
+   * let every plugin through every allowlist, on exactly the runs nobody was
+   * watching. The run fails with the reason instead, and the next one, with a
+   * database that answers, decides properly.
+   */
+  const rows: PolicyRow[] | null = await rescue(() => db
     .selectFrom('plugin_policies')
     .select(['scope_type', 'scope_id', 'allowlist', 'require_pinned', 'capabilities'])
-    .execute(), [])
+    .execute(), null)
+
+  if (rows === null)
+    return [{ allowlist: [], requirePinned: true, capabilities: [], refusal: 'the plugin policy could not be read' }]
 
   const found: PluginPolicy[] = []
 

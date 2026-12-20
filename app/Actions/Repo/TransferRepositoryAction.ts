@@ -42,7 +42,11 @@ export default new Action({
   },
 
   responses: {
-    200: { description: 'Transferred. The repository is now under the new owner, and its old path redirects.' },
+    // Nothing records a repository's old path, so nothing redirects from it:
+    // `owner_aliases` reserves and redirects a whole handle, not one
+    // repository under it. Promising a redirect here told integrators their
+    // old clone URLs would keep working, and they answer 404.
+    200: { description: 'Transferred. The repository is now under the new owner, at a new path; its old path is not redirected, so clone URLs and links that use it need updating.' },
     401: { description: 'Unauthenticated.' },
     403: { description: 'Not yours to transfer, or not somewhere you may transfer it to.' },
     404: { description: 'No such repository, or none this caller may see. A private repository answers this rather than 403, because a 403 confirms it exists.' },

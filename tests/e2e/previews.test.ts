@@ -10,7 +10,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { rescue } from '@stacksjs/error-handling'
 
-const created = { ownerId: 0, repositoryId: 0, pullRequestId: 0, handle: '', name: '', token: '' }
+const created = { ownerId: 0, repositoryId: 0, pullRequestId: 0, handle: '', name: '', token: '', strangerId: 0, strangerRepositoryId: 0, strangerPullRequestId: 0 }
 
 let available = false
 let db: any = null
@@ -97,6 +97,41 @@ beforeAll(async () => {
       await db.insertInto('access_token_permissions').values({ access_token_id: Number(tokenRow?.id), scope, level }).execute()
 
     created.token = secret.token
+
+    // Somebody else's repository and pull request, which this owner's write
+    // access must not reach.
+    const strangerHandle = unique('prevx')
+    const stranger: any = await db.insertInto('users')
+      .values({ name: 'Previews stranger', email: `${strangerHandle}@example.com`, handle: strangerHandle, password: 'x' })
+      .returning(['id']).executeTakeFirst()
+
+    created.strangerId = Number(stranger?.id)
+
+    const strangerName = unique('repo')
+    const strangerRepository: any = await db.insertInto('repositories').values({
+      owner_type: 'user',
+      owner_id: created.strangerId,
+      name: strangerName,
+      visibility: 'public',
+      default_branch: 'main',
+      disk_path: `${strangerHandle}/${strangerName}.git`,
+    }).returning(['id']).executeTakeFirst()
+
+    created.strangerRepositoryId = Number(strangerRepository?.id)
+
+    const strangerPull: any = await db.insertInto('pull_requests').values({
+      repository_id: created.strangerRepositoryId,
+      number: 1,
+      title: 'Somebody else’s change',
+      author_id: created.strangerId,
+      state: 'open',
+      base_branch: 'main',
+      head_branch: 'feature',
+      head_sha: 'f'.repeat(40),
+      base_sha: 'b'.repeat(40),
+    }).returning(['id']).executeTakeFirst()
+
+    created.strangerPullRequestId = Number(strangerPull?.id)
     available = true
   }
   catch (error) {
@@ -116,6 +151,14 @@ afterAll(async () => {
       await rescue(() => db.deleteFrom('pull_requests').where('repository_id', '=', created.repositoryId).execute(), undefined)
       await rescue(() => db.deleteFrom('repositories').where('id', '=', created.repositoryId).execute(), undefined)
     }
+
+    if (created.strangerRepositoryId) {
+      await rescue(() => db.deleteFrom('pull_requests').where('repository_id', '=', created.strangerRepositoryId).execute(), undefined)
+      await rescue(() => db.deleteFrom('repositories').where('id', '=', created.strangerRepositoryId).execute(), undefined)
+    }
+
+    if (created.strangerId)
+      await rescue(() => db.deleteFrom('users').where('id', '=', created.strangerId).execute(), undefined)
 
     if (created.ownerId) {
       await rescue(() => db.deleteFrom('access_tokens').where('user_id', '=', created.ownerId).execute(), undefined)
@@ -523,5 +566,64 @@ describe('a staged rollout', () => {
     expect(active).toHaveLength(1)
     expect(String(active[0].url)).toBe('https://five.test')
     expect(String(active[0].reason)).toContain(String(older.body.deployment.id))
+  }, 180_000)
+})
+
+describe('somebody else’s pull request', () => {
+  test('cannot be given a preview by a repository it does not belong to', async () => {
+    if (!available)
+      return
+
+    // Write on this repository is not write on that one. Before the check, the
+    // row was stored against whatever id arrived and the link appeared on the
+    // stranger's review.
+    const { status } = await deployments({
+      operation: 'create',
+      environment: 'preview',
+      sha: 'a'.repeat(40),
+      url: 'https://phish.example',
+      state: 'active',
+      pull_request: created.strangerPullRequestId,
+    })
+
+    expect(status).toBe(422)
+
+    const { previewsFor } = await import('../../app/Actions/Deploy/previews')
+
+    expect(await previewsFor(created.strangerPullRequestId)).toEqual([])
+  }, 180_000)
+
+  test('and a row written before that check does not show on it either', async () => {
+    if (!available)
+      return
+
+    await db.insertInto('deployments').values({
+      repository_id: created.repositoryId,
+      environment: 'preview',
+      head_sha: 'a'.repeat(40),
+      ref: '',
+      pull_request_id: created.strangerPullRequestId,
+      url: 'https://phish.example',
+      state: 'active',
+    }).execute()
+
+    const { previewsFor } = await import('../../app/Actions/Deploy/previews')
+
+    expect(await previewsFor(created.strangerPullRequestId)).toEqual([])
+  }, 180_000)
+
+  test('nor can a deployment claim another repository’s run', async () => {
+    if (!available)
+      return
+
+    const { status } = await deployments({
+      operation: 'create',
+      environment: 'staging',
+      sha: 'a'.repeat(40),
+      state: 'active',
+      run: 2_147_483_000,
+    })
+
+    expect(status).toBe(422)
   }, 180_000)
 })

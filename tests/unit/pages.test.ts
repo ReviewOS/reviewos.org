@@ -6,11 +6,12 @@
 // and the tests below are the rules that make them safe rather than a
 // description of how the code happens to work.
 
-import { describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { buildTar } from '../../app/Actions/Artifact/tar'
 import { isSafeEntryName, maybeGunzip, untar } from '../../app/Actions/Pages/untar'
 import { contentTypeFor, resolveSitePath } from '../../app/Actions/Pages/site'
-import { normalizeHost, parsePagesRequest } from '../../app/Actions/Pages/host'
+import { mountMayServe, normalizeHost, parsePagesRequest, requestHost, reservedPagesDomain } from '../../app/Actions/Pages/host'
+import pagesConfig from '../../config/pages'
 import { branchOfRef } from '../../app/Actions/Pages/publish'
 import { STARTERS } from '../../app/Actions/Workflow/templates'
 
@@ -139,6 +140,64 @@ describe('a host becomes a site', () => {
 
   test('and the bare suffix, which belongs to nobody', () => {
     expect(parsePagesRequest(suffix, '/docs/')).toBeNull()
+  })
+})
+
+describe('the forge is never a site', () => {
+  // Configured here rather than read from the environment, so these cases run
+  // on an instance with Pages off as well as on one with it on.
+  const saved = { domain: '', appUrl: undefined as string | undefined, custom: true }
+
+  beforeAll(() => {
+    saved.domain = pagesConfig.domain
+    saved.appUrl = process.env.APP_URL
+    saved.custom = pagesConfig.customDomains
+    pagesConfig.domain = 'pages.example.com'
+    pagesConfig.customDomains = true
+    process.env.APP_URL = 'https://forge.example.com'
+  })
+
+  afterAll(() => {
+    pagesConfig.domain = saved.domain
+    pagesConfig.customDomains = saved.custom
+    if (saved.appUrl === undefined)
+      delete process.env.APP_URL
+    else
+      process.env.APP_URL = saved.appUrl
+  })
+
+  test('the forge’s host and its subdomains cannot be claimed as a site’s domain', () => {
+    expect(reservedPagesDomain('forge.example.com')).not.toBeNull()
+    expect(reservedPagesDomain('docs.forge.example.com')).not.toBeNull()
+    expect(reservedPagesDomain('FORGE.example.com:443')).not.toBeNull()
+    // Nor anything under the Pages host, which belongs to its owners already.
+    expect(reservedPagesDomain('pages.example.com')).not.toBeNull()
+    expect(reservedPagesDomain('acme.pages.example.com')).not.toBeNull()
+    // A name that merely ends in the same letters is somebody else's.
+    expect(reservedPagesDomain('notforge.example.com')).toBeNull()
+    expect(reservedPagesDomain('docs.acme.org')).toBeNull()
+  })
+
+  test('and a row that claimed one before the check existed still does not answer there', () => {
+    expect(parsePagesRequest('forge.example.com', '/')).toBeNull()
+    expect(parsePagesRequest('docs.forge.example.com', '/')).toBeNull()
+    expect(parsePagesRequest('docs.acme.org', '/')?.kind).toBe('domain')
+  })
+
+  test('the mount answers only on the owner’s own Pages host', () => {
+    expect(mountMayServe('acme.pages.example.com', 'acme')).toBe(true)
+    expect(mountMayServe('ACME.pages.example.com:443', 'Acme')).toBe(true)
+    expect(mountMayServe('forge.example.com', 'acme')).toBe(false)
+    expect(mountMayServe('other.pages.example.com', 'acme')).toBe(false)
+    expect(mountMayServe('pages.example.com', 'acme')).toBe(false)
+  })
+
+  test('the host is the one the browser asked for, through the proxy', () => {
+    const proxied = { headers: new Headers({ 'host': '127.0.0.1:3008', 'x-forwarded-host': 'acme.pages.example.com, 10.0.0.2' }) }
+    const direct = { headers: new Headers({ host: 'forge.example.com' }) }
+
+    expect(requestHost(proxied)).toBe('acme.pages.example.com')
+    expect(requestHost(direct)).toBe('forge.example.com')
   })
 })
 

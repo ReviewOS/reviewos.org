@@ -39,6 +39,12 @@ export default {
      * mutating verb - does not cover it, and the page process would answer a
      * request for somebody's published documentation with a rendered forge
      * page. Which reads, to whoever published it, as Pages not working.
+     *
+     * Proxying it from every host is safe only because the API process
+     * refuses it on every host but the owner's own Pages one, reading the
+     * `X-Forwarded-Host` this proxy sets (`mountMayServe` in
+     * `app/Actions/Pages/host.ts`). A site answered at
+     * `https://forge/_pages/...` would run its script on the forge's origin.
      */
     prefixes: ['/git/', '/_pages/'],
   },

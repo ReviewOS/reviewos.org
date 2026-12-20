@@ -85,10 +85,26 @@ export interface PreviewLink {
  * nothing is worse than no link.
  */
 export async function previewsFor(pullRequestId: number): Promise<PreviewLink[]> {
+  /*
+   * Narrowed to the pull request's own repository, so a deployment only counts
+   * when that repository recorded it. The insert checks that now; this is what
+   * keeps a row written before it did - another repository's deployment naming
+   * this pull request's id - from drawing a link on somebody else's review.
+   */
+  const pullRequest = await rescue(() => db
+    .selectFrom('pull_requests')
+    .select(['repository_id'])
+    .where('id', '=', pullRequestId)
+    .executeTakeFirst(), null)
+
+  if (!pullRequest)
+    return []
+
   const rows = await rescue(() => db
     .selectFrom('deployments')
     .select(['environment', 'url', 'state', 'head_sha', 'workflow_run_id'])
     .where('pull_request_id', '=', pullRequestId)
+    .where('repository_id', '=', Number(pullRequest.repository_id))
     .where('state', 'in', [...LIVE_STATES])
     .orderBy('id', 'desc')
     .execute(), [])

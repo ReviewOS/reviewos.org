@@ -239,8 +239,12 @@ describe('allowedOnArchivedRepository', () => {
     expect(allowedOnArchivedRepository('repository:read')).toBe(true)
   })
 
-  test('settings survive, or archiving would be irreversible', () => {
-    expect(allowedOnArchivedRepository('repository:settings')).toBe(true)
+  test('settings are frozen with everything else', () => {
+    // They gate releases, assets, Pages, secrets and webhooks too, and exempting
+    // them kept an archived repository publishing. The unarchive itself gets
+    // through because `UpdateSettingsAction` decides the freeze on the fields,
+    // not the ability - see `tests/e2e/repository-authority.test.ts`.
+    expect(allowedOnArchivedRepository('repository:settings')).toBe(false)
   })
 
   test('deciding what to do with it survives', () => {
@@ -249,7 +253,7 @@ describe('allowedOnArchivedRepository', () => {
   })
 
   test('every other ability is frozen', () => {
-    const exempt = new Set(['repository:read', 'wiki:read', 'project:read', 'package:read', 'repository:settings', 'repository:delete', 'repository:transfer'])
+    const exempt = new Set(['repository:read', 'wiki:read', 'project:read', 'package:read', 'repository:delete', 'repository:transfer'])
 
     for (const ability of Object.keys(REPOSITORY_ABILITIES) as (keyof typeof REPOSITORY_ABILITIES)[]) {
       if (!exempt.has(ability))

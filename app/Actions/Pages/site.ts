@@ -9,6 +9,7 @@
 import { db } from '@stacksjs/database'
 import { join } from 'node:path'
 import { rescue } from '@stacksjs/error-handling'
+import { dbTimestamp } from '../Support/sql'
 
 /** The artifact name a run has to publish under. */
 export const PAGES_ARTIFACT = 'pages'
@@ -111,7 +112,11 @@ export async function ensureSite(repositoryId: number): Promise<PagesSiteRow> {
       live_sha: '',
       last_error: '',
       uuid: crypto.randomUUID(),
-      created_at: new Date().toISOString(),
+      // `dbTimestamp`, because the column is a DATETIME: MySQL refuses the ISO
+      // spelling outright, the `rescue` around this swallowed the refusal, and
+      // every site's row came back as the placeholder below with an id of 0 -
+      // so turning Pages on saved nothing, on the default database.
+      created_at: dbTimestamp(),
     } as any)
     .execute(), null)
 

@@ -20,6 +20,7 @@ import {
   isAssetKey,
   MAX_ASSET_BYTES,
   newAssetKey,
+  removeAssetBlobs,
 } from '../../app/Actions/Release/assets'
 
 describe('assetHeaders', () => {
@@ -199,4 +200,43 @@ test('a large streamed asset is hashed without reading a whole-file buffer', asy
   await expect(storeAssetUpload(store as any, 'release-assets/fixture', { size: 1, stream: () => new Response('too many').body! })).rejects.toThrow('exceeded')
   await expect(storeAssetUpload(store as any, 'release-assets/fixture', { size: 10, stream: () => new Response('short').body! })).rejects.toThrow('did not match')
   expect(decideAsset('file', Number.NaN).ok).toBe(false)
+})
+
+describe('removing the bytes when the rows go', () => {
+  // Deleting a release removed its rows and left every binary in the store,
+  // with nothing pointing at it and no sweep that would find it.
+  test('deletes each stored asset, in either shape the column holds', async () => {
+    const deleted: string[] = []
+    const store = {
+      driver: 'memory',
+      put: async () => ({ key: '', size: 0 }),
+      get: async () => null,
+      stat: async () => null,
+      delete: async (key: string) => { deleted.push(key) },
+      list: async () => [],
+    } as any
+
+    const legacy = 'storage/release-assets/ab/cd/abcd0000000000000000000000000000'
+    const current = 'release-assets/ef/01/ef010000000000000000000000000000'
+
+    expect(await removeAssetBlobs([legacy, current, ''], store)).toBe(2)
+    expect(deleted).toEqual([
+      'release-assets/ab/cd/abcd0000000000000000000000000000',
+      current,
+    ])
+  })
+
+  test('and one the store refuses does not keep the rest', async () => {
+    const deleted: string[] = []
+    const store = {
+      delete: async (key: string) => {
+        if (key.endsWith('1'))
+          throw new Error('refused')
+        deleted.push(key)
+      },
+    } as any
+
+    expect(await removeAssetBlobs(['release-assets/aa/aa/aaaa1', 'release-assets/bb/bb/bbbb2'], store)).toBe(1)
+    expect(deleted).toEqual(['release-assets/bb/bb/bbbb2'])
+  })
 })

@@ -136,17 +136,24 @@ export type RepositoryAbility = keyof typeof REPOSITORY_ABILITIES
  * new ability added to the table above is frozen by default, and an ability
  * that should survive archiving has to be argued for here.
  *
- * Four survive. Reading, because that is what archiving is for. Settings,
- * because otherwise archiving is irreversible and nobody means that. Delete and
+ * Three survive. Reading, because that is what archiving is for. Delete and
  * transfer, because the whole reason a repository is archived is that somebody
  * is deciding what to do with it, and both of those are answers.
+ *
+ * `repository:settings` is deliberately not one of them. It was, so that an
+ * archived repository could be unarchived - and because it is also the gate on
+ * releases, asset uploads, Pages, secrets, variables and webhooks, an archived
+ * repository went on publishing releases and sites as though nothing had
+ * happened. The unarchive itself is the one settings change that has to get
+ * through, and `UpdateSettingsAction` lets exactly that through by asking
+ * `authorizeRepository` to skip this check and applying `allowedWhileArchived`
+ * to the change instead.
  */
 export const ARCHIVE_EXEMPT_ABILITIES = new Set<RepositoryAbility>([
   'repository:read',
   'wiki:read',
   'project:read',
   'package:read',
-  'repository:settings',
   'repository:delete',
   'repository:transfer',
 ])

@@ -60,6 +60,9 @@ const repoActions = await repositoryHeaderActions(repoAccess, ownerHandle, repos
 // change anything gets the same answer a stranger gets, because a settings page
 // that renders read-only is a settings page people file bugs about.
 const mayEdit = Boolean(repoAccess?.can('repository:settings'))
+// Visibility and deploy keys are admin decisions: either one changes who can
+// read the code, which a maintainer may not do.
+const mayAdminister = Boolean(repoAccess?.can('collaborator:manage'))
 const mayDelete = Boolean(repoAccess?.can('repository:delete'))
 const mayTransfer = Boolean(repoAccess?.can('repository:transfer'))
 
@@ -313,11 +316,16 @@ const fullName = `${ownerHandle}/${repositoryName}`
 
           <label class="field">
             <span class="label">Visibility</span>
-            <select class="input" name="visibility">
-              <option value="public" {{ repoRow.visibility === 'public' ? 'selected' : '' }}>Public - anybody can read and clone it</option>
-              <option value="internal" {{ repoRow.visibility === 'internal' ? 'selected' : '' }}>Internal - anybody signed in to this instance</option>
-              <option value="private" {{ repoRow.visibility === 'private' ? 'selected' : '' }}>Private - only people you give access to</option>
-            </select>
+            @if (mayAdminister)
+              <select class="input" name="visibility">
+                <option value="public" {{ repoRow.visibility === 'public' ? 'selected' : '' }}>Public - anybody can read and clone it</option>
+                <option value="internal" {{ repoRow.visibility === 'internal' ? 'selected' : '' }}>Internal - anybody signed in to this instance</option>
+                <option value="private" {{ repoRow.visibility === 'private' ? 'selected' : '' }}>Private - only people you give access to</option>
+              </select>
+            @else
+              <span class="input muted">{{ repoRow.visibility }}</span>
+              <span class="hint muted">Only an admin of this repository can change who can see it.</span>
+            @endif
           </label>
 
           <div class="actions">
@@ -639,6 +647,8 @@ const fullName = `${ownerHandle}/${repositoryName}`
         </section>
       @endif
 
+      {{-- Admin only: adding a key that can push is handing out access. --}}
+      @if (mayAdminister)
       <section class="card panel">
         <h2 class="card-title">Deploy keys</h2>
 
@@ -717,6 +727,7 @@ const fullName = `${ownerHandle}/${repositoryName}`
           </ul>
         @endif
       </section>
+      @endif
 
       <section class="card panel" id="secrets">
         <h2 class="card-title">Workflow secrets</h2>

@@ -26,6 +26,15 @@ export interface PluginPolicy {
   requirePinned: boolean
   /** Capabilities permitted here. Empty means none, which is the safe way round. */
   capabilities: readonly string[]
+  /**
+   * Set when no plugin may run here at all, and why.
+   *
+   * The allowlist cannot say that by itself, because an empty one means "no
+   * opinion" at a single level. Combined levels need a third answer: two
+   * allowlists with nothing in common narrow to nothing, and the policy that
+   * could not be read at all permits nothing either.
+   */
+  refusal?: string
 }
 
 export const OPEN_POLICY: PluginPolicy = { allowlist: [], requirePinned: false, capabilities: [] }
@@ -36,18 +45,21 @@ export const OPEN_POLICY: PluginPolicy = { allowlist: [], requirePinned: false, 
  * Allowlists intersect, `requirePinned` is true if any level asks for it, and
  * capabilities intersect - all three because narrowing is the only direction a
  * lower level may move. An empty allowlist at a level means that level has no
- * opinion, so it does not narrow.
+ * opinion, so it does not narrow; an empty *intersection* means the levels
+ * that did have one agree on nothing, and is a refusal.
  */
 export function effectivePolicy(levels: ReadonlyArray<PluginPolicy | null | undefined>): PluginPolicy {
   let allowlist: string[] | null = null
   let capabilities: string[] | null = null
   let requirePinned = false
+  let refusal: string | undefined
 
   for (const level of levels) {
     if (!level)
       continue
 
     requirePinned = requirePinned || level.requirePinned
+    refusal = refusal ?? level.refusal
 
     if (level.allowlist.length > 0) {
       allowlist = allowlist === null
@@ -68,10 +80,22 @@ export function effectivePolicy(levels: ReadonlyArray<PluginPolicy | null | unde
     }
   }
 
+  /*
+   * Two allowlists with nothing in common allow nothing.
+   *
+   * Returned as an empty list this read as "no opinion" - the same empty list
+   * a level that never configured anything has - and `pluginVerdict` let every
+   * plugin through. An instance that allowed `acme/one` and an owner that
+   * allowed `acme/two` had between them allowed the whole world.
+   */
+  if (allowlist !== null && allowlist.length === 0)
+    refusal = refusal ?? 'the plugin allowlists that apply here have no plugin in common'
+
   return {
     allowlist: allowlist ?? [],
     requirePinned,
     capabilities: capabilities ?? [],
+    ...(refusal ? { refusal } : {}),
   }
 }
 
@@ -93,6 +117,9 @@ export function pluginVerdict(input: {
   resolvedRef?: 'commit' | 'tag' | 'branch' | null
 }): PluginVerdict {
   const { reference, policy } = input
+
+  if (policy.refusal)
+    return { ok: false, reason: `\`${reference.raw}\` may not run: ${policy.refusal}` }
 
   if (policy.allowlist.length > 0 && !allowed(reference, policy.allowlist))
     return { ok: false, reason: `\`${reference.raw}\` is not on this instance's plugin allowlist` }

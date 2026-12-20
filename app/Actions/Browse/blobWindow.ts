@@ -41,6 +41,34 @@ export const BLOB_WINDOW_LINES = 2000
  */
 export const MAX_WINDOWED_BYTES = 64 * 1024 * 1024
 
+/**
+ * The most characters of one line that are kept.
+ *
+ * The window counts lines, and a line has no size of its own: a minified
+ * bundle or a one-line JSON dump is a single line of fifty megabytes, so a
+ * window of "two thousand lines" was a fifty megabyte response, highlighted,
+ * held whole in memory on the way through, and pasted into one table cell. Past
+ * this a line is cut and says how much was left out - the raw file is a link
+ * away for whoever needs the rest, which is what `readBlob`'s size ceiling
+ * offers the whole-file view.
+ */
+export const MAX_LINE_CHARS = 4000
+
+/**
+ * The most characters one window carries, all lines together.
+ *
+ * The per-line cap alone still allows two thousand lines at that length. A
+ * window that reaches this stops early and is simply shorter: the reader asks
+ * for the next one from where it ended, so nothing is skipped and nothing has
+ * to be explained.
+ */
+export const MAX_WINDOW_CHARS = 1024 * 1024
+
+/** What a cut line ends with, so the cut is never mistaken for the file. */
+export function truncationNotice(dropped: number): string {
+  return ` … [${dropped.toLocaleString('en-US')} more characters on this line; open the raw file to read them]`
+}
+
 export interface BlobWindow {
   /** The lines asked for, in order, without their newlines. */
   lines: string[]
@@ -69,6 +97,8 @@ export interface BlobWindow {
   tooLarge: boolean
   /** True when a NUL byte appeared, which is git's own heuristic for binary. */
   binary: boolean
+  /** How many lines in `lines` were cut at `MAX_LINE_CHARS`. */
+  truncatedLines: number
   error: string | null
 }
 
@@ -138,7 +168,7 @@ export async function readBlobWindow(
   path: string,
   request: { from?: number, count?: number, language?: string | null } = {},
 ): Promise<BlobWindow> {
-  const empty = { lines: [], from: 1, total: 0, size: 0, tooLarge: false, binary: false, resume: null }
+  const empty = { lines: [], from: 1, total: 0, size: 0, tooLarge: false, binary: false, truncatedLines: 0, resume: null }
 
   if (!isSafeRevision(ref) || !path || path.startsWith('-'))
     return { ...empty, error: 'Invalid ref' }
@@ -176,8 +206,8 @@ export async function readBlobWindow(
    * file that may be sixty megabytes.
    */
   const ring: string[] = new Array(wanted.count)
+  const ringCut: boolean[] = new Array(wanted.count)
 
-  let carry = ''
   let seen = 0
   let binary = false
 
@@ -194,14 +224,57 @@ export async function readBlobWindow(
    */
   const walk = new ScopeWalk(wanted.from > 1 ? (request.language ?? null) : null)
 
-  const take = (line: string): void => {
+  // Characters kept so far, and whether the window stopped at its ceiling. A
+  // window that stops keeps nothing further, so what it holds is contiguous.
+  let keptChars = 0
+  let keptCut = 0
+  let full = false
+
+  const take = (line: string, cut: boolean): void => {
     seen += 1
-    if (seen < wanted.from)
+    if (seen < wanted.from) {
       walk.push(line)
-    else if (kept.length < wanted.count)
-      kept.push(line)
+    }
+    else if (kept.length < wanted.count && !full) {
+      // Always at least one line, so a window is never empty for a file that
+      // has lines in it.
+      if (kept.length > 0 && keptChars + line.length > MAX_WINDOW_CHARS)
+        full = true
+      else {
+        kept.push(line)
+        keptChars += line.length
+        keptCut += cut ? 1 : 0
+      }
+    }
 
     ring[(seen - 1) % wanted.count] = line
+    ringCut[(seen - 1) % wanted.count] = cut
+  }
+
+  /*
+   * The line being read: its first `MAX_LINE_CHARS` characters and a count of
+   * the rest. A line is never held whole past that, however long it runs, so a
+   * single fifty megabyte line costs what a short one does.
+   */
+  let carry = ''
+  let dropped = 0
+
+  const append = (piece: string): void => {
+    const room = MAX_LINE_CHARS - carry.length
+
+    if (piece.length <= room) {
+      carry += piece
+    }
+    else {
+      carry += piece.slice(0, Math.max(0, room))
+      dropped += piece.length - Math.max(0, room)
+    }
+  }
+
+  const endLine = (): void => {
+    take(dropped > 0 ? carry + truncationNotice(dropped) : carry, dropped > 0)
+    carry = ''
+    dropped = 0
   }
 
   // `close` rather than `exit`, so a failure's reason has been read by the time
@@ -220,19 +293,22 @@ export async function readBlobWindow(
     // Node readables apply backpressure through the iterator, so git is slowed
     // by a slow reader rather than filling memory with what nobody has taken.
     for await (const chunk of child.stdout) {
-      const text = carry + (chunk as string)
+      const text = chunk as string
 
       if (!binary && text.includes('\0'))
         binary = true
 
+      // Every newline ends the line being read. The last piece has no newline
+      // yet: it is either the start of the next line or the file's final line,
+      // and only the end of the stream says which.
       const parts = text.split('\n')
-      // The last piece has no newline yet: it is either the start of the next
-      // line or the file's final line, and only the end of the stream says
-      // which.
-      carry = parts.pop() ?? ''
 
-      for (const line of parts)
-        take(line)
+      for (let index = 0; index < parts.length; index++) {
+        append(parts[index]!)
+
+        if (index < parts.length - 1)
+          endLine()
+      }
     }
   }
   catch {
@@ -242,8 +318,8 @@ export async function readBlobWindow(
 
   // A trailing newline leaves an empty carry, and that is not a line: a file
   // ending `b\n` has two lines, not three.
-  if (carry !== '')
-    take(carry)
+  if (carry !== '' || dropped > 0)
+    endLine()
 
   if (await done !== 0)
     return { ...empty, size: byteSize, error: 'Could not read file' }
@@ -253,13 +329,29 @@ export async function readBlobWindow(
 
   // Asked for a window that starts past the end: answer with the last one.
   if (kept.length === 0 && seen > 0) {
-    const size = Math.min(wanted.count, seen)
+    // Counted back from the end until the window's ceiling, so the last window
+    // is bounded the same way as any other - and still ends at the last line.
+    const available = Math.min(wanted.count, seen)
+    let size = 0
+    let chars = 0
+
+    while (size < available) {
+      const line = ring[(seen - 1 - size) % wanted.count]!
+      if (size > 0 && chars + line.length > MAX_WINDOW_CHARS)
+        break
+      chars += line.length
+      size += 1
+    }
+
     const first = seen - size
+    let cut = 0
 
-    for (let index = 0; index < size; index++)
+    for (let index = 0; index < size; index++) {
       kept.push(ring[(first + index) % wanted.count]!)
+      cut += ringCut[(first + index) % wanted.count] ? 1 : 0
+    }
 
-    return { lines: kept, from: first + 1, total: seen, size: byteSize, tooLarge: false, binary: false, resume: null, error: null }
+    return { lines: kept, from: first + 1, total: seen, size: byteSize, tooLarge: false, binary: false, truncatedLines: cut, resume: null, error: null }
   }
 
   const window = blobWindowFor(seen, wanted.from, wanted.count)
@@ -271,7 +363,9 @@ export async function readBlobWindow(
     size: byteSize,
     tooLarge: false,
     binary: false,
+    truncatedLines: keptCut,
     resume: walk.finish(),
     error: null,
   }
 }
+

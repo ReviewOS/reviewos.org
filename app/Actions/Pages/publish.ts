@@ -31,6 +31,7 @@ import { readArtifactBytes } from '../Artifact/read'
 import { PAGES_ARTIFACT, siteDirectory, siteFor } from './site'
 import { maybeGunzip, untar } from './untar'
 import { rescue } from '@stacksjs/error-handling'
+import { dbTimestamp } from '../Support/sql'
 
 export interface PublishOutcome {
   ok: boolean
@@ -177,7 +178,10 @@ export async function publishRun(runId: number): Promise<PublishOutcome> {
       live_artifact_id: Number(artifact.id),
       live_run_id: runId,
       live_sha: sha,
-      live_at: new Date().toISOString(),
+      // A DATETIME column. The ISO spelling is refused by MySQL, and inside
+      // `rescue` that refusal was silent: the files were written and the site
+      // never pointed at them.
+      live_at: dbTimestamp(),
       last_error: '',
     })
     .where('id', '=', site.id)

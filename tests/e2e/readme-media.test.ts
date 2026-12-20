@@ -309,6 +309,52 @@ describe('the raw endpoint, which this does not change', () => {
   })
 })
 
+describe('caching a file under a commit id', () => {
+  /**
+   * Hard caching needs both halves: a commit id, because a branch moves, and a
+   * public repository, because a shared cache hands what it kept to whoever
+   * asks next. A private file under a commit id was `public, immutable` for a
+   * year, so a CDN kept it after the first reader's access had been checked and
+   * before anybody else's could be.
+   */
+  test('is shared for a public repository and private for a private one', async () => {
+    if (!available)
+      return
+
+    const db = (globalThis as any).db
+    const sha = (await Bun.$`git --git-dir ${created.diskPath} rev-parse refs/heads/main`.text()).trim()
+    const { createToken } = await import('@stacksjs/auth')
+    const issued: any = await createToken(created.ownerId, 'readme media cache test')
+    const session = String(issued?.plainTextToken ?? issued?.token ?? issued)
+
+    const fetchBoth = async (): Promise<Array<string | null>> => {
+      const headers = { Authorization: `Bearer ${session}` }
+      const raw = new URLSearchParams({ owner: created.handle, repo: created.name, ref: sha, path: 'notes.txt' })
+      const media = new URLSearchParams({ owner: created.handle, repo: created.name, ref: sha, path: 'public/images/social.png' })
+
+      return await Promise.all([
+        fetch(`http://127.0.0.1:${port}/api/repos/raw?${raw.toString()}`, { headers }).then(answer => answer.headers.get('cache-control')),
+        fetch(`http://127.0.0.1:${port}/api/repos/media?${media.toString()}`, { headers }).then(answer => answer.headers.get('cache-control')),
+      ])
+    }
+
+    for (const control of await fetchBoth())
+      expect(control).toStartWith('public')
+
+    await db.updateTable('repositories').set({ visibility: 'private' }).where('id', '=', created.repositoryId).execute()
+
+    try {
+      for (const control of await fetchBoth()) {
+        expect(control).toStartWith('private')
+        expect(control).toContain('immutable')
+      }
+    }
+    finally {
+      await db.updateTable('repositories').set({ visibility: 'public' }).where('id', '=', created.repositoryId).execute()
+    }
+  })
+})
+
 /**
  * The panel beside the file list.
  *

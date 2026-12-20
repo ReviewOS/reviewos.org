@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
 import { browseContext } from '../Browse/context'
+import { authorizeRepository } from './authorize'
 import { isDraft, latestRelease, sortReleases } from './releases'
 
 /**
@@ -47,7 +48,7 @@ export default new Action({
     // Read access is not enough to see a draft, and browseContext has already
     // established that the caller can read. Asked separately rather than
     // folded into the query so the rule is legible.
-    const maySeeDrafts = viewerId !== null && await canWrite(Number(repository.id), viewerId)
+    const maySeeDrafts = viewerId !== null && await mayEditReleases(request)
     const visible = maySeeDrafts ? rows : rows.filter(row => !isDraft(row))
 
     const releases = sortReleases(visible).map(release => ({
@@ -76,42 +77,19 @@ export default new Action({
 })
 
 /**
- * Whether somebody may write to this repository, which is what seeing a draft
- * requires.
+ * Whether the caller may see drafts, which is whether they may write releases.
  *
- * A direct collaborator grant above read, or an organization role that carries
- * one. Deliberately narrow: this decides who sees unfinished announcements, and
- * the cost of getting it wrong is somebody's half-written changelog in public.
+ * Through `authorizeRepository` and the ability the release endpoints and the
+ * releases page use, `repository:settings`, so the list and the page answer the
+ * same question the same way. This had its own query over the collaborator and
+ * organization tables, which saw neither team grants nor a token's narrowing,
+ * and counted an organization role the rest of the product would not have: one
+ * still pending, or one held without the second factor the organization
+ * requires. A draft is somebody's half-written changelog, and the rule for who
+ * may read it must be the one that decides who may write it.
  */
-async function canWrite(repositoryId: number, userId: number): Promise<boolean> {
-  const collaborator = await db
-    .selectFrom('repo_collaborators')
-    .select(['permission'])
-    .where('repository_id', '=', repositoryId)
-    .where('user_id', '=', userId)
-    .executeTakeFirst()
+async function mayEditReleases(request: RequestInstance): Promise<boolean> {
+  const auth = await authorizeRepository(request, 'repository:read')
 
-  if (collaborator && ['write', 'maintain', 'admin'].includes(String(collaborator.permission)))
-    return true
-
-  const repository = await db
-    .selectFrom('repositories')
-    .select(['owner_type', 'owner_id'])
-    .where('id', '=', repositoryId)
-    .executeTakeFirst()
-
-  if (!repository)
-    return false
-
-  if (repository.owner_type === 'user')
-    return Number(repository.owner_id) === userId
-
-  const membership = await db
-    .selectFrom('org_members')
-    .select(['role'])
-    .where('organization_id', '=', Number(repository.owner_id))
-    .where('user_id', '=', userId)
-    .executeTakeFirst()
-
-  return membership ? ['admin', 'owner'].includes(String(membership.role)) : false
+  return auth.ok && auth.context.can('repository:settings')
 }

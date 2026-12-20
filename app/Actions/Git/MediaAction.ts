@@ -1,6 +1,6 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
-import { browseContext, browsePath } from '../Browse/context'
+import { browseContext, browsePath, contentCacheControl } from '../Browse/context'
 import { spawnGitLimited } from './git'
 import { MAX_MEDIA_BYTES, MEDIA_SNIFF_BYTES, mediaHeaders, sniffImageType } from './media'
 
@@ -108,8 +108,9 @@ export default new Action({
         // Without this the browser is free to overrule the decision above,
         // which would make deciding it from the bytes pointless.
         'X-Content-Type-Options': 'nosniff',
-        // A ref may move, so only an immutable request may be cached hard.
-        'Cache-Control': /^[0-9a-f]{40}$/.test(ref) ? 'public, max-age=31536000, immutable' : 'no-cache',
+        // A ref may move, so only an immutable request may be cached hard, and
+        // only a public repository's bytes by a cache that is not the reader's.
+        'Cache-Control': contentCacheControl(browse.context.repository, ref),
       },
     })
   },

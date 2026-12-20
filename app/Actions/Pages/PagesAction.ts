@@ -7,6 +7,7 @@ import { auditEvent } from '../../Audit/events'
 import { auditFrom } from '../Git/audit'
 import { authorizeRepository } from '../Repo/authorize'
 import pages from '../../../config/pages'
+import { reservedPagesDomain } from './host'
 import { ensureSite, siteFor } from './site'
 import { refuse, succeed } from '../Support/forge'
 import { rescue } from '@stacksjs/error-handling'
@@ -48,7 +49,7 @@ export default new Action({
     200: { description: 'The site’s settings and what is currently live.' },
     ...REPOSITORY_ERRORS,
     409: { description: 'Another repository already claims that domain.' },
-    422: { description: 'The instance serves no Pages host, or the domain is not a domain.' },
+    422: { description: 'The instance serves no Pages host, or the domain is not a domain, or it is the instance’s own address or a name under its Pages host.' },
   },
 
   responseHeaders: RATE_LIMIT_HEADERS,
@@ -101,6 +102,12 @@ export default new Action({
 
         if (!isDomain(domain))
           return refuse(request, 'That is not a domain name.', 422)
+
+        // The forge's host, a subdomain of it, or a name under the Pages host.
+        // See `reservedPagesDomain` for why each one is refused.
+        const reserved = reservedPagesDomain(domain)
+        if (reserved)
+          return refuse(request, reserved, 422)
 
         // Refused rather than overwritten. A domain answered by two
         // repositories is a hijack, and the second one to claim it must not

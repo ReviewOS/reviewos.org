@@ -66,7 +66,7 @@ export default new Action({
   responses: {
     200: { description: 'The deployments this repository has, newest first.' },
     ...REPOSITORY_ERRORS,
-    422: { description: 'A deployment needs an environment and a commit.' },
+    422: { description: 'A deployment needs an environment and a commit, and any pull request or run it names must be this repository’s.' },
   },
 
   responseHeaders: RATE_LIMIT_HEADERS,
@@ -370,6 +370,24 @@ export default new Action({
       return response.json({ error: 'A deployment needs an environment and a commit' }, 422)
 
     const pullRequest = Number(request.get('pull_request')) || null
+    const run = Number(request.get('run')) || null
+
+    /*
+     * Both are ids from the caller, and both must be this repository's.
+     *
+     * Write on any repository was enough to hang a "Preview" link on any pull
+     * request on the instance: the row was stored against whatever id arrived,
+     * and the pull request page read previews by that id alone. A link on
+     * somebody else's review, pointing wherever the caller liked, is a phishing
+     * page with the forge's name on it. Refused as missing rather than as
+     * forbidden, because the other repository's pull request is not this
+     * caller's to learn about.
+     */
+    if (pullRequest && !await belongsToRepository('pull_requests', pullRequest, repositoryId))
+      return response.json({ error: 'No such pull request in this repository' }, 422)
+
+    if (run && !await belongsToRepository('workflow_runs', run, repositoryId))
+      return response.json({ error: 'No such run in this repository' }, 422)
 
     /*
      * A pull request's previous preview of the same environment is deactivated
@@ -400,7 +418,7 @@ export default new Action({
         head_sha: sha.slice(0, 64),
         ref: String(request.get('ref') ?? '').slice(0, 255),
         pull_request_id: pullRequest,
-        workflow_run_id: Number(request.get('run')) || null,
+        workflow_run_id: run,
         url: webUrl(request.get('url')).slice(0, 500),
         state,
         created_by_id: auth.context.user?.id ?? null,
@@ -581,4 +599,19 @@ function healthFrom(value: unknown): Health {
     return 'unhealthy'
 
   return 'unknown'
+}
+
+/** Whether a row the caller named by id is one of this repository's. */
+async function belongsToRepository(table: 'pull_requests' | 'workflow_runs', id: number, repositoryId: number): Promise<boolean> {
+  if (!Number.isInteger(id) || id <= 0)
+    return false
+
+  const row = await db
+    .selectFrom(table)
+    .select(['id'])
+    .where('id', '=', id)
+    .where('repository_id', '=', repositoryId)
+    .executeTakeFirst()
+
+  return Boolean(row)
 }

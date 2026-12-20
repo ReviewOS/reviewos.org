@@ -1,6 +1,6 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
-import { browseContext, browsePath, serverBusy } from '../Browse/context'
+import { browseContext, browsePath, contentCacheControl, serverBusy } from '../Browse/context'
 import { rawHeaders } from './download'
 import { isUnavailable, runGit, spawnGitLimited } from './git'
 import { stdoutStream } from './stream'
@@ -81,8 +81,9 @@ export default new Action({
         'Content-Type': headers.contentType,
         'Content-Disposition': headers.disposition,
         'X-Content-Type-Options': 'nosniff',
-        // A ref may move, so only an immutable request may be cached hard.
-        'Cache-Control': /^[0-9a-f]{40}$/.test(ref) ? 'public, max-age=31536000, immutable' : 'no-cache',
+        // A ref may move, so only an immutable request may be cached hard, and
+        // only a public repository's bytes by a cache that is not the reader's.
+        'Cache-Control': contentCacheControl(browse.context.repository, ref),
       },
     })
   },

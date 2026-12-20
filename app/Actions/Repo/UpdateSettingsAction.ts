@@ -55,7 +55,10 @@ export default new Action({
   },
 
   async handle(request: RequestInstance) {
-    const auth = await authorizeRepository(request, 'repository:settings')
+    // The archive freeze is this action's to apply, below: the unarchive has to
+    // get through it and nothing else may, which depends on the fields rather
+    // than on the ability.
+    const auth = await authorizeRepository(request, 'repository:settings', { archived: 'caller-decides' })
     if (!auth.ok)
       return refuse(request, auth.error, auth.status)
 
@@ -84,6 +87,20 @@ export default new Action({
     // archiving would be irreversible, which is not what anybody means by it.
     if (repository.is_archived && !allowedWhileArchived(decision.changes))
       return refuse(request, 'This repository is archived. Unarchive it first.', 409)
+
+    /*
+     * Visibility is decided by an admin, not a maintainer.
+     *
+     * Going public discloses every commit ever pushed, and going private cuts
+     * off everybody who was reading; both are a decision about who may see the
+     * repository at all, which is the question `collaborator:manage` answers
+     * for one person at a time. The rest of this endpoint stays at
+     * `repository:settings`, which is maintain.
+     */
+    if (decision.changes.visibility !== undefined
+      && String(decision.changes.visibility) !== String(repository.visibility)
+      && !auth.context.can('collaborator:manage'))
+      return refuse(request, 'Only an admin of this repository can change its visibility.', 403)
 
     const changes = { ...decision.changes }
     const current = repositoryPath(owner, String(repository.name))
@@ -122,12 +139,16 @@ export default new Action({
       if (!to.ok || !from.ok)
         return refuse(request, 'That repository name cannot be used', 422)
 
+      // Its own row excluded. The name column compares without case, so a
+      // rename that only changes case - `widgets` to `Widgets` - found itself
+      // here and was refused as a clash with a repository that does not exist.
       const clash = await db
         .selectFrom('repositories')
         .select(['id'])
         .where('owner_type', '=', repository.owner_type)
         .where('owner_id', '=', repository.owner_id)
         .where('name', '=', String(changes.name))
+        .where('id', '!=', Number(repository.id))
         .executeTakeFirst()
 
       if (clash)

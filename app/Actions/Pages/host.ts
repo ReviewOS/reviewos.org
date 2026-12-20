@@ -103,12 +103,104 @@ export function parsePagesRequest(host: string, pathname: string): PagesRequest 
     }
   }
 
-  // The bare suffix, or the instance's own host: not a site.
-  if (!pages.domain || normalized === pages.domain)
+  // The bare suffix, or the instance's own host: not a site. The forge's host
+  // is refused here as well as when a domain is saved, because a row written
+  // before that check existed would otherwise still put somebody's script on
+  // the origin that holds everybody's session.
+  if (!pages.domain || reservedPagesDomain(normalized))
     return null
 
   if (!pages.customDomains)
     return null
 
   return { path: pathname, host: normalized, kind: 'domain' }
+}
+
+/**
+ * The host the browser asked for, which is the origin a response lands in.
+ *
+ * `X-Forwarded-Host` first, because the page process proxies `/_pages/` here
+ * and rewrites `Host` to this process's own address on the way; the header it
+ * sets in its place is the one that names the address bar. The first entry,
+ * the same one the framework's router reads: a chain of trusted proxies
+ * appends, and the address bar is where the chain began.
+ *
+ * A caller talking to this process directly can put anything in that header,
+ * which is harmless for the one question it answers here. What it decides is
+ * which origin a site may be served into, and a request that lies about its
+ * own origin only lies to itself: a browser never sends the header, so a
+ * victim's navigation always carries its real host.
+ */
+export function requestHost(request: any): string {
+  const forwarded = String(request?.headers?.get?.('x-forwarded-host') ?? '').split(',')[0]?.trim()
+
+  return normalizeHost(forwarded || request?.headers?.get?.('host'))
+}
+
+/**
+ * The forge's own hostname, from `APP_URL`.
+ *
+ * `APP_URL` is a bare host in more than one deployment (the framework default is
+ * `reviewos.localhost`), so a missing scheme is supplied before parsing rather
+ * than treated as no host at all - which would quietly switch off every check
+ * below that compares against it.
+ */
+export function appHost(): string {
+  const configured = String(process.env.APP_URL ?? '').trim()
+  if (!configured)
+    return ''
+
+  try {
+    return new URL(configured.includes('://') ? configured : `https://${configured}`).hostname.toLowerCase()
+  }
+  catch {
+    return ''
+  }
+}
+
+/**
+ * Why a hostname may never be a site's own domain, or null when it may.
+ *
+ * Two families, each with its subdomains:
+ *
+ * - **The forge.** A site answering for the instance's host would be the exact
+ *   vulnerability the separate Pages host exists to prevent, and one on a
+ *   subdomain of it is same-site with the forge: a cookie scoped to the parent
+ *   reaches it, and so does every `SameSite=Lax` request it makes back.
+ * - **The Pages suffix.** `acme.pages.example.com` belongs to the owner `acme`
+ *   by construction. Serving already matches the suffix before the domain
+ *   table, so a claim on one would never answer - but it would sit in the
+ *   table as a squatted name, and refusing it says so at the moment somebody
+ *   types it.
+ */
+export function reservedPagesDomain(domain: string): string | null {
+  const host = normalizeHost(domain)
+  const forge = appHost()
+
+  if (forge && (host === forge || host.endsWith(`.${forge}`)))
+    return 'That is this instance’s own address, and a site may not answer for it.'
+
+  if (pages.domain && (host === pages.domain || host.endsWith(`.${pages.domain}`)))
+    return 'Every name under the Pages host already belongs to an owner.'
+
+  return null
+}
+
+/**
+ * Whether a `/_pages/{owner}/…` request arrived at that owner's own Pages host.
+ *
+ * The mount is a path, and a path is answered on whatever host it was asked
+ * of. Without this, `https://forge/_pages/attacker/site/x.html` served the
+ * attacker's script from the forge's origin, with every signed-in reader's
+ * session in reach - the whole boundary `config/pages.ts` describes, undone by
+ * a URL. A gateway that rewrites `owner.pages.example.com/…` onto the mount
+ * keeps the host, so the legitimate route always passes; and pinning it to the
+ * named owner rather than to any Pages host stops one owner's subdomain from
+ * serving another owner's site into its own origin.
+ */
+export function mountMayServe(host: string, owner: string): boolean {
+  if (!pages.domain || !owner)
+    return false
+
+  return normalizeHost(host) === `${owner.trim().toLowerCase()}.${pages.domain}`
 }

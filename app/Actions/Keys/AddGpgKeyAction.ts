@@ -3,6 +3,7 @@ import { schema } from '@stacksjs/validation'
 import { auditEvent } from '../../Audit/events'
 import { auditFrom } from '../Git/audit'
 import { currentUser } from '../Identity/lookup'
+import { ownedAddresses, verifiedAddresses } from './addresses'
 import { readGpgKey } from './gpg'
 import { refuse, succeed } from '../Support/forge'
 import { refuseAccessToken } from '../Tokens/guard'
@@ -14,9 +15,13 @@ import { refuseAccessToken } from '../Tokens/guard'
  * key's is: a key identifies whoever holds the private half, so the same key on
  * two accounts would make a signature's author ambiguous.
  *
- * The addresses are stored as they are on the key. That is what the
- * verification matches a commit's author against, and taking the account's
- * email instead would verify commits the key never claimed.
+ * The addresses stored are the ones the key carries **and** the account has
+ * verified - the intersection, never either half alone. The key's own list is
+ * what the verification matches a commit's author against, and taking the
+ * account's email instead would verify commits the key never claimed; but a
+ * key's user IDs are text its holder typed, and taking them on their word let
+ * anybody register a key claiming `ceo@corp.com` and show "Verified" on
+ * commits written in that name. See `./addresses.ts`.
  */
 export default new Action({
   name: 'AddGpgKey',
@@ -47,6 +52,20 @@ export default new Action({
     if (!parsed.ok)
       return refuse(request, parsed.message, 422)
 
+    // Only the addresses this account has proved it owns. A key with none of
+    // them would verify nothing, so it is refused with the reason rather than
+    // stored as a key that silently never matches.
+    const verified = await verifiedAddresses([user.id])
+    const emails = ownedAddresses(parsed.emails, verified.get(user.id))
+
+    if (emails.length === 0) {
+      return refuse(
+        request,
+        `None of the addresses on that key (${parsed.emails.join(', ')}) is a verified address on your account. Add and verify one of them, then add the key again.`,
+        422,
+      )
+    }
+
     const clash = await db
       .selectFrom('gpg_keys')
       .select(['id', 'user_id'])
@@ -65,7 +84,7 @@ export default new Action({
         // so the longer form is the one that cannot collide.
         key_id: parsed.fingerprint,
         public_key: String(request.get('key') ?? '').trim(),
-        emails: JSON.stringify(parsed.emails),
+        emails: JSON.stringify(emails),
         expires_at: parsed.expiresAt,
       })
       .returning(['id'])
@@ -79,13 +98,13 @@ export default new Action({
       subject: { type: 'gpg_key', id: Number(created?.id) },
       actorId: user.id,
       ...await auditFrom(request),
-      detail: { kind: 'gpg', fingerprint: parsed.fingerprint, emails: parsed.emails },
+      detail: { kind: 'gpg', fingerprint: parsed.fingerprint, emails },
     })
 
     return succeed(request, {
       id: Number(created?.id),
       keyId: parsed.keyId,
-      emails: parsed.emails,
+      emails,
       expiresAt: parsed.expiresAt,
     }, 'GPG key added', { status: 201 })
   },

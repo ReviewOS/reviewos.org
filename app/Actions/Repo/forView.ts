@@ -23,8 +23,7 @@
 import type { GitRepositoryRow, RepositoryGrants } from '../Git/access'
 import type { RepositoryAbility } from '../../Permissions'
 import { canOnRepository } from '../../Permissions'
-import { findRepositoryByPath, permissionOn } from '../Git/access'
-import { repositoryPath } from '../Git/storage'
+import { findRepositoryByPath, permissionOn, servablePathFor } from '../Git/access'
 import { viewerFromCookies } from '../Identity/lookup'
 
 /** The parts of a repository row the decision depends on. */
@@ -122,9 +121,21 @@ export async function repositoryForView(
     if (!access.readable)
       return null
 
-    const resolved = repositoryPath(ownerHandle, repositoryName)
+    /*
+     * The path from the row's spelling of the name, through `servablePathFor`,
+     * as `browseContext` builds it.
+     *
+     * The URL's spelling found the row - the name column compares without case
+     * - and was then used for the directory, which on a case-sensitive
+     * filesystem is a different one: `/acme/Widgets` found `widgets` and every
+     * loader read `acme/Widgets.git`, which is not there, so the page rendered
+     * its "empty repository" branch. It also skipped `ensureLocal`, so a
+     * repository this node had not yet materialized looked empty here while
+     * the clone path fetched it.
+     */
+    const diskPath = await servablePathFor(ownerHandle, String(repository.name))
 
-    return { repository, viewer, can: access.can, diskPath: resolved.ok ? resolved.path! : '' }
+    return { repository, viewer, can: access.can, diskPath: diskPath ?? '' }
   }
   catch {
     return null

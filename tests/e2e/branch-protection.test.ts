@@ -320,6 +320,9 @@ describe('the branch protection section of the settings page', () => {
 
     expect(html).toContain('Branch protection')
     expect(html).not.toContain('No such repository')
+    // The owner is an admin, so the admin-only controls are offered.
+    expect(html).toContain('name="visibility"')
+    expect(html).toContain('Add deploy key')
 
     /*
      * The blank form, which fails in its own quiet way.

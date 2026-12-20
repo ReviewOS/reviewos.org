@@ -17,6 +17,8 @@
 
 import type { CommitVerification, RegisteredKey } from './verify'
 import { db } from '@stacksjs/database'
+import { ownedAddresses, verifiedAddresses } from '../Keys/addresses'
+import { emailsOf } from './signature'
 import { verifyCommit } from './verify'
 
 /**
@@ -36,7 +38,21 @@ export async function registeredKeys(): Promise<RegisteredKey[]> {
     .select(['key_id', 'public_key', 'emails', 'expires_at', 'user_id'])
     .execute()
 
-  return rows as RegisteredKey[]
+  /*
+   * Each key keeps only the addresses its account has verified.
+   *
+   * Checked here as well as when the key is added, for two reasons. Keys added
+   * before that check stored whatever their user IDs claimed, and an address an
+   * account has since lost must stop verifying commits in its name. A key left
+   * with no address is never a candidate, so a commit it signed reads as
+   * signed by a key nobody here owns rather than as verified.
+   */
+  const verified = await verifiedAddresses(rows.map(row => Number(row.user_id)))
+
+  return rows.map(row => ({
+    ...row,
+    emails: ownedAddresses(emailsOf(row.emails), verified.get(Number(row.user_id))),
+  })) as RegisteredKey[]
 }
 
 /** The people behind the keys, so a badge can name who signed. */

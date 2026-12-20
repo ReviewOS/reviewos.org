@@ -168,3 +168,24 @@ export function serverBusy(retryAfterSeconds = 5): Response {
     headers: { 'Content-Type': 'application/json', 'Retry-After': String(retryAfterSeconds) },
   })
 }
+
+/**
+ * `Cache-Control` for a file's bytes at a ref.
+ *
+ * Hard caching needs both halves. A ref may move, so only a full commit id is
+ * immutable; and a shared cache keeps what it is given for whoever asks next,
+ * so only a public repository's bytes may be `public`. A private file under a
+ * commit id was sent `public, immutable` for a year: a CDN or a corporate proxy
+ * kept it after this endpoint had checked the first reader's access and before
+ * it could check anybody else's. Release assets already made this split
+ * (`assetHeaders` in `app/Actions/Release/assets.ts`); this is the same rule
+ * for the raw file and media endpoints.
+ */
+export function contentCacheControl(repository: { visibility?: unknown }, ref: string): string {
+  if (!/^[0-9a-f]{40}$/.test(ref))
+    return 'no-cache'
+
+  return String(repository.visibility) === 'public'
+    ? 'public, max-age=31536000, immutable'
+    : 'private, max-age=31536000, immutable'
+}

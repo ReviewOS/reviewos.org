@@ -45,7 +45,21 @@ export type AuthorizeResult =
  * forbidden: "you are not allowed to see this" confirms it exists, which is the
  * one thing a private repository must not tell a stranger.
  */
-export async function authorizeRepository(request: any, ability: RepositoryAbility): Promise<AuthorizeResult> {
+export async function authorizeRepository(
+  request: any,
+  ability: RepositoryAbility,
+  options: {
+    /**
+     * Skip the archive freeze, for the one caller that decides it itself.
+     *
+     * `UpdateSettingsAction` has to let the unarchive through and nothing else,
+     * and only it can tell the two apart: the answer depends on which fields
+     * changed, not on the ability. Anything else passing this is an archived
+     * repository accepting writes.
+     */
+    archived?: 'caller-decides'
+  } = {},
+): Promise<AuthorizeResult> {
   const owner = String(request.getParam?.('owner') ?? request.get('owner') ?? '').trim().toLowerCase()
   const name = String(request.getParam?.('repository') ?? request.getParam?.('repo') ?? request.get('repo') ?? request.get('repository') ?? '').trim()
 
@@ -118,7 +132,7 @@ export async function authorizeRepository(request: any, ability: RepositoryAbili
   // 409 rather than 403, because the caller is not the problem. They have the
   // permission; the repository is in a state that refuses the change, and the
   // fix is to unarchive rather than to ask somebody for access.
-  if (repository.is_archived && !allowedOnArchivedRepository(ability)) {
+  if (repository.is_archived && options.archived !== 'caller-decides' && !allowedOnArchivedRepository(ability)) {
     return {
       ok: false,
       error: 'This repository is archived. Unarchive it to make changes.',

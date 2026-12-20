@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path'
 import { auditEvent } from '../../Audit/events'
 import { auditFrom } from '../Git/audit'
 import { lfsPrefix, relocateLfsObjects, retiredLfsPrefix } from '../Git/lfs'
+import { assetPathsOf, removeAssetBlobs } from '../Release/assets'
 import { repositoryPath } from '../Git/storage'
 import { authorizeRepository } from './authorize'
 import { recountForks } from './counters'
@@ -95,6 +96,12 @@ export default new Action({
 
     const parentId = Number(repository.parent_id ?? 0)
 
+    // Where the release assets are stored, read while the rows that say so
+    // still exist. The cascade below takes the rows; the files are removed
+    // once it has, because nothing could find them again afterwards - the
+    // retired bare repository can be moved back, its releases cannot.
+    const assets = await assetPathsOf({ repositoryId: Number(repository.id) }).catch(() => [] as string[])
+
     // Database first, disk second, and the order is the whole design. A failure
     // here is a delete that did not happen: the row is intact, the directory
     // has not moved, and the repository still works. The other order moves the
@@ -115,6 +122,8 @@ export default new Action({
     catch (error) {
       return refuse(request, `That repository could not be deleted: ${error}`, 500)
     }
+
+    await removeAssetBlobs(assets).catch(() => 0)
 
     // Deleting a fork is one fewer fork. Recomputed rather than decremented,
     // for the reason every counter here is: an increment nobody can verify is

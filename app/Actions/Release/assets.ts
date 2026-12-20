@@ -332,3 +332,61 @@ export async function storeAssetUpload(
   }
   return hash.digest('hex')
 }
+
+/**
+ * Where every asset of a set of releases is stored, read before their rows go.
+ *
+ * Asked first because afterwards there is nothing to ask: the rows are the
+ * only record of which keys in the store were whose.
+ */
+export async function assetPathsOf(where: { releaseId?: number, repositoryId?: number }): Promise<string[]> {
+  const { db } = await import('@stacksjs/database')
+
+  let query = db.selectFrom('release_assets').select(['release_assets.storage_path as storage_path'])
+
+  if (where.releaseId)
+    query = query.where('release_assets.release_id', '=', where.releaseId)
+  else if (where.repositoryId)
+    query = query.innerJoin('releases', 'releases.id', '=', 'release_assets.release_id').where('releases.repository_id', '=', where.repositoryId)
+  else
+    return []
+
+  const rows = await query.execute()
+
+  return rows.map((row: any) => String(row.storage_path ?? '')).filter(path => path.length > 0)
+}
+
+/**
+ * Remove the bytes of assets whose rows have already gone.
+ *
+ * Deleting a release, or the repository it belonged to, removed the rows and
+ * left every binary in the store, with nothing pointing at it and no sweep that
+ * would ever find it: storage that only grew, holding files their owner had
+ * deleted. Called after the rows are gone, never before - a failure between the
+ * two then leaves an unreachable file rather than a release whose download
+ * answers 404. Best effort for the same reason, and the count says how many
+ * went.
+ */
+export async function removeAssetBlobs(storagePaths: readonly string[], store?: BlobStore): Promise<number> {
+  if (storagePaths.length === 0)
+    return 0
+
+  const target = store ?? await (await import('../Git/blobs')).blobStore()
+  let removed = 0
+
+  for (const path of storagePaths) {
+    const key = assetKeyFrom(path)
+    if (!key)
+      continue
+
+    try {
+      await target.delete(key)
+      removed += 1
+    }
+    catch {
+      // One file the store would not delete is not a reason to keep the rest.
+    }
+  }
+
+  return removed
+}

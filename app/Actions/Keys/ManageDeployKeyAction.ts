@@ -9,9 +9,11 @@ import { refuse, succeed } from '../Support/forge'
 /**
  * Add or remove a repository's deploy keys.
  *
- * Behind `repository:settings`, which is the same gate as renaming or deleting
- * it - and rightly: a deploy key is standing access to the repository, so
- * anybody who can grant one can already do worse.
+ * Behind `collaborator:manage`, which is admin. A deploy key is standing
+ * access to the repository - one with write can push - so granting one is
+ * granting a machine what adding a collaborator grants a person, and it takes
+ * the same ability. It was `repository:settings`, which is maintain: a
+ * maintainer could not add a collaborator but could add a key that pushes.
  *
  * One endpoint with an `operation`, like the label and milestone sets, because
  * a browser form can only send GET or POST and every write here goes through
@@ -38,7 +40,7 @@ export default new Action({
   },
 
   async handle(request: RequestInstance) {
-    const auth = await authorizeRepository(request, 'repository:settings')
+    const auth = await authorizeRepository(request, 'collaborator:manage')
     if (!auth.ok)
       return refuse(request, auth.error, auth.status)
 

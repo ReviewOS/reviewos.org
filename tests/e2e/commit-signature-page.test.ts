@@ -115,7 +115,9 @@ beforeAll(async () => {
     // exactly what the verification refuses.
     const user: any = await (globalThis as any).db
       .insertInto('users')
-      .values({ name: 'Ada Lovelace', email: meta.email, handle: created.handle, password: 'x' })
+      // Verified, because a key's address counts only when its account has
+      // proved it owns it (`app/Actions/Keys/addresses.ts`).
+      .values({ name: 'Ada Lovelace', email: meta.email, handle: created.handle, password: 'x', email_verified_at: new Date().toISOString() })
       .returning(['id'])
       .executeTakeFirst()
 
