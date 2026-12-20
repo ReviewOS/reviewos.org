@@ -33,7 +33,7 @@
         formnovalidate
       >Write</button>
     @else
-      <span class="tab is-current" aria-current="true">Write</span>
+      <span class="is-current tab" aria-current="true">Write</span>
     @endif
     <button
       class="tab tab-button {{ previewing ? 'is-current' : '' }}"
