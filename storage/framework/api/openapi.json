@@ -6780,7 +6780,7 @@
             "description": "No such repository or issue, or none this caller may see. A private repository answers this rather than 403, because a 403 confirms it exists."
           },
           "422": {
-            "description": "A title is required. An issue with no title is a row nobody can find again."
+            "description": "A title is required, and a body holds at most 65,536 characters. An issue with no title is a row nobody can find again."
           },
           "500": {
             "description": "Server error"
@@ -7065,7 +7065,7 @@
             "description": "No such repository or issue, or none this caller may see. A private repository answers this rather than 403, because a 403 confirms it exists."
           },
           "422": {
-            "description": "An empty comment. Nothing is not a remark."
+            "description": "An empty comment, or one over 65,536 characters. Nothing is not a remark."
           },
           "500": {
             "description": "Server error"
@@ -9803,6 +9803,53 @@
       }
     },
     "/api/repos/pulls/threads": {
+      "post": {
+        "summary": "/api/repos/pulls/threads",
+        "operationId": "post__api_repos_pulls_threads",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed"
+          },
+          "500": {
+            "description": "Server error"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "owner": {
+                    "type": "string"
+                  },
+                  "repo": {
+                    "type": "string"
+                  },
+                  "resolved": {
+                    "type": "custom"
+                  },
+                  "thread_id": {
+                    "type": "custom"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "put": {
         "summary": "/api/repos/pulls/threads",
         "operationId": "put__api_repos_pulls_threads",
@@ -9839,7 +9886,7 @@
                     "type": "string"
                   },
                   "resolved": {
-                    "type": "string"
+                    "type": "custom"
                   },
                   "thread_id": {
                     "type": "custom"
@@ -12573,6 +12620,9 @@
                   },
                   "secret": {
                     "type": "string"
+                  },
+                  "rotate_secret": {
+                    "type": "boolean"
                   },
                   "content_type": {
                     "type": "string"

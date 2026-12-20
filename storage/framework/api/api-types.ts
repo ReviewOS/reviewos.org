@@ -3220,14 +3220,27 @@ export interface paths {
       path?: never
       cookie?: never
     }
-    requestBody?: { content: { "application/json": { "owner"?: string; "repo"?: string; "resolved"?: string; "thread_id"?: unknown } } }
+    requestBody?: { content: { "application/json": { "owner"?: string; "repo"?: string; "resolved"?: unknown; "thread_id"?: unknown } } }
     responses: {
       "200": { content: { "application/json": Record<string, unknown> } }
       "422": { content: never }
       "500": { content: never }
     }
   }
-    post?: never
+    post: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: { content: { "application/json": { "owner"?: string; "repo"?: string; "resolved"?: unknown; "thread_id"?: unknown } } }
+    responses: {
+      "200": { content: { "application/json": Record<string, unknown> } }
+      "422": { content: never }
+      "500": { content: never }
+    }
+  }
     delete?: never
     options?: never
     head?: never
@@ -3792,7 +3805,7 @@ export interface paths {
       path?: never
       cookie?: never
     }
-    requestBody: { content: { "application/json": { "owner": string; "repo"?: string; "repository"?: string; "operation"?: "create" | "update" | "delete" | "deliveries"; "id"?: number; "url"?: string; "secret"?: string; "content_type"?: string; "active"?: boolean; "limit"?: number; "events"?: unknown } } }
+    requestBody: { content: { "application/json": { "owner": string; "repo"?: string; "repository"?: string; "operation"?: "create" | "update" | "delete" | "deliveries"; "id"?: number; "url"?: string; "secret"?: string; "rotate_secret"?: boolean; "content_type"?: string; "active"?: boolean; "limit"?: number; "events"?: unknown } } }
     responses: {
       "200": { content: never }
       "201": { content: never }

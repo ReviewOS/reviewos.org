@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions'
 import { schema } from '@stacksjs/validation'
 import { browseContext } from './context'
+import { tagsWithHeads } from '../Git/tags'
 import { tagNames } from './load'
 
 /**
@@ -9,6 +10,10 @@ import { tagNames } from './load'
  * By the date the tag points at rather than alphabetically, because
  * alphabetical order puts v10 between v1 and v2, which is useless on a release
  * list.
+ *
+ * `tags` stays the list of names it always was. `heads` is what the tags page
+ * shows - each tag with the commit it resolves to - from the same single
+ * `for-each-ref`, so a token sees what the page sees.
  */
 export default new Action({
   name: 'BrowseTags',
@@ -31,6 +36,11 @@ export default new Action({
     if (!browse.ok)
       return response.json({ error: browse.error }, browse.status)
 
-    return response.json({ tags: await tagNames(browse.context.diskPath) })
+    const [tags, heads] = await Promise.all([
+      tagNames(browse.context.diskPath),
+      tagsWithHeads(browse.context.diskPath, 200),
+    ])
+
+    return response.json({ tags, heads })
   },
 })

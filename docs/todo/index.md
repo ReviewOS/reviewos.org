@@ -21,7 +21,7 @@ grows, so a phase getting *longer* while it is worked on is normal and honest.
 | [04 - Reviews](./04-reviews.md) | Pull requests, reviews, diffs, merging, stacks | Done (122/122) |
 | [05 - Notifications and webhooks](./05-notifications-webhooks.md) | Delivery, subscriptions, webhooks | Done (57/57) |
 | [06 - Search and explore](./06-search-explore.md) | Indexing, search, discovery | Complete (23/23) |
-| [07 - Marketing and docs](./07-marketing-docs.md) | Landing page, documentation, self-hosting guide | Complete (84/84) |
+| [07 - Marketing and docs](./07-marketing-docs.md) | Landing page, documentation, self-hosting guide | Complete (85/85) |
 | [08 - Migration](./08-migration.md) | Importing from GitHub and other forges | Done (19/19) |
 | [09 - Checks and CI](./09-checks-ci.md) | Checks, durable execution, runner providers, deployments | Started (150/151) |
 | [10 - Federation](./10-federation.md) | AT Protocol identity: resolution, linking and OAuth sign-in | Complete (19/19) |

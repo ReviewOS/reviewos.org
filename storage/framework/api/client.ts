@@ -1186,8 +1186,15 @@ export function createClient(config: ClientConfig) {
   /**
    * PUT /api/repos/pulls/threads
    */
-  putReposPullsThreads(input?: { body?: { "owner"?: string; "repo"?: string; "resolved"?: string; "thread_id"?: unknown } }, options?: RequestOptions): Promise<ApiResult<Record<string, unknown>>> {
+  putReposPullsThreads(input?: { body?: { "owner"?: string; "repo"?: string; "resolved"?: unknown; "thread_id"?: unknown } }, options?: RequestOptions): Promise<ApiResult<Record<string, unknown>>> {
     return request(config, "PUT", "/api/repos/pulls/threads", input ?? {}, [], {"required":false,"content":["application/json"]}, "application/json", [], options)
+  },
+
+  /**
+   * POST /api/repos/pulls/threads
+   */
+  postReposPullsThreads(input?: { body?: { "owner"?: string; "repo"?: string; "resolved"?: unknown; "thread_id"?: unknown } }, options?: RequestOptions): Promise<ApiResult<Record<string, unknown>>> {
+    return request(config, "POST", "/api/repos/pulls/threads", input ?? {}, [], {"required":false,"content":["application/json"]}, "application/json", [], options)
   },
 
   /**
@@ -1361,7 +1368,7 @@ export function createClient(config: ClientConfig) {
   /**
    * POST /api/repos/webhooks
    */
-  postReposWebhooks(input: { body: { "owner": string; "repo"?: string; "repository"?: string; "operation"?: "create" | "update" | "delete" | "deliveries"; "id"?: number; "url"?: string; "secret"?: string; "content_type"?: string; "active"?: boolean; "limit"?: number; "events"?: unknown } }, options?: RequestOptions): Promise<ApiResult<null>> {
+  postReposWebhooks(input: { body: { "owner": string; "repo"?: string; "repository"?: string; "operation"?: "create" | "update" | "delete" | "deliveries"; "id"?: number; "url"?: string; "secret"?: string; "rotate_secret"?: boolean; "content_type"?: string; "active"?: boolean; "limit"?: number; "events"?: unknown } }, options?: RequestOptions): Promise<ApiResult<null>> {
     return request(config, "POST", "/api/repos/webhooks", input ?? {}, [], {"required":true,"content":["application/json"]}, "application/json", [], options)
   },
 

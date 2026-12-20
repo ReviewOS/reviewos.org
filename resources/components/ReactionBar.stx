@@ -33,7 +33,7 @@ const REACTION_NAMES = {
 }
 
 function reactionName(content) {
-  return REACTION_NAMES[content] ?? String(content ?? '')
+  return REACTION_NAMES[content] ?? (content == null ? '' : String(content))
 }
 
 function reactionLabel(reaction) {
