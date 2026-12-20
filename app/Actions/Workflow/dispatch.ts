@@ -32,12 +32,13 @@ import type { ConcurrencyContext } from './concurrency'
 import { cancelsInProgress, fillGroup, resolveGroup } from './concurrency'
 import { readRunnerMap, translateRunsOn, workflowAllowed } from '../Mirror/runnerMap'
 import type { RunnerMap, Translation } from '../Mirror/runnerMap'
-import { compareCommits, lazyGitDir } from './commitOrder'
+import { compareCommits, gitDirOf, lazyGitDir } from './commitOrder'
+import { resolveDispatchRef } from '../Git/dispatchRef'
 import { globMatches } from './triggers'
 import { shouldRun } from './expression'
 import type { SubjectEventName } from './triggers'
 import { subjectStartsRun } from './triggers'
-import { callScope, MAX_CALL_DEPTH, resolveCall } from './reusable'
+import { callScope, MAX_CALL_DEPTH, resolveCall, secretsPolicy } from './reusable'
 import type { PullRequestEvent, PushEvent } from './triggers'
 import { pullRequestStartsRun, pushStartsRun } from './triggers'
 import { repositoryDispatchStartsRun, workflowRunStartsRun } from './triggers'
@@ -268,6 +269,40 @@ export async function dispatchPush(input: DispatchInput): Promise<DispatchResult
   return result
 }
 
+/**
+ * The commit a run with no push behind it checks out, and the ref it is
+ * recorded against.
+ *
+ * An issue, a release, a `repository_dispatch` and a `workflow_run` all start a
+ * run against a branch or a tag rather than a commit, so the commit is that
+ * ref's head *now*. These runs used to take the version's `source_sha`, which
+ * is the commit where the workflow file last changed: a workflow untouched for
+ * a month checked out month-old code for every issue opened today, and a
+ * release built whatever the tree held when somebody last edited `ci.yml`.
+ * `workflow_dispatch` and the scheduler already resolve the ref this way.
+ *
+ * The candidates are tried in order, so a release asks for its tag first and
+ * falls back to the default branch. Null when none of them resolves, which is
+ * a repository not on this node or an empty one; the caller falls back to the
+ * version's own commit, which is a real commit of this repository and the
+ * only one left to name.
+ */
+async function eventHead(repositoryId: number, candidates: readonly string[]): Promise<{ ref: string, sha: string } | null> {
+  const gitDir = await gitDirOf(db, repositoryId).catch(() => null)
+
+  if (!gitDir)
+    return null
+
+  for (const candidate of candidates) {
+    const target = await resolveDispatchRef(gitDir, candidate).catch(() => null)
+
+    if (target?.ok)
+      return { ref: target.ref, sha: target.sha }
+  }
+
+  return null
+}
+
 export interface SubjectDispatchInput {
   repositoryId: number
   /** `issues`, `issue_comment` or `release`. */
@@ -305,7 +340,18 @@ export async function dispatchSubject(input: SubjectDispatchInput): Promise<Disp
     return result
 
   const versions = newestPerWorkflow(await currentVersions(input.repositoryId))
-  const ref = `refs/heads/${repository.default_branch || 'main'}`
+  const branch = `refs/heads/${repository.default_branch || 'main'}`
+
+  /*
+   * A release runs against its tag, as Actions' does: `github.ref` is
+   * `refs/tags/v1.2.0` and the checkout is the tagged commit, which is the
+   * whole point of building on a release. Everything else is the default
+   * branch's head.
+   */
+  const head = versions.length > 0
+    ? await eventHead(input.repositoryId, input.event === 'release' ? [`refs/tags/${input.subject}`, branch] : [branch])
+    : null
+  const ref = head?.ref ?? branch
 
   for (const version of versions) {
     const decision = subjectStartsRun(version, input.event, input.activity)
@@ -317,7 +363,7 @@ export async function dispatchSubject(input: SubjectDispatchInput): Promise<Disp
       continue
     }
 
-    const sha = String(version.source_sha ?? '')
+    const sha = head?.sha ?? String(version.source_sha ?? '')
 
     const context: ConcurrencyContext = {
       workflow: String(version.workflow_name || version.workflow_path || ''),
@@ -342,7 +388,7 @@ export async function dispatchSubject(input: SubjectDispatchInput): Promise<Disp
            */
           event_ref: `${ref}#${input.event}/${input.subject}/${input.activity}`,
           head_sha: sha,
-          definition_sha: sha,
+          definition_sha: String(version.source_sha || sha),
           trusted: true,
           actor_id: input.actorId ?? null,
           concurrency_group: group,
@@ -400,7 +446,10 @@ export async function dispatchRepositoryDispatch(input: RepositoryDispatchInput)
     return result
 
   const versions = newestPerWorkflow(await currentVersions(input.repositoryId))
-  const ref = `refs/heads/${repository.default_branch || 'main'}`
+  const branch = `refs/heads/${repository.default_branch || 'main'}`
+  // The default branch's head now, not the commit the workflow was last edited in.
+  const head = versions.length > 0 ? await eventHead(input.repositoryId, [branch]) : null
+  const ref = head?.ref ?? branch
   const payload = input.clientPayload && typeof input.clientPayload === 'object' ? input.clientPayload : null
 
   for (const version of versions) {
@@ -413,7 +462,7 @@ export async function dispatchRepositoryDispatch(input: RepositoryDispatchInput)
       continue
     }
 
-    const sha = String(version.source_sha ?? '')
+    const sha = head?.sha ?? String(version.source_sha ?? '')
 
     const context: ConcurrencyContext = {
       workflow: String(version.workflow_name || version.workflow_path || ''),
@@ -442,7 +491,7 @@ export async function dispatchRepositoryDispatch(input: RepositoryDispatchInput)
            */
           event_ref: `${ref}#repository_dispatch/${input.eventType}/${Date.now()}`,
           head_sha: sha,
-          definition_sha: sha,
+          definition_sha: String(version.source_sha || sha),
           trusted: true,
           actor_id: input.actorId ?? null,
           concurrency_group: group,
@@ -526,7 +575,11 @@ export async function dispatchWorkflowRun(input: {
     return result
 
   const versions = newestPerWorkflow(await currentVersions(Number(finished.repository_id)))
-  const ref = `refs/heads/${repository.default_branch || 'main'}`
+  const branch = `refs/heads/${repository.default_branch || 'main'}`
+  // Actions runs `workflow_run` on the default branch's head, the same as the
+  // other events with no commit of their own.
+  const head = versions.length > 0 ? await eventHead(Number(finished.repository_id), [branch]) : null
+  const ref = head?.ref ?? branch
 
   const triggering = {
     workflow: String(finished.workflow_name || finished.workflow_path || ''),
@@ -544,7 +597,7 @@ export async function dispatchWorkflowRun(input: {
       continue
     }
 
-    const sha = String(version.source_sha ?? '')
+    const sha = head?.sha ?? String(version.source_sha ?? '')
 
     const context: ConcurrencyContext = {
       workflow: String(version.workflow_name || version.workflow_path || ''),
@@ -566,7 +619,7 @@ export async function dispatchWorkflowRun(input: {
           // workflow are two runs rather than one redelivered.
           event_ref: `${ref}#workflow_run/${finished.id}/${activity}`,
           head_sha: sha,
-          definition_sha: sha,
+          definition_sha: String(version.source_sha || sha),
           trusted: true,
           concurrency_group: group,
           dispatch_inputs: JSON.stringify({
@@ -610,6 +663,14 @@ export interface PullRequestDispatchInput {
   ref: string
   /** The pull request's number, for a concurrency group that names it. */
   number?: number | null
+  /**
+   * The pull request's row, so the run can be joined back to it.
+   *
+   * Without it a job's `github.head_ref`, `github.base_ref` and
+   * `github.event.pull_request` were empty, and every fork run cached into one
+   * shared `fork/unknown` scope rather than one per pull request.
+   */
+  pullRequestId?: number | null
   /** Who opened or updated it, when that is known. */
   actorId?: number | null
 }
@@ -710,9 +771,20 @@ async function createPullRequestRun(
         approval_state: approval.required ? 'required' : 'not-required',
         conclusion_reason: approval.required ? approval.reason : null,
         event: target ? 'pull_request_target' : 'pull_request',
-        event_ref: input.ref,
+        /*
+         * Closing and reopening carry the activity in the ref, the way the
+         * subject events carry theirs. The redelivery key is the version, the
+         * ref, the head and the event, and a pull request closed or reopened
+         * at the commit it was opened at would otherwise read as the opening
+         * run delivered twice and start nothing.
+         */
+        event_ref: ['closed', 'reopened'].includes(input.event.activity) ? `${input.ref}#${input.event.activity}` : input.ref,
         head_sha: input.headSha,
-        changed_paths: changedPathsColumn((input as any).changed),
+        pull_request_id: input.pullRequestId ?? null,
+        // What the pull request changes, which arrives on the event. Read off
+        // the input itself, where nothing ever put it, this was always empty
+        // and `github.changed_files` answered `[]` for every pull request.
+        changed_paths: changedPathsColumn(input.event.changed),
         /*
          * The two commits, kept apart.
          *
@@ -961,7 +1033,7 @@ async function supersede(
 
   const live = await client
     .selectFrom('workflow_runs')
-    .select(['id', 'state'])
+    .select(['id', 'state', 'head_sha'])
     .where('repository_id', '=', repositoryId)
     .where('concurrency_group', '=', group)
     .where('id', '!=', runId)
@@ -972,6 +1044,18 @@ async function supersede(
 
   const now = new Date().toISOString()
   for (const run of live) {
+    /*
+     * Never a run on a newer commit than this one.
+     *
+     * Listeners finish in any order, so the run for an older push can be
+     * written after the run for the newer one - and by id alone it read as the
+     * newcomer and cancelled the run everybody was waiting on. The `skip`
+     * branch above already asked git; this one did not. The stale run is the
+     * one that goes instead (`staleInGroup`).
+     */
+    if (await compareCommits(await gitDir(), headSha, run.head_sha) === 'older')
+      continue
+
     const changed = await client
       .updateTable('workflow_runs')
       .set({ state: 'cancelling', conclusion_reason: supersededReason(group, runNumber) })
@@ -1008,6 +1092,166 @@ async function supersede(
 interface SupersededRun {
   id: number
   from: string
+}
+
+/**
+ * A live run in the group on a commit newer than this one, or null.
+ *
+ * Asked only under `cancel-in-progress`, where two runs in one group never
+ * run side by side: `supersede` keeps a run on a newer commit, and without
+ * this the older run then ran beside it. The newest commit is the one the
+ * group is for, so it is the older run that ends.
+ */
+async function staleInGroup(client: Executor, input: {
+  repositoryId: number
+  runId: number
+  group: string
+  headSha: string
+}): Promise<{ id: number, number: number } | null> {
+  const live = await client
+    .selectFrom('workflow_runs')
+    .select(['id', 'number', 'head_sha'])
+    .where('repository_id', '=', input.repositoryId)
+    .where('concurrency_group', '=', input.group)
+    .where('id', '!=', input.runId)
+    .where('state', 'in', ['queued', 'running', 'waiting', 'paused'])
+    // A run still waiting for somebody's approval may never run at all, so it
+    // is no reason to give this one up.
+    .where('approval_state', 'in', GROUP_PENDING_APPROVALS)
+    .execute()
+
+  const gitDir = lazyGitDir(client, input.repositoryId)
+
+  for (const run of live) {
+    if (await compareCommits(await gitDir(), input.headSha, run.head_sha) === 'older')
+      return { id: Number(run.id), number: Number(run.number) }
+  }
+
+  return null
+}
+
+/** End a run that arrived after a run on a newer commit in its group. */
+async function cancelAsStale(client: Executor, runId: number, group: string, newer: { number: number }): Promise<void> {
+  const now = new Date().toISOString()
+  const reason = `Superseded: run #${newer.number} in concurrency group \`${group}\` is on a newer commit.`
+
+  await client
+    .updateTable('workflow_runs')
+    .set({ state: 'cancelled', finished_at: now, conclusion_reason: reason })
+    .where('id', '=', runId)
+    .where('state', 'in', ['queued', 'waiting'])
+    .execute()
+
+  await client
+    .updateTable('workflow_jobs')
+    .set({ state: 'cancelled', finished_at: now, condition_reason: reason })
+    .where('workflow_run_id', '=', runId)
+    .where('state', 'in', ['blocked', 'queued'])
+    .execute()
+}
+
+/**
+ * Admit a run to its concurrency group: replace what it supersedes, and hold
+ * it behind what it does not.
+ *
+ * One function for both moments a run joins a group - when it is written, and
+ * when a fork's run is approved - because a fork's run that skipped this on
+ * approval went straight to `queued` and ran beside the deploy its group
+ * exists to serialize.
+ */
+async function admitToGroup(client: Executor, input: {
+  repositoryId: number
+  runId: number
+  runNumber: number
+  group: string
+  headSha: string
+  versionId: number
+  context: ConcurrencyContext | undefined
+  values: { event?: unknown, event_ref?: unknown }
+  policy: string | null
+}): Promise<{ moved: SupersededRun[], newer: { id: number, number: number } | null }> {
+  const version = await client.selectFrom('workflow_versions')
+    .innerJoin('workflows', 'workflows.id', '=', 'workflow_versions.workflow_id')
+    .select(['workflow_versions.cancel_in_progress', 'workflow_versions.cancel_in_progress_expression', 'workflow_versions.intermediate', 'workflows.name as workflow_name', 'workflows.path as workflow_path'])
+    .where('workflow_versions.id', '=', input.versionId).executeTakeFirstOrThrow()
+  const context = input.context ?? {
+    workflow: String(version.workflow_name || version.workflow_path || ''),
+    eventName: String(input.values.event ?? ''),
+    ref: String(input.values.event_ref ?? '').split('#')[0] ?? '',
+    sha: input.headSha,
+  }
+  const cancelInProgress = cancelsInProgress(version.cancel_in_progress, String(version.cancel_in_progress_expression ?? ''), context)
+  const intermediate = input.policy ?? String(version.intermediate ?? 'run')
+
+  const newer = cancelInProgress || intermediate === 'cancel'
+    ? await staleInGroup(client, { repositoryId: input.repositoryId, runId: input.runId, group: input.group, headSha: input.headSha })
+    : null
+
+  // A run that is itself stale replaces nothing: the run on the newer commit
+  // already did whatever replacing there was to do.
+  if (newer)
+    return { moved: [], newer }
+
+  const moved = await supersede(client, input.repositoryId, input.runId, input.group, cancelInProgress, intermediate, input.runNumber, input.headSha)
+  await holdForGroup(client, { repositoryId: input.repositoryId, runId: input.runId, group: input.group, cancelInProgress, intermediate })
+
+  return { moved, newer: null }
+}
+
+/**
+ * Admit a fork's run to its group now that somebody has approved it.
+ *
+ * Held for approval, it joined no group when it was written: a run that may
+ * never be approved must not cancel or hold up anybody else's. Approval is
+ * when it arrives, so this is when it supersedes, waits, or - when a run on a
+ * newer commit is already in the group under `cancel-in-progress` - ends.
+ *
+ * Call with the run already `queued`; `holdForGroup` moves only a queued run.
+ */
+export async function admitApprovedRun(runId: number): Promise<void> {
+  const run: any = await db
+    .selectFrom('workflow_runs')
+    .select(['id', 'number', 'repository_id', 'workflow_version_id', 'concurrency_group', 'head_sha', 'event', 'event_ref'])
+    .where('id', '=', runId)
+    .executeTakeFirst()
+
+  const group = String(run?.concurrency_group ?? '').trim()
+
+  if (!run || !group)
+    return
+
+  const repositoryId = Number(run.repository_id)
+  let moved: SupersededRun[] = []
+
+  await db.transaction(async (handle) => {
+    const tx = handle as unknown as Executor
+
+    // The same repository lock creation takes, so an approval and a push
+    // admitting to one group at once are serialized rather than interleaved.
+    await tx.updateTable('repositories').set({ id: repositoryId }).where('id', '=', repositoryId).execute()
+
+    const declared: any = await tx.selectFrom('workflow_versions').select(['concurrency_group']).where('id', '=', Number(run.workflow_version_id)).executeTakeFirst()
+    const policy = String(declared?.concurrency_group ?? '').trim() ? null : await mirrorIntermediate(tx, repositoryId)
+
+    const admission = await admitToGroup(tx, {
+      repositoryId,
+      runId,
+      runNumber: Number(run.number),
+      group,
+      headSha: String(run.head_sha ?? ''),
+      versionId: Number(run.workflow_version_id),
+      context: undefined,
+      values: { event: run.event, event_ref: run.event_ref },
+      policy,
+    })
+
+    moved = admission.moved
+
+    if (admission.newer)
+      await cancelAsStale(tx, runId, group, admission.newer)
+  })
+
+  await finishSuperseded(repositoryId, moved)
 }
 
 /** What a run replaced in its concurrency group says, naming the run that replaced it. */
@@ -1240,7 +1484,7 @@ async function holdForGroup(client: Executor, input: {
 
 /** The oldest live predecessor, shared by admission and the settler. */
 async function blockingRunInGroup(client: Executor, input: { repositoryId: number, runId: number, group: string | null }) {
-  return await client
+  const earlier = await client
     .selectFrom('workflow_runs')
     .select(['id', 'number'])
     .where('repository_id', '=', input.repositoryId)
@@ -1249,6 +1493,29 @@ async function blockingRunInGroup(client: Executor, input: { repositoryId: numbe
     // Live: something that will still produce a result. A finished run holds
     // nothing back, and a cancelling one is on its way out.
     .where('state', 'in', ['queued', 'running', 'waiting', 'paused'])
+    // Nor does a run waiting for somebody's approval, which may never come.
+    .where('approval_state', 'in', GROUP_PENDING_APPROVALS)
+    .orderBy('id')
+    .executeTakeFirst()
+
+  if (earlier)
+    return earlier
+
+  /*
+   * And a later run that is already going.
+   *
+   * Only an approved fork run can be admitted after runs newer than itself,
+   * and id order alone let it run beside one of them. A later run that is only
+   * `waiting` does not count, or two waiting runs would hold each other for
+   * good.
+   */
+  return await client
+    .selectFrom('workflow_runs')
+    .select(['id', 'number'])
+    .where('repository_id', '=', input.repositoryId)
+    .where('concurrency_group', '=', input.group)
+    .where('id', '>', input.runId)
+    .where('state', 'in', ['queued', 'running', 'paused'])
     .orderBy('id')
     .executeTakeFirst()
 }
@@ -1471,25 +1738,38 @@ async function createRunWithGraph(input: {
 
     const runId = Number(run?.id)
 
-    if (group) {
-      const version = await tx.selectFrom('workflow_versions')
-        .innerJoin('workflows', 'workflows.id', '=', 'workflow_versions.workflow_id')
-        .select(['workflow_versions.cancel_in_progress', 'workflow_versions.cancel_in_progress_expression', 'workflow_versions.intermediate', 'workflows.name as workflow_name', 'workflows.path as workflow_path'])
-        .where('workflow_versions.id', '=', input.versionId).executeTakeFirstOrThrow()
-      const context = input.context ?? {
-        workflow: String(version.workflow_name || version.workflow_path || ''),
-        eventName: String(input.values.event ?? ''),
-        ref: String(input.values.event_ref ?? ''),
-        sha: String(input.values.head_sha ?? ''),
-      }
-      const cancelInProgress = cancelsInProgress(version.cancel_in_progress, String(version.cancel_in_progress_expression ?? ''), context)
-      const intermediate = policy ?? String(version.intermediate ?? 'run')
-      superseded = await supersede(tx, repositoryId, runId, group, cancelInProgress, intermediate, Number(runNumber), String(input.values.head_sha ?? ''))
-      await holdForGroup(tx, { repositoryId, runId, group, cancelInProgress, intermediate })
+    /*
+     * A fork's run waiting for approval joins its group when it is approved
+     * (`admitApprovedRun`), not now. Admitted here, a run nobody may ever
+     * approve cancelled the approved run of the same pull request under
+     * `cancel-in-progress`, or replaced the one waiting its turn.
+     */
+    let newer: { id: number, number: number } | null = null
+
+    if (group && String(input.values.approval_state ?? '') !== 'required') {
+      const admission = await admitToGroup(tx, {
+        repositoryId,
+        runId,
+        runNumber: Number(runNumber),
+        group,
+        headSha: String(input.values.head_sha ?? ''),
+        versionId: input.versionId,
+        context: input.context,
+        values: input.values,
+        policy,
+      })
+
+      superseded = admission.moved
+      newer = admission.newer
     }
 
     // Parent admission precedes job cancellation: claims lock parent then job.
     await createJobs(tx, runId, input.versionId, input.context)
+
+    // Ended after its jobs exist, so they end with it rather than being
+    // written queued under a run that is already over.
+    if (newer)
+      await cancelAsStale(tx, runId, group, newer)
 
     await inheritPlaceInLine(tx, runId, superseded.filter(run => run.from === 'queued' || run.from === 'waiting').map(run => run.id))
 
@@ -1532,12 +1812,16 @@ async function createJobs(
   context?: ConcurrencyContext,
   call: { prefix?: string, depth?: number, trail?: number[], rootNeeds?: string[] } = {},
 ): Promise<void> {
+  // The run exists by now, so a job's group and `if:` can name it. The run's
+  // own group could not, and leaves such a reference unresolved.
+  context = context ? { ...context, runId } : context
+
   const definition = await client
     .selectFrom('workflow_version_jobs')
     .select([
       'job_id', 'name', 'position', 'runs_on', 'needs', 'matrix',
       'concurrency_group', 'job_cancel_in_progress', 'job_cancel_in_progress_expression', 'condition',
-      'uses', 'call_with',
+      'uses', 'call_with', 'call_secrets',
       // The policy the run is judged by, copied onto it below.
       'fail_fast', 'max_parallel', 'timeout_minutes', 'continue_on_error',
       // And what kind of job it is, which decides whether a runner ever sees it.
@@ -1995,7 +2279,15 @@ async function expandCall(input: {
     return
   }
 
-  await createJobs(client, runId, resolved.target.versionId, context, {
+  /*
+   * The called workflow reads its own inputs, not the caller's.
+   *
+   * `resolveCall` checked the `with:` values against what the called workflow
+   * declares and returned them, and they were thrown away: a called job's
+   * `if: inputs.deploy` read whatever the *calling* run was dispatched with,
+   * which for a push is nothing at all.
+   */
+  await createJobs(client, runId, resolved.target.versionId, context ? { ...context, inputs: resolved.inputs } : context, {
     prefix: name,
     depth: depth + 1,
     trail: [...trail, resolved.target.versionId],
@@ -2044,7 +2336,20 @@ async function expandCall(input: {
       needs: called.map(row => `${name}/${row.job_id}`).join('\n'),
       runs_on: job.runs_on,
       // Where the outputs come from when this barrier is released.
-      settings: JSON.stringify({ call: { versionId: calledVersionId, prefix: name } }),
+      /*
+       * And what the call passed, so a called job's claim can be given the
+       * call's inputs and only the secrets the call hands on. Recorded here
+       * because this barrier is the one row every job of the call can find by
+       * its prefix.
+       */
+      settings: JSON.stringify({
+        call: {
+          versionId: calledVersionId,
+          prefix: name,
+          inputs: resolved.inputs,
+          secrets: secretsPolicy(job.call_secrets),
+        },
+      }),
     })
     .execute(), null)
 }
@@ -2179,6 +2484,7 @@ function conditionContext(context: ConcurrencyContext, values: Record<string, un
       sha: context.sha ?? '',
       head_ref: context.headRef ?? '',
       base_ref: context.baseRef ?? '',
+      ...(context.runId ? { run_id: String(context.runId) } : {}),
       event: {
         ...(context.number ? { number: context.number, pull_request: { number: context.number } } : {}),
         head_commit: { id: context.sha ?? '', message: context.message ?? '' },

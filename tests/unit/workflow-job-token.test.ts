@@ -7,7 +7,7 @@
 // never get wrong is a fork.
 
 import { describe, expect, test } from 'bun:test'
-import { grantsFor, JOB_TOKEN_MINUTES } from '../../app/Actions/Workflow/jobToken'
+import { grantsFor, JOB_TOKEN_MINUTES, jobTokenMinutes, MAX_JOB_TOKEN_MINUTES } from '../../app/Actions/Workflow/jobToken'
 
 describe('what a job\'s token may do', () => {
   test('a workflow that says nothing gets read access and nothing else', () => {
@@ -85,5 +85,15 @@ describe('its life', () => {
     // for the machine that never reports at all.
     expect(JOB_TOKEN_MINUTES).toBeLessThanOrEqual(60)
     expect(JOB_TOKEN_MINUTES).toBeGreaterThan(0)
+    expect(jobTokenMinutes(null)).toBe(JOB_TOKEN_MINUTES)
+    expect(jobTokenMinutes(10)).toBe(JOB_TOKEN_MINUTES)
+  })
+
+  test('unless the job declared a longer timeout, which it outlives by a little', () => {
+    // A fixed hour killed the token of a ninety-minute release job at the
+    // moment it went to publish.
+    expect(jobTokenMinutes(90)).toBe(95)
+    expect(jobTokenMinutes(100_000)).toBe(MAX_JOB_TOKEN_MINUTES)
+    expect(jobTokenMinutes('nonsense')).toBe(JOB_TOKEN_MINUTES)
   })
 })

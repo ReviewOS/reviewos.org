@@ -1,5 +1,6 @@
 import { db } from '@stacksjs/database'
 import { isTrue } from '../Support/sql'
+import { starMatches } from './glob'
 
 /**
  * Deployment environments, and the rules that hold a job at one.
@@ -171,9 +172,7 @@ export function matchesBranch(pattern: string, branch: string): boolean {
    * would be a second thing to learn and a second thing to get wrong, and the
    * only pattern anybody writes for a deploy policy is a release-branch prefix.
    */
-  const escaped = clean.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')
-
-  return new RegExp(`^${escaped}$`).test(branch)
+  return starMatches(clean, branch)
 }
 
 /** An environment's rules, by name, for one repository. */

@@ -5,6 +5,7 @@ import { RATE_LIMIT_HEADERS, REPOSITORY_ERRORS } from '../../Api/documented'
 import { auditEvent } from '../../Audit/events'
 import { wantsHtml } from '../Auth/session'
 import { authorizeRepository } from '../Repo/authorize'
+import { admitApprovedRun } from './dispatch'
 import { settleRun } from './settle'
 
 /**
@@ -167,6 +168,14 @@ export default new Action({
       .where('id', '=', Number(run.id))
       .where('approval_state', '=', 'required')
       .execute()
+
+    /*
+     * And it joins its concurrency group now, which it did not do while held:
+     * a run nobody had approved must not cancel or hold up anybody else's.
+     * Set straight to `queued` without this, it ran beside the run its group
+     * exists to serialize it behind.
+     */
+    await admitApprovedRun(Number(run.id))
 
     await db
       .updateTable('workflow_jobs')

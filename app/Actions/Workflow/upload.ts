@@ -17,7 +17,9 @@
  * never read from the uploaded document: a fork's run stays untrusted, the
  * repository is the same repository, and the pool that serves it is the pool
  * that already served it. The uploaded document gets to say *what to run*, not
- * *where* or *as whom*.
+ * *where* or *as whom*: its `runs-on` and `agents` give way to the parent's, its
+ * secret list can only narrow the parent's, and an environment or a plugin is
+ * refused outright.
  *
  * **The budget is the control plane's, not the workflow's.** A job that uploads
  * a job that uploads a job is bounded by depth; a run whose jobs each upload a
@@ -156,6 +158,26 @@ export async function uploadSteps(jobId: number, source: string, now: Date = new
 
   for (const one of uploaded) {
     /*
+     * An environment is refused rather than dropped.
+     *
+     * The environment is where a deploy's reviewers, wait timer and secrets
+     * live, and a generated job choosing one is a document deciding *as whom*
+     * it runs. Dropping the key quietly would be worse: the author would read
+     * the job as gated when nothing gates it.
+     */
+    if (one.environment)
+      return { ok: false, reason: `an uploaded job cannot name an environment, and \`${one.id}\` names \`${one.environment}\`. Deploy from a job in the workflow file`, added: [] }
+
+    /*
+     * Plugins are resolved and checked against the instance's policy when a
+     * run is dispatched, and an uploaded job is never dispatched. Accepted,
+     * they would reach the runner unresolved and be dropped there, so the job
+     * would run without the plugin it asked for and say nothing about it.
+     */
+    if (Array.isArray(one.settings.plugins) && one.settings.plugins.length > 0)
+      return { ok: false, reason: `an uploaded job cannot use plugins, and \`${one.id}\` names some. Use them from a job in the workflow file`, added: [] }
+
+    /*
      * A name already in the run is refused rather than merged or renamed.
      *
      * `needs:` is by name, and two jobs sharing one is how a matrix is
@@ -176,6 +198,7 @@ export async function uploadSteps(jobId: number, source: string, now: Date = new
    * is one that eventually disagrees with itself.
    */
 
+  const parentSettings = settingsOf(job.settings)
   let position = Math.max(0, ...existing.map(row => Number(row.position ?? 0))) + 1
   const added: number[] = []
 
@@ -193,9 +216,18 @@ export async function uploadSteps(jobId: number, source: string, now: Date = new
         // settler stamps the rest when it releases them.
         queued_at: one.needs.length > 0 || one.kind !== 'command' ? null : new Date().toISOString(),
         needs: one.needs.join('\n'),
-        runs_on: one.runsOn.join('\n'),
+        /*
+         * Where it runs is the parent's, not the document's.
+         *
+         * The parser insists on a `runs-on`, so the document always has one,
+         * and reading it let a generated job - including one in an approved
+         * fork run - send itself to whichever pool it liked, with whatever
+         * that pool's machines and pool secrets hold. The pool that served the
+         * upload is the pool that serves what it uploaded.
+         */
+        runs_on: String(job.runs_on ?? ''),
         kind: one.kind,
-        settings: Object.keys(one.settings).length > 0 ? JSON.stringify(one.settings) : null,
+        settings: inheritedSettings(one.settings, parentSettings),
         group_label: one.group,
         /*
          * Priority is *not* taken from the uploaded document.
@@ -269,6 +301,55 @@ export async function uploadSteps(jobId: number, source: string, now: Date = new
   await settleRun(Number(run.id), now)
 
   return { ok: true, reason: `added ${added.length} ${added.length === 1 ? 'job' : 'jobs'}`, added }
+}
+
+/** A job's settings column as an object, or empty when it holds nothing readable. */
+function settingsOf(raw: unknown): Record<string, unknown> {
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
+
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {}
+  }
+  catch {
+    return {}
+  }
+}
+
+/**
+ * The settings a generated job is stored with: what to run from the document,
+ * and everything that decides where and with what from the job that uploaded
+ * it.
+ *
+ * - `agents` is a runner query, the other half of `runs-on`, so it is the
+ *   parent's.
+ * - `environment` is the parent's to have and nobody's to choose; the upload
+ *   refuses a document that names one, and this keeps a stray key out too.
+ * - `secrets` can only narrow. A parent that named a list bounds every job it
+ *   generates by that list, and a document that names none inherits it rather
+ *   than reading "said nothing" as every secret in scope, which is what null
+ *   means to the claim.
+ *
+ * Exported for the test that keeps each of those rules honest.
+ */
+export function inheritedSettings(uploaded: Record<string, unknown>, parent: Record<string, unknown>): string | null {
+  const settings: Record<string, unknown> = { ...uploaded }
+
+  delete settings.agents
+  delete settings.environment
+  delete settings.plugins
+
+  if (Array.isArray(parent.agents) && parent.agents.length > 0)
+    settings.agents = parent.agents
+
+  if (Array.isArray(parent.secrets)) {
+    const allowed = new Set(parent.secrets.map(String))
+
+    settings.secrets = Array.isArray(uploaded.secrets)
+      ? uploaded.secrets.map(String).filter(name => allowed.has(name))
+      : [...allowed]
+  }
+
+  return Object.keys(settings).length > 0 ? JSON.stringify(settings) : null
 }
 
 /**

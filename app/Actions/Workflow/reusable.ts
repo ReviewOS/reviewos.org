@@ -29,8 +29,8 @@ export interface CallTarget {
 export interface CallResolution {
   ok: boolean
   target: CallTarget | null
-  /** The values the called workflow will see, defaults filled in. */
-  inputs: Record<string, string>
+  /** The values the called workflow will see, defaults filled in, booleans as booleans. */
+  inputs: Record<string, unknown>
   /** Why it cannot be called, in words for the person who wrote the file. */
   error: string | null
 }
@@ -197,9 +197,28 @@ export async function resolveCall(
   return {
     ok: true,
     target: { versionId: Number(version.id), path: String(workflow.path) },
-    inputs: checked.values,
+    inputs: typedInputs(declared, checked.values),
     error: null,
   }
+}
+
+/**
+ * A call's inputs with their declared types back.
+ *
+ * `checkInputs` answers in the dispatch shape, where every input is a string
+ * because that is what a form sends. A called workflow's `boolean` input is a
+ * boolean in Actions, and as the string `"false"` it is truthy: `if:
+ * inputs.deploy` ran the deploy the caller had just said not to.
+ */
+function typedInputs(declared: readonly any[], values: Record<string, unknown>): Record<string, unknown> {
+  const typed: Record<string, unknown> = { ...values }
+
+  for (const input of declared) {
+    if (input?.type === 'boolean' && typeof typed[input.name] === 'string')
+      typed[input.name] = typed[input.name] === 'true'
+  }
+
+  return typed
 }
 
 /** `owner/repository/.github/workflows/build.yml@ref`, split. */

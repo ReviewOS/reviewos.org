@@ -19,9 +19,12 @@
  *    partial match is a match: `exclude: [{ os: windows }]` removes every
  *    Windows combination.
  * 3. **`include` adds or extends.** For each entry, if it can be merged into an
- *    existing combination without overwriting any value already there, it is
- *    merged into every such combination. Otherwise it is appended as a
- *    combination of its own. An include entry is never removed by `exclude`.
+ *    original combination without overwriting one of the matrix's *own* axis
+ *    values, it is merged into every such combination. A value an earlier
+ *    include added is not protected and is overwritten. Otherwise the entry is
+ *    appended as a combination of its own, and a combination appended that way
+ *    is never a merge target for a later entry. An include entry is never
+ *    removed by `exclude`.
  */
 
 /** One value a matrix key can take. Actions allows scalars and objects. */
@@ -38,6 +41,18 @@ export interface MatrixDefinition {
 
 /** Actions' own ceiling. A matrix past this is refused rather than run. */
 export const MAX_COMBINATIONS = 256
+
+/**
+ * The most combinations the axes may multiply to before `exclude` runs.
+ *
+ * The 256 ceiling applies to what is left after `exclude`, so a product
+ * somewhat past it is legitimate when an exclude trims it back. A product far
+ * past it is not, and it has to be refused by arithmetic rather than by
+ * building it: nine axes of ten values is a billion objects, and the process
+ * runs out of memory long before a count could say so. Sixteen times the
+ * ceiling leaves room for any exclude list a person would write.
+ */
+export const MAX_PRODUCT = MAX_COMBINATIONS * 16
 
 export interface ExpandResult {
   combinations: Combination[]
@@ -71,21 +86,52 @@ export function matches(combination: Combination, filter: Combination): boolean 
  * in a run, and Actions' order is what somebody comparing two forges will
  * notice first.
  */
-export function product(keys: Array<[string, MatrixValue[]]>): Combination[] {
-  let combinations: Combination[] = [{}]
+export function product(keys: Array<[string, MatrixValue[]]>, limit = Number.POSITIVE_INFINITY): Combination[] {
+  const combinations: Combination[] = []
 
-  for (const [key, values] of keys) {
-    const next: Combination[] = []
+  if (keys.some(([, values]) => values.length === 0))
+    return combinations
 
-    for (const combination of combinations) {
-      for (const value of values)
-        next.push({ ...combination, [key]: value })
+  // An odometer rather than a growing list per axis, so that taking the first
+  // `limit` combinations costs `limit` and not the whole product.
+  const at = keys.map(() => 0)
+
+  while (combinations.length < limit) {
+    const combination: Combination = {}
+
+    keys.forEach(([key, values], axis) => {
+      combination[key] = values[at[axis] as number] as MatrixValue
+    })
+
+    combinations.push(combination)
+
+    let axis = keys.length - 1
+
+    while (axis >= 0) {
+      at[axis] = (at[axis] as number) + 1
+
+      if ((at[axis] as number) < (keys[axis] as [string, MatrixValue[]])[1].length)
+        break
+
+      at[axis] = 0
+      axis -= 1
     }
 
-    combinations = next
+    if (axis < 0)
+      break
   }
 
   return combinations
+}
+
+/** How many combinations the axes multiply to, worked out without building them. */
+export function productSize(keys: Array<[string, MatrixValue[]]>): number {
+  return keys.reduce((size, [, values]) => size * values.length, 1)
+}
+
+/** A count for a message, which a product of enough axes can push past exact. */
+function countOf(size: number): string {
+  return Number.isSafeInteger(size) ? String(size) : 'more than 9007199254740991'
 }
 
 /** A matrix value list, from whatever the YAML held. */
@@ -116,7 +162,17 @@ export function expandMatrix(matrix: MatrixDefinition | undefined | null): Expan
   const includes = Array.isArray(matrix.include) ? matrix.include : []
   const excludes = Array.isArray(matrix.exclude) ? matrix.exclude : []
 
+  const size = axes.length > 0 ? productSize(axes) : 0
+
+  if (size > MAX_PRODUCT) {
+    return {
+      combinations: product(axes, MAX_COMBINATIONS),
+      problem: `A matrix's axes multiply to ${countOf(size)} combinations, and ${MAX_COMBINATIONS} is the most a run will start. Narrow it, or split the workflow.`,
+    }
+  }
+
   let combinations = axes.length > 0 ? product(axes) : []
+  const axisKeys = new Set(axes.map(([key]) => key))
 
   // Before include, deliberately. An entry added by `include` is not subject to
   // `exclude` - Actions says so, and a workflow that excludes a combination and
@@ -124,22 +180,30 @@ export function expandMatrix(matrix: MatrixDefinition | undefined | null): Expan
   if (excludes.length > 0)
     combinations = combinations.filter(combination => !excludes.some(filter => matches(combination, filter)))
 
+  // Only the combinations the axes produced take merges. One that an include
+  // appended is its own job, and GitHub's documented `fruit: banana` example
+  // keeps a later `{ fruit: banana, animal: cat }` apart from it.
+  const original = combinations.length
+  const appended: Combination[] = []
+
   for (const entry of includes) {
     if (!entry || typeof entry !== 'object')
       continue
 
     let merged = false
 
-    for (let at = 0; at < combinations.length; at += 1) {
+    for (let at = 0; at < original; at += 1) {
       const combination = combinations[at] as Combination
 
       /*
-       * Mergeable when every key the entry shares with this combination
-       * already has the same value. An entry that would *overwrite* a value is
-       * not an extension of that combination; it is a new one.
+       * Mergeable when the entry agrees with every *axis* value it names. An
+       * entry that would overwrite one of those is not an extension of this
+       * combination; it is a new one. A value an earlier include added is not
+       * protected: GitHub overwrites it, which is how `color: pink` for cats
+       * replaces the `color: green` every combination got first.
        */
       const conflicts = Object.entries(entry)
-        .some(([key, value]) => key in combination && !same(combination[key], value))
+        .some(([key, value]) => axisKeys.has(key) && !same(combination[key], value))
 
       if (conflicts)
         continue
@@ -149,8 +213,10 @@ export function expandMatrix(matrix: MatrixDefinition | undefined | null): Expan
     }
 
     if (!merged)
-      combinations.push({ ...entry })
+      appended.push({ ...entry })
   }
+
+  combinations = [...combinations, ...appended]
 
   // An include on a job with no matrix keys is how a single extra job is
   // spelled, and it produced an empty product above.

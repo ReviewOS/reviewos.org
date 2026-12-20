@@ -55,7 +55,26 @@ export interface ConcurrencyContext {
    * way; what it does not do is withhold the values, so neither does this.
    */
   matrix?: Record<string, unknown> | null
+  /**
+   * The run's own id, once the run exists.
+   *
+   * A run's group is resolved before its row is written, so for the run's own
+   * group this is absent; a job's group is resolved after, and has it.
+   */
+  runId?: number | null
 }
+
+/**
+ * References to the run itself, which a run's own group cannot have yet.
+ *
+ * `${{ github.workflow }}-${{ github.run_id }}` is the idiom for "every run is
+ * its own group", and filling `run_id` with an empty string turned it into one
+ * group, `CI-`, shared by every run of the workflow - under `cancel-in-progress`
+ * each run then cancelled the one before it. Left unresolved instead, the
+ * group is no group, which for a group only this run could ever be in is the
+ * same thing.
+ */
+const RUN_SCOPED = /\bgithub\.run_(?:id|number|attempt)\b/
 
 /**
  * The context values a group template may refer to.
@@ -76,7 +95,7 @@ function contextValues(context: ConcurrencyContext): Record<string, string> {
     'github.sha': context.sha ?? '',
     'github.head_ref': context.headRef ?? '',
     'github.base_ref': context.baseRef ?? '',
-    'github.run_id': '',
+    ...(context.runId ? { 'github.run_id': String(context.runId) } : {}),
     'github.event.number': context.number ? String(context.number) : '',
     'github.event.pull_request.number': context.number ? String(context.number) : '',
     ...matrixValues(context.matrix),
@@ -121,6 +140,9 @@ export function fillGroup(template: string, context: ConcurrencyContext): string
     if (Object.hasOwn(values, key))
       return String(values[key] ?? '')
 
+    if (!context.runId && RUN_SCOPED.test(key))
+      return whole
+
     /*
      * Anything beyond a plain context read goes to the expression engine -
      * `${{ github.head_ref || github.ref }}` is the fallback idiom, and it was
@@ -150,6 +172,7 @@ function expressionContext(context: ConcurrencyContext): Record<string, unknown>
       sha: context.sha ?? '',
       head_ref: context.headRef ?? '',
       base_ref: context.baseRef ?? '',
+      ...(context.runId ? { run_id: String(context.runId) } : {}),
       event: context.number ? { number: context.number, pull_request: { number: context.number } } : {},
     },
     matrix: context.matrix ?? {},

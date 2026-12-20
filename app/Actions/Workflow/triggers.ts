@@ -20,6 +20,9 @@
  * the direction that skips the run.
  */
 
+import type { GlobToken } from './glob'
+import { matchGlob } from './glob'
+
 /** A filter as it comes off a workflow version: one pattern per line. */
 export function patternsFrom(stored: string | null | undefined): string[] {
   return String(stored ?? '')
@@ -31,22 +34,38 @@ export function patternsFrom(stored: string | null | undefined): string[] {
 /**
  * Does one glob match one path?
  *
- * Compiled to a regular expression rather than walked, because the same handful
- * of patterns run against every changed path in a push and a compiled pattern
- * is reusable where a walk is not.
+ * Read into tokens once and matched by `matchGlob`, whose cost is the
+ * pattern's length times the path's whatever the pattern holds. A compiled
+ * regular expression of `[^/]*` runs backtracked catastrophically on a pattern
+ * of many stars, and anybody who can push a workflow file writes the pattern.
  */
 export function globMatches(pattern: string, value: string): boolean {
-  return compile(pattern).test(value)
+  return matchGlob(tokensFor(pattern), value)
 }
 
-const cache = new Map<string, RegExp>()
+/**
+ * Patterns already read, bounded.
+ *
+ * The same handful of patterns run against every changed path in a push, so
+ * keeping them is worth it, but the patterns come from every workflow in every
+ * repository and a map that only grows is a slow leak with a pusher's hand on
+ * the tap. Past the bound the oldest entry goes, which is a map's insertion
+ * order doing the work of a queue.
+ */
+const cache = new Map<string, GlobToken[]>()
+export const GLOB_CACHE_LIMIT = 1000
 
-function compile(pattern: string): RegExp {
+/** How many patterns are held, for the test that keeps the bound honest. */
+export function globCacheSize(): number {
+  return cache.size
+}
+
+function tokensFor(pattern: string): GlobToken[] {
   const cached = cache.get(pattern)
   if (cached)
     return cached
 
-  let expression = '^'
+  const tokens: GlobToken[] = []
 
   for (let index = 0; index < pattern.length; index++) {
     const character = pattern[index]!
@@ -59,25 +78,27 @@ function compile(pattern: string): RegExp {
         index++
         if (pattern[index + 1] === '/')
           index++
-        expression += '.*'
+        tokens.push({ kind: 'any' })
       }
       else {
-        expression += '[^/]*'
+        tokens.push({ kind: 'segment' })
       }
       continue
     }
 
     if (character === '?') {
-      expression += '[^/]'
+      tokens.push({ kind: 'one' })
       continue
     }
 
-    expression += character.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    tokens.push({ kind: 'literal', char: character })
   }
 
-  const compiled = new RegExp(`${expression}$`)
-  cache.set(pattern, compiled)
-  return compiled
+  if (cache.size >= GLOB_CACHE_LIMIT)
+    cache.delete(cache.keys().next().value as string)
+
+  cache.set(pattern, tokens)
+  return tokens
 }
 
 /**
@@ -324,15 +345,19 @@ export function pushStartsRun(version: VersionTriggers, event: PushEvent): Trigg
 
   if (ref.kind === 'tag') {
     /*
-     * A workflow that names branches and not tags is asking for branches. Tags
-     * are opted into, which is Actions' behaviour and the safe direction: the
-     * alternative runs every release tag through a workflow written for `main`.
+     * A workflow that names branches and not tags is asking for branches, which
+     * is Actions' behaviour and the safe direction: the alternative runs every
+     * release tag through a workflow written for `main`.
+     *
+     * A workflow that names neither is asking for every push, tags included.
+     * Refusing tags there too meant a bare `on: push` never ran for a release
+     * tag, where Actions runs it for every branch and every tag.
      *
      * `tags-ignore` counts as naming tags. `on: push` with only
      * `tags-ignore: [v*]` means every tag but those, and reading it as "no tag
      * filter, so no tags" would silently never run.
      */
-    if (tags.length === 0 && tagsIgnore.length === 0)
+    if (tags.length === 0 && tagsIgnore.length === 0 && (branches.length > 0 || branchesIgnore.length > 0))
       return { run: false, reason: 'the push was a tag, and this workflow filters on branches' }
 
     if (tagsIgnore.length > 0 && refMatches(tagsIgnore, ref.name))
@@ -369,7 +394,13 @@ export function pushStartsRun(version: VersionTriggers, event: PushEvent): Trigg
   const paths = patternsFrom(version.push_paths)
   const pathsIgnore = patternsFrom(version.push_paths_ignore)
 
-  if (paths.length > 0 || pathsIgnore.length > 0) {
+  /*
+   * Path filters are not evaluated for a tag, which is Actions' documented
+   * rule: a tag points at a commit and changes no files of its own, so a
+   * release tag would otherwise run or not depending on whatever the tagged
+   * commit happened to touch.
+   */
+  if (ref.kind === 'branch' && (paths.length > 0 || pathsIgnore.length > 0)) {
     const changed = event.changed ?? []
 
     // Nothing known about what changed, and a filter that needs to know. Run

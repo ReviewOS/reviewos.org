@@ -21,9 +21,10 @@ import { rescue } from '@stacksjs/error-handling'
  * every repository its actor can reach - and a token that could is the reason
  * people are afraid of CI having any credentials at all.
  *
- * **It expires with the job**, and is revoked when the job reports. The lease
+ * **It expires with the job**, and is revoked when the job reports. The expiry
  * is a backstop rather than the mechanism: a runner that dies holding a token
- * leaves one that stops working on its own within the hour.
+ * leaves one that stops working on its own within the hour, or within the job's
+ * own declared timeout when that is longer (`jobTokenMinutes`).
  *
  * **A fork's pull request gets read access whatever the file says.** The
  * workflow in a fork's branch is the fork's code, and it does not get to
@@ -33,6 +34,30 @@ import { rescue } from '@stacksjs/error-handling'
 
 /** How long a job's token lives when nothing revokes it first. */
 export const JOB_TOKEN_MINUTES = 60
+
+/** The longest any job's token lives, whatever its `timeout-minutes` says. Actions' own ceiling. */
+export const MAX_JOB_TOKEN_MINUTES = 24 * 60
+
+/**
+ * How long one job's token lives: an hour, or the job's own declared
+ * `timeout-minutes` and a few minutes over, whichever is longer.
+ *
+ * A fixed hour broke every job that legitimately runs longer: a release job
+ * that builds for ninety minutes and then publishes found its token dead at
+ * the point it needed it. The job's declared timeout is the longest it can
+ * hold a lease anyway, so the token outliving the job by that much costs
+ * nothing a dead runner did not already have. A job that declared nothing
+ * keeps the hour, because the default timeout is six and widening every
+ * job's backstop sixfold is a separate decision.
+ */
+export function jobTokenMinutes(timeoutMinutes: unknown): number {
+  const declared = Number(timeoutMinutes)
+
+  if (!Number.isFinite(declared) || declared <= 0)
+    return JOB_TOKEN_MINUTES
+
+  return Math.min(MAX_JOB_TOKEN_MINUTES, Math.max(JOB_TOKEN_MINUTES, Math.ceil(declared) + 5))
+}
 
 export interface MintedToken {
   token: string
@@ -96,6 +121,16 @@ export async function mintJobToken(input: {
     return null
 
   const now = input.now ?? new Date()
+
+  // Read here rather than passed in, so every caller gets the same lifetime
+  // without having to remember to ask.
+  const job = await rescue(() => db
+    .selectFrom('workflow_jobs')
+    .select(['timeout_minutes'])
+    .where('id', '=', input.jobId)
+    .executeTakeFirst(), null)
+  const minutes = jobTokenMinutes(job?.timeout_minutes)
+
   const grants = grantsFor({
     workflowPermissions: input.workflowPermissions,
     jobPermissions: input.jobPermissions,
@@ -116,7 +151,7 @@ export async function mintJobToken(input: {
       // Never `all`. A job that can comment on the repository it builds must
       // not be able to comment on every repository its actor can reach.
       selection: 'selected',
-      expires_at: new Date(now.getTime() + JOB_TOKEN_MINUTES * 60_000).toISOString(),
+      expires_at: new Date(now.getTime() + minutes * 60_000).toISOString(),
     })
     .returning(['id'])
     .executeTakeFirst(), null)

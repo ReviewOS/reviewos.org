@@ -3715,3 +3715,15 @@ Fixes from the second whole-codebase audit, each with a test that failed before 
 - [x] Artifact uploads are capped below the request body limit, checked against Content-Length, and totalled under a lock
 - [x] Cache snapshots are hashed on save and verified by the runner before unpacking
 - [x] A job's `permissions:` block decides whether it may mint an OIDC token, and the token's issuer comes from configuration
+- [x] A matrix is refused by the size of its product before any combination is built
+- [x] Branch, path and tag patterns match in linear time everywhere they are written, with no regular expressions to backtrack
+- [x] An uploaded job inherits the uploading job's runner, agents and secrets, and cannot name an environment or plugins
+- [x] Issue, release, `repository_dispatch` and `workflow_run` runs check out the default branch's head, and a release its tag
+- [x] A pull request run records its pull request and the paths it changes
+- [x] A concurrency group naming the run's own id is no group, and job-level groups see the real run id
+- [x] Tag pushes are filtered only by branch filters, and path filters do not apply to tags
+- [x] Matrix `include` merges only into original combinations, matching Actions' documented example
+- [x] Concurrency never cancels a run on a newer commit, and a run waiting for approval is admitted only once approved
+- [x] `closed`, merged and `reopened` pull request events reach workflows, and a release's tag reaches the run it starts
+- [x] A job token lasts as long as the job's own timeout, within a day
+- [x] A called workflow's jobs see the call's own checked inputs, with booleans as booleans

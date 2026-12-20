@@ -141,8 +141,15 @@ export default {
    */
   'test:flaky': ['DispatchWebhooks'],
   'test:recorded': ['DispatchWebhooks'],
-  'pr:merged': ['Notify', 'DispatchWebhooks', 'RecordActivity', 'ExpirePreviews'],
-  'pr:closed': ['Notify', 'DispatchWebhooks', 'RecordActivity', 'ExpirePreviews'],
+  /*
+   * `DispatchPullRequestRuns` on all three, so `on: pull_request` with
+   * `types: [closed]` runs, and the default `reopened` does too. Reopening
+   * reaches only the workflows: watchers are not told about a state flip,
+   * for the reason `UpdatePullRequestStateAction` gives.
+   */
+  'pr:merged': ['Notify', 'DispatchWebhooks', 'RecordActivity', 'ExpirePreviews', 'DispatchPullRequestRuns'],
+  'pr:closed': ['Notify', 'DispatchWebhooks', 'RecordActivity', 'ExpirePreviews', 'DispatchPullRequestRuns'],
+  'pr:reopened': ['DispatchPullRequestRuns'],
   'review:requested': ['Notify', 'DispatchWebhooks'],
   'review:submitted': ['Notify', 'DispatchWebhooks', 'RecordActivity'],
   /*

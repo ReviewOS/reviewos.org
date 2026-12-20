@@ -342,6 +342,53 @@ sneaky:
     expect(isTrue(run.trusted)).toBe(false)
   }, 120_000)
 
+  test('it runs where its parent ran, whatever pool the document names', async () => {
+    if (!available)
+      return
+
+    const { runId, jobId } = await claimGenerator()
+
+    const outcome = await uploadSteps(jobId, `
+elsewhere:
+  runs-on: [self-hosted, deploy-box]
+  reviewos:
+    agents: [queue=production]
+  steps:
+    - run: ./x
+`)
+
+    expect(outcome.ok).toBe(true)
+
+    const elsewhere = (await jobsOf(runId)).find(job => String(job.job_id) === 'elsewhere')
+    const row: any = await db.selectFrom('workflow_jobs').select(['settings']).where('id', '=', Number(elsewhere.id)).executeTakeFirst()
+
+    /*
+     * The document says what to run, never where. Reading its `runs-on` let a
+     * generated job, an approved fork's included, send itself to whichever
+     * pool it liked and read that pool's secrets.
+     */
+    expect(String(elsewhere.runs_on)).toBe('ubuntu-latest')
+    expect(String(row.settings ?? '')).not.toContain('production')
+  }, 120_000)
+
+  test('it cannot name an environment or a plugin', async () => {
+    if (!available)
+      return
+
+    const { jobId } = await claimGenerator()
+
+    const deploy = await uploadSteps(jobId, `
+deploy:
+  runs-on: ubuntu-latest
+  environment: production
+  steps:
+    - run: ./x
+`)
+
+    expect(deploy.ok).toBe(false)
+    expect(deploy.reason).toContain('environment')
+  }, 120_000)
+
   test('a finished run takes nothing, however alive the machine still is', async () => {
     if (!available)
       return

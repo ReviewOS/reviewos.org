@@ -33,6 +33,8 @@
 import { db } from '@stacksjs/database'
 import { isTrue } from '../Support/sql'
 import { rescue } from '@stacksjs/error-handling'
+import type { GlobToken } from './glob'
+import { matchGlob } from './glob'
 
 /** What a repository allows an automated repair to touch. */
 export interface RepairPolicy {
@@ -235,15 +237,27 @@ export function mayApproveRepair(input: { proposedBy: number | null, approvingAs
 export function matchesPath(pattern: string, path: string): boolean {
   const cleaned = String(path ?? '').replace(/^\.\//, '')
 
-  const expression = String(pattern ?? '')
-    .split('**')
-    .map(part => part
-      .split('*')
-      .map(piece => piece.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
-      .join('[^/]*'))
-    .join('.*')
+  const source = String(pattern ?? '')
+  const tokens: GlobToken[] = []
 
-  return new RegExp(`^${expression}$`).test(cleaned)
+  for (let index = 0; index < source.length; index++) {
+    const char = source[index] as string
+
+    if (char !== '*') {
+      tokens.push({ kind: 'literal', char })
+    }
+    else if (source[index + 1] === '*') {
+      tokens.push({ kind: 'any' })
+      index++
+    }
+    else {
+      tokens.push({ kind: 'segment' })
+    }
+  }
+
+  // Matched in linear time. A regular expression of `[^/]*` runs backtracks
+  // without bound on a pattern of many stars.
+  return matchGlob(tokens, cleaned)
 }
 
 /**

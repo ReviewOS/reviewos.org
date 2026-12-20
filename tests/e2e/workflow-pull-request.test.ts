@@ -262,6 +262,31 @@ describe('opening a pull request', () => {
     expect(run.definition_sha).not.toBe(created.headSha)
   })
 
+  /*
+   * Joined back to its pull request, and carrying what it changes.
+   *
+   * Neither was written: the id was never set, and the changed paths were read
+   * from a field nothing filled. A job then saw an empty `github.head_ref`, no
+   * `github.event.pull_request`, `[]` for `github.changed_files`, and every
+   * fork run shared one cache scope.
+   */
+  test('and knows which pull request it is for and what it changes', async () => {
+    if (!available)
+      return
+
+    const [first] = await runsHere()
+    const run: any = await db
+      .selectFrom('workflow_runs')
+      .select(['pull_request_id', 'changed_paths'])
+      .where('id', '=', Number(first.id))
+      .executeTakeFirst()
+
+    const { changedPathsFromColumn } = await import('../../app/Actions/Workflow/dispatch')
+
+    expect(Number(run.pull_request_id)).toBe(created.pullRequestId)
+    expect(changedPathsFromColumn(run.changed_paths).paths).toEqual(['app.ts'])
+  })
+
   test('and a run from the repository itself is trusted', async () => {
     if (!available)
       return
@@ -357,5 +382,62 @@ describe('a workflow that did not ask for the event', () => {
     const runs = await runsHere()
 
     expect(runs.map((run: any) => run.event)).not.toContain('pull_request_target')
+  })
+})
+
+describe('closing and reopening', () => {
+  /*
+   * `reopened` is one of the three activities a workflow gets when it names
+   * none, and `closed` is the one release automation asks for. The listener
+   * heard neither, so both never ran.
+   */
+  test('reopening runs the default workflow again, as a run of its own', async () => {
+    if (!available)
+      return
+
+    const { handleEvent } = await import('../../app/Listeners/DispatchPullRequestRuns')
+
+    await handleEvent({ repositoryId: created.repositoryId, number: 1, owner: created.handle }, 'pr:reopened')
+
+    const runs = await waitFor(runsHere, (rows: any[]) => rows.some(run => run.event_ref === 'refs/pull/1/head#reopened'))
+
+    // Its own run, not the opening one read as a redelivery: same head, same
+    // workflow, so only the activity tells them apart.
+    expect(runs.some((run: any) => run.event_ref === 'refs/pull/1/head#reopened')).toBe(true)
+  })
+
+  test('closing runs a workflow that asked for `closed`, though the pull request is no longer open', async () => {
+    if (!available)
+      return
+
+    const { syncWorkflowFile } = await import('../../app/Actions/Workflow/sync')
+
+    await syncWorkflowFile({
+      repositoryId: created.repositoryId,
+      ownerType: 'user',
+      ownerId: created.ownerId,
+      path: '.github/workflows/closed.yml',
+      source: `name: Closed
+on:
+  pull_request:
+    types: [closed]
+jobs:
+  tidy:
+    runs-on: ubuntu-latest
+    steps:
+      - run: ./tidy
+`,
+      sha: 'c'.repeat(40),
+    })
+
+    await db.updateTable('pull_requests').set({ state: 'merged' }).where('id', '=', created.pullRequestId).execute()
+
+    const { handleEvent } = await import('../../app/Listeners/DispatchPullRequestRuns')
+
+    await handleEvent({ repositoryId: created.repositoryId, number: 1, owner: created.handle }, 'pr:merged')
+
+    const runs = await waitFor(runsHere, (rows: any[]) => rows.some(run => run.event_ref === 'refs/pull/1/head#closed'))
+
+    expect(runs.filter((run: any) => run.event_ref === 'refs/pull/1/head#closed')).toHaveLength(1)
   })
 })

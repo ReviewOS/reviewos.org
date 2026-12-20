@@ -38,6 +38,7 @@ export type ProgramEvent =
   | 'deployment:status'
   | 'job:transitioned'
   | 'pr:ready_for_review'
+  | 'pr:reopened'
   | 'pr:synchronized'
   | 'run:action_required'
   | 'run:transitioned'

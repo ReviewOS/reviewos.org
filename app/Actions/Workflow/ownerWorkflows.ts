@@ -31,6 +31,7 @@
 
 import { db } from '@stacksjs/database'
 import { rescue } from '@stacksjs/error-handling'
+import { starMatches } from './glob'
 
 /** What a selector is matched against. */
 export interface CoveredRepository {
@@ -110,12 +111,9 @@ export function matchesName(pattern: string, name: string): boolean {
   if (!pattern.includes('*'))
     return pattern === name
 
-  const expression = pattern
-    .split('*')
-    .map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('.*')
-
-  return new RegExp(`^${expression}$`).test(name)
+  // Matched in linear time: a regular expression of `.*` backtracks without
+  // bound on a pattern of many stars, and an owner writes the pattern.
+  return starMatches(pattern, name)
 }
 
 /**

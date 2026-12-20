@@ -158,6 +158,20 @@ describe('pushStartsRun', () => {
     expect(decision.reason).toContain('tag')
   })
 
+  test('and a workflow that names neither runs on every tag, as Actions does', () => {
+    // A bare `on: push` is every push. Refusing tags there meant a release tag
+    // never ran the workflow at all.
+    expect(pushStartsRun(on(), { ref: 'refs/tags/v1.0.0' }).run).toBe(true)
+    expect(pushStartsRun(on({ push_branches_ignore: 'wip/*' }), { ref: 'refs/tags/v1.0.0' }).run).toBe(false)
+  })
+
+  test('and a path filter is not asked about a tag', () => {
+    // Actions does not evaluate path filters for tags: a tag changes no files.
+    const decision = pushStartsRun(on({ push_paths: 'src/**' }), { ref: 'refs/tags/v1.0.0', changed: ['docs/a.md'] })
+
+    expect(decision.run).toBe(true)
+  })
+
   test('but does when the workflow asks for tags', () => {
     expect(pushStartsRun(on({ push_tags: 'v*' }), { ref: 'refs/tags/v1.0.0' }).run).toBe(true)
     expect(pushStartsRun(on({ push_tags: 'v*' }), { ref: 'refs/tags/nightly' }).run).toBe(false)

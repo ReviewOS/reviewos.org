@@ -20,7 +20,14 @@ import { dispatchPullRequest } from '../Actions/Workflow/dispatch'
  * the row is written, not when CI has been thought about.
  */
 export default {
-  listensTo: ['pr:opened', 'pr:synchronized', 'pr:ready_for_review'],
+  /*
+   * `pr:closed` and `pr:merged` are both Actions' `closed` - a workflow tells
+   * them apart by `github.event.pull_request.merged` - and `pr:reopened` is
+   * one of the three activities a workflow gets when it names none. Listening
+   * for only the first three meant `types: [closed]` never ran and neither
+   * did the default `reopened`.
+   */
+  listensTo: ['pr:opened', 'pr:synchronized', 'pr:ready_for_review', 'pr:closed', 'pr:merged', 'pr:reopened'],
 
   async handle(payload: any, eventName?: string): Promise<void> {
     /*
@@ -32,6 +39,16 @@ export default {
      */
     await handleEvent(payload, String(payload?.event ?? eventName ?? ''))
   },
+}
+
+/** Each of this instance's pull request events, as Actions' activity type. */
+const ACTIVITIES: Record<string, string> = {
+  'pr:opened': 'opened',
+  'pr:synchronized': 'synchronize',
+  'pr:ready_for_review': 'ready_for_review',
+  'pr:reopened': 'reopened',
+  'pr:closed': 'closed',
+  'pr:merged': 'closed',
 }
 
 /** The work, separated from the listener shape so a test can call it directly. */
@@ -53,9 +70,15 @@ export async function handleEvent(event: any, eventName = ''): Promise<void> {
     if (!pullRequest)
       return
 
-    // A closed pull request has nothing to test. `closed` is an activity type a
-    // workflow can ask for, and the event for it is not this one.
-    if (String(pullRequest.state ?? '') !== 'open')
+    const name = eventName || String(event?.event ?? '')
+    const activity = ACTIVITIES[name] ?? 'opened'
+
+    /*
+     * Only a `closed` event runs against a pull request that is no longer
+     * open. Anything else arriving for one is late - a push that landed as it
+     * was closed - and there is nothing left under review to test.
+     */
+    if (activity !== 'closed' && String(pullRequest.state ?? '') !== 'open')
       return
 
     const headSha = String(pullRequest.head_sha ?? '')
@@ -72,19 +95,12 @@ export async function handleEvent(event: any, eventName = ''): Promise<void> {
     const headRepositoryId = Number(pullRequest.head_repository_id ?? repositoryId)
     const fromFork = headRepositoryId !== repositoryId
 
-    const name = eventName || String(event?.event ?? '')
-
-    const activity = name === 'pr:synchronized'
-      ? 'synchronize'
-      : name === 'pr:ready_for_review'
-        ? 'ready_for_review'
-        : 'opened'
-
     await dispatchPullRequest({
       repositoryId,
       headSha,
       ref: `refs/pull/${number}/head`,
       number,
+      pullRequestId: Number(pullRequest.id) || null,
       actorId: Number(event?.actorId ?? 0) || null,
       event: {
         activity,

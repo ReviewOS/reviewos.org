@@ -9,6 +9,8 @@
  * treating "not failed" as "recovered".
  */
 
+import { starMatches } from './glob'
+
 export type NotifyCondition = 'failure' | 'success' | 'recovery' | 'always'
 
 export interface NotificationRule {
@@ -61,9 +63,9 @@ export function globMatches(pattern: string, value: string): boolean {
   if (!glob.includes('*'))
     return glob === text
 
-  const escaped = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')
-
-  return new RegExp(`^${escaped}$`).test(text)
+  // Matched in linear time rather than as a regular expression of `.*`, which
+  // a rule of many stars turned into a backtracking hang.
+  return starMatches(glob, text)
 }
 
 /** Whether a state and the one before it satisfy a condition. */

@@ -15,6 +15,8 @@
  * rule rather than a behaviour spread across three writes.
  */
 
+import { starMatches } from './glob'
+
 export interface AttributeDecision {
   run: boolean
   /** Why not, in the words the run screen shows beside the job. */
@@ -92,9 +94,9 @@ export function branchMatches(pattern: string, branch: string): boolean {
   if (!clean.includes('*'))
     return clean === branch
 
-  const escaped = clean.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')
-
-  return new RegExp(`^${escaped}$`).test(branch)
+  // Linear time, where a regular expression of `.*` backtracks without bound
+  // on a pattern of many stars.
+  return starMatches(clean, branch)
 }
 
 export interface SoftFailOutcome {

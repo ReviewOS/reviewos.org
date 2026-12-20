@@ -189,6 +189,21 @@ export default new Action({
       })
     }
 
+    // To workflows only: `on: pull_request` runs on `reopened` by default.
+    if (result.changed && result.state === 'open') {
+      await notifyProgramsOnly('pr:reopened', {
+        actorId: user.id,
+        actorHandle: user.handle,
+        repositoryId: repository.id,
+        owner: String(request.get('owner') ?? '').trim().toLowerCase(),
+        repository: repository.name,
+        subjectType: 'pull_request',
+        subjectId: Number(pullRequest.id),
+        number,
+        title: String((pullRequest as any).title ?? ''),
+      })
+    }
+
     return response.json({ number, state: result.state, draft: current.draft })
   },
 })

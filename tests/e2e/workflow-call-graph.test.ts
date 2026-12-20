@@ -395,3 +395,59 @@ jobs:
     }
   }, 120_000)
 })
+
+describe('what a call passes', () => {
+  /*
+   * `with:` was checked against the called workflow's declared inputs and then
+   * thrown away, so a called job's `if: inputs.deploy` read the *calling*
+   * run's inputs - nothing at all, for a push - and the job was skipped. The
+   * barrier now also records the inputs and the call's `secrets:` for the
+   * claim to read.
+   */
+  test('reaches the called workflow\'s own jobs, and is recorded on the call', async () => {
+    if (!available)
+      return
+
+    await sync('.github/workflows/gated.yml', `name: Gated
+on:
+  workflow_call:
+    inputs:
+      deploy:
+        type: boolean
+        required: true
+jobs:
+  ship:
+    if: inputs.deploy
+    runs-on: ubuntu-latest
+    steps:
+      - run: ./ship
+`, 'e1'.repeat(20))
+
+    await sync('.github/workflows/passes.yml', `name: Passes
+on: push
+jobs:
+  release:
+    uses: ./.github/workflows/gated.yml
+    with:
+      deploy: true
+    secrets:
+      NPM_TOKEN: \${{ secrets.NPM_TOKEN }}
+`, 'e1'.repeat(20))
+
+    const result = await dispatchPush({ repositoryId: created.repositoryId, event: { ref: 'refs/heads/main' }, headSha: 'e2'.repeat(20) })
+    const runs: any[] = await Promise.all(result.created.map(async (id: number) => ({ id, jobs: await jobsOf(id) })))
+    const run = runs.find(one => one.jobs.some((job: any) => String(job.job_id) === 'release/ship'))
+
+    expect(run).toBeDefined()
+
+    const ship = run.jobs.find((job: any) => String(job.job_id) === 'release/ship')
+    expect(String(ship.state)).not.toBe('skipped')
+
+    const barrier: any = await db.selectFrom('workflow_jobs').select(['settings']).where('id', '=', Number(run.jobs.find((job: any) => String(job.job_id) === 'release').id)).executeTakeFirst()
+    const { callMarkerOf } = await import('../../app/Actions/Workflow/callOutputs')
+    const marker = callMarkerOf(barrier.settings)
+
+    expect(marker?.inputs).toEqual({ deploy: true })
+    expect(marker?.secrets).toEqual({ inherit: false, named: ['NPM_TOKEN'] })
+  }, 120_000)
+})

@@ -9,7 +9,7 @@
 // workflow somebody would actually have.
 
 import { describe, expect, test } from 'bun:test'
-import { combinationLabel, expandMatrix, MAX_COMBINATIONS, matches, product } from '../../app/Actions/Workflow/matrix'
+import { combinationLabel, expandMatrix, MAX_COMBINATIONS, MAX_PRODUCT, matches, product, productSize } from '../../app/Actions/Workflow/matrix'
 
 describe('the product', () => {
   test('is every combination, with the last key varying fastest', () => {
@@ -123,6 +123,36 @@ describe('include', () => {
     ])
   })
 
+  /*
+   * GitHub's own worked example, verbatim. Only the matrix's own axis values
+   * are protected: `color: pink` overwrites the `color: green` an earlier
+   * include added, and `{ fruit: banana, animal: cat }` is not merged into the
+   * `{ fruit: banana }` combination an include appended, because that one was
+   * not an original combination.
+   */
+  test('protects only the original axis values, as GitHub documents', () => {
+    const { combinations } = expandMatrix({
+      fruit: ['apple', 'pear'],
+      animal: ['cat', 'dog'],
+      include: [
+        { color: 'green' },
+        { color: 'pink', animal: 'cat' },
+        { fruit: 'apple', shape: 'circle' },
+        { fruit: 'banana' },
+        { fruit: 'banana', animal: 'cat' },
+      ],
+    })
+
+    expect(combinations).toEqual([
+      { fruit: 'apple', animal: 'cat', color: 'pink', shape: 'circle' },
+      { fruit: 'apple', animal: 'dog', color: 'green', shape: 'circle' },
+      { fruit: 'pear', animal: 'cat', color: 'pink' },
+      { fruit: 'pear', animal: 'dog', color: 'green' },
+      { fruit: 'banana' },
+      { fruit: 'banana', animal: 'cat' },
+    ])
+  })
+
   test('on a job with no matrix keys, it is the whole matrix', () => {
     // `strategy: { matrix: { include: [...] } }` is how an explicit list of
     // jobs is spelled, and the product of no axes is nothing.
@@ -165,6 +195,35 @@ describe('the ceiling', () => {
     expect(problem).toContain('256')
   })
 
+  test('a product far past it is refused by arithmetic, before any combination is built', () => {
+    // Nine axes of ten values is a billion combinations. Building them to
+    // count them ran the process out of memory; the refusal has to come from
+    // multiplying the axis lengths.
+    const axes = Object.fromEntries(
+      Array.from({ length: 9 }, (_, axis) => [`a${axis}`, Array.from({ length: 10 }, (_, at) => at)]),
+    )
+
+    const started = performance.now()
+    const { combinations, problem } = expandMatrix(axes)
+
+    expect(performance.now() - started).toBeLessThan(1000)
+    expect(combinations).toHaveLength(MAX_COMBINATIONS)
+    expect(combinations[1]).toEqual({ a0: 0, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0, a6: 0, a7: 0, a8: 1 })
+    expect(problem).toContain('1000000000 combinations')
+  })
+
+  test('while a product an exclude trims back under it is still expanded', () => {
+    const { combinations, problem } = expandMatrix({
+      a: Array.from({ length: 20 }, (_, at) => at),
+      b: Array.from({ length: 20 }, (_, at) => at),
+      exclude: Array.from({ length: 10 }, (_, at) => ({ a: at })),
+    })
+
+    expect(400).toBeLessThanOrEqual(MAX_PRODUCT)
+    expect(problem).toBeUndefined()
+    expect(combinations).toHaveLength(200)
+  })
+
   test('and one inside it says nothing', () => {
     expect(expandMatrix({ os: ['ubuntu', 'windows'] }).problem).toBeUndefined()
   })
@@ -185,5 +244,12 @@ describe('the product helper on its own', () => {
   test('is empty-safe, because a job with no axes still has to produce something', () => {
     expect(product([])).toEqual([{}])
     expect(product([['os', []]])).toEqual([])
+  })
+
+  test('takes only as many combinations as it is asked for, in the same order', () => {
+    const axes: Array<[string, number[]]> = [['a', [1, 2, 3]], ['b', [1, 2]]]
+
+    expect(product(axes, 3)).toEqual(product(axes).slice(0, 3))
+    expect(productSize(axes)).toBe(6)
   })
 })

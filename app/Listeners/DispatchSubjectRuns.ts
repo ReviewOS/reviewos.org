@@ -51,7 +51,11 @@ export async function handleEvent(event: any, eventName = ''): Promise<void> {
      * redelivered: the redelivery key covers version, ref, head and event, and
      * every issue event in a repository shares a head commit.
      */
-    const subject = String(event?.number ?? event?.subjectId ?? '')
+    // A release is its tag: the subject id of a release event is the
+    // repository, which would make every release one run and check out no tag.
+    const subject = translated.event === 'release'
+      ? String(event?.detail ?? '')
+      : String(event?.number ?? event?.subjectId ?? '')
 
     if (!subject)
       return

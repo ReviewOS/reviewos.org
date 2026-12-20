@@ -161,17 +161,47 @@ export async function resolveCallOutputs(input: {
   return resolved
 }
 
+/** What a call barrier records about the call it stands for. */
+export interface CallMarker {
+  versionId: number
+  prefix: string
+  /**
+   * The `with:` values, checked against what the called workflow declares.
+   *
+   * Absent on a barrier written before they were recorded. The claim has to
+   * read these for a called job's `inputs`, which today still come from the
+   * run that made the call.
+   */
+  inputs?: Record<string, unknown>
+  /**
+   * The call's `secrets:`, as `secretsPolicy` reads it: `inherit`, or the
+   * names the call passes. Absent on an older barrier, and on one whose call
+   * said nothing, which passes no secrets in Actions.
+   */
+  secrets?: { inherit: boolean, named: string[] }
+}
+
 /** The `call` marker a barrier carries, when it represents a workflow call. */
-export function callMarkerOf(settings: unknown): { versionId: number, prefix: string } | null {
+export function callMarkerOf(settings: unknown): CallMarker | null {
   try {
     const parsed = typeof settings === 'string' ? JSON.parse(settings) : settings
-    const call = (parsed as { call?: { versionId?: unknown, prefix?: unknown } } | null)?.call
+    const call = (parsed as { call?: { versionId?: unknown, prefix?: unknown, inputs?: unknown, secrets?: unknown } } | null)?.call
 
     if (!call || typeof call.versionId !== 'number' || !Number.isSafeInteger(call.versionId)
       || call.versionId < 1 || typeof call.prefix !== 'string' || !call.prefix.trim())
       return null
 
-    return { versionId: call.versionId, prefix: call.prefix }
+    const marker: CallMarker = { versionId: call.versionId, prefix: call.prefix }
+
+    if (call.inputs && typeof call.inputs === 'object' && !Array.isArray(call.inputs))
+      marker.inputs = call.inputs as Record<string, unknown>
+
+    const secrets = call.secrets as { inherit?: unknown, named?: unknown } | undefined
+
+    if (secrets && typeof secrets === 'object' && Array.isArray(secrets.named))
+      marker.secrets = { inherit: secrets.inherit === true, named: secrets.named.map(String) }
+
+    return marker
   }
   catch {
     return null

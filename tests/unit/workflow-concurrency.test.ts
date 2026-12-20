@@ -32,6 +32,23 @@ describe('resolving a group', () => {
     expect(resolveGroup('deploy-production', push)).toBe('deploy-production')
   })
 
+  /*
+   * `${{ github.workflow }}-${{ github.run_id }}` is how a workflow says every
+   * run is its own group. The run's id does not exist when its group is
+   * resolved, and substituting an empty string made the group `CI-` for every
+   * run - so under `cancel-in-progress` each run cancelled the one before it.
+   */
+  test('a group naming the run itself is no group until the run exists', () => {
+    expect(resolveGroup('${{ github.workflow }}-${{ github.run_id }}', push)).toBeNull()
+    expect(resolveGroup('${{ format(\'{0}-{1}\', github.workflow, github.run_id) }}', push)).toBeNull()
+    expect(resolveGroup('${{ github.head_ref || github.run_id }}', push)).toBeNull()
+  })
+
+  test('and is that run\'s own group once it does, as a job\'s group is', () => {
+    expect(resolveGroup('${{ github.workflow }}-${{ github.run_id }}', { ...push, runId: 42 })).toBe('CI-42')
+    expect(resolveGroup('${{ github.head_ref || github.run_id }}', { ...push, runId: 42 })).toBe('42')
+  })
+
   test('the common template resolves against the event', () => {
     // `${{ github.workflow }}-${{ github.ref }}` is the group in most
     // repositories that use one at all.
