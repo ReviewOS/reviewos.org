@@ -110,6 +110,14 @@ describe('the default environment', () => {
     expect(environment.RUNNER_TOOL_CACHE).toContain('/w/')
   })
 
+  test('a browser\'s socket fits in the temp directory of a runner that works under a home directory', () => {
+    const workspace = '/home/ci-runner/tmp/reviewos-job-9999999-sS64tL'
+    const socket = `${environmentFor(job, workspace).RUNNER_TEMP}/com.google.Chrome.fJuMyF/SingletonSocket`
+
+    // sockaddr_un holds 108 bytes on Linux, the closing NUL among them.
+    expect(socket.length).toBeLessThanOrEqual(107)
+  })
+
   test('native build tools can identify the operating system account independently of the workflow actor', () => {
     const environment = environmentFor(job, '/w')
 
