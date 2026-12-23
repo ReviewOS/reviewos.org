@@ -38,175 +38,226 @@ export default new Job({
   tries: 2,
   backoff: 120,
 
+  /**
+   * Runs the sync, and records a throw on the mirror before passing it on.
+   *
+   * The sweep decides what is due from the mirror's row. A throw used to leave
+   * that row untouched, so a mirror that could not sync was due again on every
+   * sweep: two of them failed about 10,900 times in six weeks, re-reading the
+   * same pages from GitHub each time and spending the rate limit every other
+   * mirror shares.
+   *
+   * Rethrown, because the queue's retry is the queue's business, and because a
+   * job that returned here would leave a crash out of `failed_jobs`.
+   */
   async handle(payload: { mirrorId: number }) {
-    const mirrorId = Number(payload?.mirrorId)
-    if (!Number.isFinite(mirrorId))
-      return { ok: false, reason: 'no mirror id' }
-
-    const mirror = await db
-      .selectFrom('repository_mirrors')
-      .selectAll()
-      .where('id', '=', mirrorId)
-      .executeTakeFirst()
-
-    if (!mirror)
-      return { ok: false, reason: 'mirror not found' }
-
-    if (!mirror.enabled || !mirror.sync_metadata)
-      return { ok: false, reason: 'metadata sync not enabled' }
-
-    if (String(mirror.provider ?? '') !== 'github')
-      return { ok: false, reason: `no metadata importer for ${mirror.provider}` }
-
-    const owner = String(mirror.remote_owner ?? '')
-    const name = String(mirror.remote_name ?? '')
-    if (!owner || !name)
-      return { ok: false, reason: 'mirror does not name a remote repository' }
-
-    const repositoryId = Number(mirror.repository_id)
-
-    // The path on disk, for the one question the API cannot answer: which of
-    // the commits it names this repository actually holds.
-    const repositoryRow = await db
-      .selectFrom('repositories')
-      .selectAll()
-      .where('id', '=', repositoryId)
-      .executeTakeFirst()
-
-    // Release paths expire at deploy time. Resolve shared Git storage in the
-    // same way as MirrorSyncJob, rather than trusting the cached disk_path.
-    const { repositoryPath } = await import('../Actions/Git/storage')
-    const { ownerHandleFor } = await import('../Actions/Repo/owner')
-    const handle = repositoryRow ? await ownerHandleFor(repositoryRow) : null
-    const resolved = handle && repositoryRow ? repositoryPath(handle, String(repositoryRow.name)) : { ok: false as const }
-
-    const client = new GitHubClient({ token: await resolveToken(mirror.credential_ref) })
-
-    // Who upstream maps to a local user. Read once: the alternative is a query
-    // per row, and an import of two thousand issues would spend longer in the
-    // database than on the network.
-    const linked = await linkedAccounts()
-
-    const startedAt = new Date().toISOString()
-    const since = metadataSince(mirror.metadata_checkpoint_at)
-    const issuesResult = await client.issues(owner, name, since)
-    const pullsResult = since
-      ? await client.pullDetails(owner, name, issuesResult.items.filter(item => item.pull_request).map(item => Number(item.number)))
-      : await client.pulls(owner, name)
-    const commentsResult = await client.reviewComments(owner, name)
-
-    // A partial import is still worth writing. Whatever came back is real, and
-    // discarding it because a later page failed means starting from nothing
-    // next time and hitting the same limit at the same place.
-    let failure: { error: string | null } | undefined = [issuesResult, pullsResult, commentsResult].find(r => !r.ok)
-
-    const issues = onlyIssues(issuesResult.items)
-      .map(item => mapIssue(item, linked))
-      .filter((item): item is NonNullable<typeof item> => item !== null)
-
-    const pulls = pullsResult.items
-      .map(item => mapPull(item, linked))
-      .filter((item): item is NonNullable<typeof item> => item !== null)
-
-    // Resolved against the repository on disk rather than trusted from
-    // upstream: see `resolveBaseShas`. A mirror does not hold the commit
-    // `base.sha` names, so storing it unchanged imports a pull request whose
-    // diff cannot be computed.
-    const bases = await resolveBaseShas(resolved.ok ? String(resolved.path) : '', pulls)
-
-    /*
-     * The counter first, past the highest number upstream has used.
-     *
-     * Only `ImportRepositoryJob` used to advance it, so on a mirror the counter
-     * stayed where the first import left it while upstream kept numbering. The
-     * next local issue was then given a number upstream already had, and the
-     * sync after that either overwrote it or ran into the unique index on every
-     * run. Before the writes rather than after, so a local issue opened while
-     * this sync runs is already numbered past what it is about to write.
-     */
-    await advanceIssueCounter(repositoryId, highestNumber([...issues, ...pulls]))
-
-    const numbers = await numbersInUse(repositoryId, [...issues, ...pulls].map(item => item.number))
-
-    const written = {
-      issues: await writeIssues(issues, repositoryId, numbers),
-      pulls: await writePulls(pulls, repositoryId, bases, numbers),
-      threads: await writeReviewThreads(commentsResult.items, repositoryId, linked),
-      /*
-       * The repository's own fields, and the labels and milestones under it.
-       *
-       * After the issues rather than before, because a label only matters once
-       * something wears it, and a failure here must not cost the import that
-       * did land. `client.repository()` answers null rather than throwing for
-       * the same reason: a mirror whose git data and issues arrived and whose
-       * description did not is a working mirror with a stale sentence.
-       */
-      repository: await writeRepositoryMetadata(client, owner, name, repositoryId, resolved.ok ? String(resolved.path) : ''),
-      labels: await writeLabels(client, owner, name, repositoryId),
+    try {
+      return await run(payload)
     }
+    catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
 
-    if (!failure) {
       try {
-        const { syncMirrorConversations } = await import('./ImportRepositoryJob')
-        await syncMirrorConversations(client, owner, name, repositoryId, since)
+        await recordFailure(Number(payload?.mirrorId), message)
       }
-      catch (error) {
-        failure = { error: error instanceof Error ? error.message : String(error) }
+      catch (recordError) {
+        // The usual reason is a database that is down, which is also what the
+        // sync itself threw. Its error is the one worth reporting.
+        console.error('[mirror] could not record a failed metadata sync:', recordError)
       }
+
+      throw error
     }
-
-    // A sync is the largest single change to a repository's issue count there
-    // is - a mirror arrives with hundreds at once, and the upstream closes
-    // some of them between one run and the next. Without this the repository
-    // read `0 open issues` no matter how many it had just imported.
-    await recountOpenIssues(repositoryId)
-
-    if (failure) {
-      const failures = Number(mirror.metadata_failure_count ?? 0) + 1
-
-      await db
-        .updateTable('repository_mirrors')
-        .set({
-          metadata_error: failure.error,
-          metadata_failure_count: failures,
-          // The successful part still counts as progress, so the timestamp
-          // moves. Without it a mirror that always fails on its last page would
-          // re-import everything before it on every single sweep.
-          last_metadata_sync_at: new Date().toISOString(),
-        })
-        .where('id', '=', mirrorId)
-        .execute()
-
-      dispatch('mirror:metadata-failed', { mirrorId, repositoryId, error: failure.error, written })
-
-      return {
-        ok: false,
-        reason: failure.error,
-        written,
-        retryInSeconds: metadataBackoffSeconds(failures),
-      }
-    }
-
-    // Numbers upstream used that a local row of the other kind already holds.
-    // The sync succeeded and they were left alone, but an operator has to hear
-    // about them: the checkpoint moves on, and they will not be retried until
-    // upstream changes them.
-    const conflicts = [...written.issues.conflicts, ...written.pulls.conflicts]
-    const note = conflicts.length > 0
-      ? `Not mirrored, the number is already used here: ${conflicts.slice(0, 20).map(number => `#${number}`).join(', ')}${conflicts.length > 20 ? ` and ${conflicts.length - 20} more` : ''}`
-      : null
-
-    await db
-      .updateTable('repository_mirrors')
-      .set({ last_metadata_sync_at: new Date().toISOString(), metadata_checkpoint_at: startedAt, metadata_error: note, metadata_failure_count: 0 })
-      .where('id', '=', mirrorId)
-      .execute()
-
-    dispatch('mirror:metadata-synced', { mirrorId, repositoryId, written, issueNumbers: issues.map(issue => issue.number), pullNumbers: pulls.map(pull => pull.number) })
-
-    return { ok: true, written }
   },
 })
+
+/** The sync itself. */
+async function run(payload: { mirrorId: number }) {
+  const mirrorId = Number(payload?.mirrorId)
+  if (!Number.isFinite(mirrorId))
+    return { ok: false, reason: 'no mirror id' }
+
+  const mirror = await db
+    .selectFrom('repository_mirrors')
+    .selectAll()
+    .where('id', '=', mirrorId)
+    .executeTakeFirst()
+
+  if (!mirror)
+    return { ok: false, reason: 'mirror not found' }
+
+  if (!mirror.enabled || !mirror.sync_metadata)
+    return { ok: false, reason: 'metadata sync not enabled' }
+
+  if (String(mirror.provider ?? '') !== 'github')
+    return { ok: false, reason: `no metadata importer for ${mirror.provider}` }
+
+  const owner = String(mirror.remote_owner ?? '')
+  const name = String(mirror.remote_name ?? '')
+  if (!owner || !name)
+    return { ok: false, reason: 'mirror does not name a remote repository' }
+
+  const repositoryId = Number(mirror.repository_id)
+
+  // The path on disk, for the one question the API cannot answer: which of
+  // the commits it names this repository actually holds.
+  const repositoryRow = await db
+    .selectFrom('repositories')
+    .selectAll()
+    .where('id', '=', repositoryId)
+    .executeTakeFirst()
+
+  // Release paths expire at deploy time. Resolve shared Git storage in the
+  // same way as MirrorSyncJob, rather than trusting the cached disk_path.
+  const { repositoryPath } = await import('../Actions/Git/storage')
+  const { ownerHandleFor } = await import('../Actions/Repo/owner')
+  const handle = repositoryRow ? await ownerHandleFor(repositoryRow) : null
+  const resolved = handle && repositoryRow ? repositoryPath(handle, String(repositoryRow.name)) : { ok: false as const }
+
+  const client = new GitHubClient({ token: await resolveToken(mirror.credential_ref) })
+
+  // Who upstream maps to a local user. Read once: the alternative is a query
+  // per row, and an import of two thousand issues would spend longer in the
+  // database than on the network.
+  const linked = await linkedAccounts()
+
+  const startedAt = new Date().toISOString()
+  const since = metadataSince(mirror.metadata_checkpoint_at)
+  const issuesResult = await client.issues(owner, name, since)
+  const pullsResult = since
+    ? await client.pullDetails(owner, name, issuesResult.items.filter(item => item.pull_request).map(item => Number(item.number)))
+    : await client.pulls(owner, name)
+  const commentsResult = await client.reviewComments(owner, name)
+
+  // A partial import is still worth writing. Whatever came back is real, and
+  // discarding it because a later page failed means starting from nothing
+  // next time and hitting the same limit at the same place.
+  let failure: { error: string | null } | undefined = [issuesResult, pullsResult, commentsResult].find(r => !r.ok)
+
+  const issues = onlyIssues(issuesResult.items)
+    .map(item => mapIssue(item, linked))
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+
+  const pulls = pullsResult.items
+    .map(item => mapPull(item, linked))
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+
+  // Resolved against the repository on disk rather than trusted from
+  // upstream: see `resolveBaseShas`. A mirror does not hold the commit
+  // `base.sha` names, so storing it unchanged imports a pull request whose
+  // diff cannot be computed.
+  const bases = await resolveBaseShas(resolved.ok ? String(resolved.path) : '', pulls)
+
+  /*
+   * The counter first, past the highest number upstream has used.
+   *
+   * Only `ImportRepositoryJob` used to advance it, so on a mirror the counter
+   * stayed where the first import left it while upstream kept numbering. The
+   * next local issue was then given a number upstream already had, and the
+   * sync after that either overwrote it or ran into the unique index on every
+   * run. Before the writes rather than after, so a local issue opened while
+   * this sync runs is already numbered past what it is about to write.
+   */
+  await advanceIssueCounter(repositoryId, highestNumber([...issues, ...pulls]))
+
+  const numbers = await numbersInUse(repositoryId, [...issues, ...pulls].map(item => item.number))
+
+  const written = {
+    issues: await writeIssues(issues, repositoryId, numbers),
+    pulls: await writePulls(pulls, repositoryId, bases, numbers),
+    threads: await writeReviewThreads(commentsResult.items, repositoryId, linked),
+    /*
+     * The repository's own fields, and the labels and milestones under it.
+     *
+     * After the issues rather than before, because a label only matters once
+     * something wears it, and a failure here must not cost the import that
+     * did land. `client.repository()` answers null rather than throwing for
+     * the same reason: a mirror whose git data and issues arrived and whose
+     * description did not is a working mirror with a stale sentence.
+     */
+    repository: await writeRepositoryMetadata(client, owner, name, repositoryId, resolved.ok ? String(resolved.path) : ''),
+    labels: await writeLabels(client, owner, name, repositoryId),
+  }
+
+  if (!failure) {
+    try {
+      const { syncMirrorConversations } = await import('./ImportRepositoryJob')
+      await syncMirrorConversations(client, owner, name, repositoryId, since)
+    }
+    catch (error) {
+      failure = { error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  // A sync is the largest single change to a repository's issue count there
+  // is - a mirror arrives with hundreds at once, and the upstream closes
+  // some of them between one run and the next. Without this the repository
+  // read `0 open issues` no matter how many it had just imported.
+  await recountOpenIssues(repositoryId)
+
+  if (failure) {
+    const failures = await recordFailure(mirrorId, failure.error)
+
+    dispatch('mirror:metadata-failed', { mirrorId, repositoryId, error: failure.error, written })
+
+    return {
+      ok: false,
+      reason: failure.error,
+      written,
+      retryInSeconds: metadataBackoffSeconds(failures),
+    }
+  }
+
+  // Numbers upstream used that a local row of the other kind already holds.
+  // The sync succeeded and they were left alone, but an operator has to hear
+  // about them: the checkpoint moves on, and they will not be retried until
+  // upstream changes them.
+  const conflicts = [...written.issues.conflicts, ...written.pulls.conflicts]
+  const note = conflicts.length > 0
+    ? `Not mirrored, the number is already used here: ${conflicts.slice(0, 20).map(number => `#${number}`).join(', ')}${conflicts.length > 20 ? ` and ${conflicts.length - 20} more` : ''}`
+    : null
+
+  await db
+    .updateTable('repository_mirrors')
+    .set({ last_metadata_sync_at: new Date().toISOString(), metadata_checkpoint_at: startedAt, metadata_error: note, metadata_failure_count: 0 })
+    .where('id', '=', mirrorId)
+    .execute()
+
+  dispatch('mirror:metadata-synced', { mirrorId, repositoryId, written, issueNumbers: issues.map(issue => issue.number), pullNumbers: pulls.map(pull => pull.number) })
+
+  return { ok: true, written }
+}
+
+/**
+ * Note a failed sync on the mirror, and answer how many have failed in a row.
+ *
+ * The timestamp moves even though the sync fell short. Whatever landed still
+ * counts as progress, and the retry interval is measured from it: without it a
+ * mirror that always fails on its last page would re-import everything before
+ * it on every single sweep. The checkpoint does not move, so the next sync
+ * that works reads everything since the last one that did.
+ */
+async function recordFailure(mirrorId: number, error: string | null): Promise<number> {
+  const row = await db
+    .selectFrom('repository_mirrors')
+    .select(['metadata_failure_count'])
+    .where('id', '=', mirrorId)
+    .executeTakeFirst()
+
+  const failures = Number(row?.metadata_failure_count ?? 0) + 1
+
+  await db
+    .updateTable('repository_mirrors')
+    .set({
+      metadata_error: error,
+      metadata_failure_count: failures,
+      last_metadata_sync_at: new Date().toISOString(),
+    })
+    .where('id', '=', mirrorId)
+    .execute()
+
+  return failures
+}
 
 /**
  * GitHub logins mapped to local user ids, lowercased.
