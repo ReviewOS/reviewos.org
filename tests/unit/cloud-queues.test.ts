@@ -156,7 +156,13 @@ describe('the queue workers on the box', () => {
 describe('the private mirror credential on the box', () => {
   test('points both sites at the dedicated search instance with the same credential', () => {
     const sites = (tsCloud as any).sites
-    expect(sites.reviewos.env.TYPESENSE_PORT).toBe('8208')
+    /*
+     * 8108, where the box's own `ts-cloud-typesense.service` listens. It was
+     * 8208 while this instance ran a node of its own; that node is gone, and
+     * nothing on the box answers there. 8208 is still the port in development
+     * (`config/deps.ts`), where every project asks pantry for 8108.
+     */
+    expect(sites.reviewos.env.TYPESENSE_PORT).toBe('8108')
     expect(sites.api.env.TYPESENSE_PORT).toBe(sites.reviewos.env.TYPESENSE_PORT)
     expect(sites.reviewos.env.TYPESENSE_HOST).toBe('127.0.0.1')
     expect(sites.api.env.TYPESENSE_HOST).toBe(sites.reviewos.env.TYPESENSE_HOST)

@@ -60,8 +60,22 @@ export interface GitRepositoryRow {
   count_machine_approvals: boolean | null
 }
 
-/** Look up a repository by the owner handle and name in a git URL. */
+/** A name as a `LIKE` pattern that matches only itself, in any case. */
+function sameName(name: string): string {
+  return name.replace(/[\\%_]/g, character => `\\${character}`)
+}
+
+/**
+ * Look up a repository by the owner handle and name in a git URL.
+ *
+ * Whatever case the URL is in: handles are stored lowercase, and a repository
+ * keeps the capitals its owner gave it. MySQL's collation compares both without
+ * case. Postgres compares bytes, so `/Acme/widgets` was a 404 there for the
+ * repository `/acme/Widgets` serves.
+ */
 export async function findRepositoryByPath(owner: string, name: string): Promise<GitRepositoryRow | null> {
+  owner = owner.toLowerCase()
+
   const ownerRow = await db.selectFrom('users').select(['id']).where('handle', '=', owner).executeTakeFirst()
 
   let ownerType: 'user' | 'organization' = 'user'
@@ -75,7 +89,7 @@ export async function findRepositoryByPath(owner: string, name: string): Promise
     ownerId = Number(org.id)
   }
 
-  const repository = await db
+  const owned = () => db
     .selectFrom('repositories')
     .select([
       'id',
@@ -98,8 +112,11 @@ export async function findRepositoryByPath(owner: string, name: string): Promise
     ])
     .where('owner_type', '=', ownerType)
     .where('owner_id', '=', ownerId)
-    .where('name', '=', name)
-    .executeTakeFirst()
+
+  // The exact name first. It is what nearly every caller has, it is the unique
+  // index, and on Postgres an owner may have both `Widgets` and `widgets`.
+  const repository = await owned().where('name', '=', name).executeTakeFirst()
+    ?? await owned().whereILike('name', sameName(name)).orderBy('id', 'asc').executeTakeFirst()
 
   if (!repository)
     return null

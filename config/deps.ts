@@ -29,7 +29,7 @@ export const config: PantryConfig = {
      * same suite, which is the hole a lockfile exists to close and this file had
      * left open for the one dependency everything else runs on.
      *
-     * 1.4.4, the release the framework now installs and is tested on. The
+     * 1.4.5, one patch past the 1.4.4 the framework is tested on. The
      * backpressure fix arrived in 1.4.2: that was verified as "1.4.3" earlier,
      * which is not a published version at all - it is what a canary build on
      * one developer's PATH reports. The real evidence is CI, where the test
