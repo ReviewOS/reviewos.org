@@ -202,8 +202,8 @@ interface Takeable { row: any, facts: JobFacts, repository_id: number }
  * they were the whole page, and idle machines were told there was nothing
  * while the queue behind them starved (2026-12-22).
  */
-async function takeable(runner: RunnerFacts, now: Date): Promise<Takeable[]> {
-  let queue: Awaited<ReturnType<typeof queueOf>> | undefined
+async function takeable(runner: RunnerFacts, now: Date): Promise<{ shortlist: Takeable[], queue: QueueFacts | null }> {
+  let queue: QueueFacts | null | undefined
 
   for (let page = 0; page < CLAIM_PAGES; page++) {
     const rows = await candidates(runner, now, CLAIM_PAGE, page * CLAIM_PAGE)
@@ -221,14 +221,14 @@ async function takeable(runner: RunnerFacts, now: Date): Promise<Takeable[]> {
       const pool = queue
       const accepted = eligible.filter(({ facts }) => queueAccepts(pool, facts.repositoryId).ok)
       if (accepted.length)
-        return accepted
+        return { shortlist: accepted, queue: pool }
     }
 
     if (rows.length < CLAIM_PAGE)
       break
   }
 
-  return []
+  return { shortlist: [], queue: queue ?? null }
 }
 
 /**
@@ -370,7 +370,7 @@ export async function claimNextJob(
   now: Date = new Date(),
   options: ClaimOptions = {},
 ): Promise<ClaimedJob | null> {
-  const shortlist = await takeable(runner, now)
+  const { shortlist, queue } = await takeable(runner, now)
   if (!shortlist.length)
     return null
 
