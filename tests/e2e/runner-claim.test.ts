@@ -7,7 +7,7 @@
 // against rows, and the race is run rather than reasoned about.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { claimNextJob, heartbeat } from '../../app/Actions/Runner/claim'
+import { CLAIM_PAGE, claimNextJob, heartbeat } from '../../app/Actions/Runner/claim'
 import { hashToken } from '../../app/Actions/Runner/authenticate'
 import { leaseUntil, splitLabels } from '../../app/Actions/Runner/protocol'
 import { reportJob } from '../../app/Actions/Runner/report'
@@ -293,6 +293,36 @@ describe('claiming', () => {
    * free; the guard is in the `WHERE`, so exactly one write matches and the
    * other finds nothing left to take.
    */
+  test('a page of old jobs no runner here can take does not hide the work behind it', async () => {
+    if (!available)
+      return
+
+    const label = unique('only')
+    const mine = await freshRun(unique('sha'))
+    await db.updateTable('workflow_jobs').set({ runs_on: label }).where('workflow_run_id', '=', mine).execute()
+
+    // More than one page of jobs for a machine nobody has, all of them ahead.
+    const foreign = await freshRun(unique('sha'))
+    const waiting = Array.from({ length: CLAIM_PAGE + 5 }, (_, index) => ({
+      workflow_run_id: foreign,
+      repository_id: created.repositoryId,
+      job_id: `foreign-${index}`,
+      name: `foreign-${index}`,
+      kind: 'command',
+      state: 'queued',
+      runs_on: 'a-label-nobody-has',
+      priority: 90,
+      position: index + 10,
+    }))
+    for (const job of waiting)
+      await db.insertInto('workflow_jobs').values(job).execute()
+
+    const runner = await runnerFacts(await makeRunner({ labels: label, scope_type: 'repository', scope_id: created.repositoryId }))
+    expect((await claimNextJob(runner))?.runId).toBe(mine)
+
+    await db.deleteFrom('workflow_jobs').where('workflow_run_id', '=', foreign).execute()
+  })
+
   test('two runners asking at once do not both get the same job', async () => {
     if (!available)
       return

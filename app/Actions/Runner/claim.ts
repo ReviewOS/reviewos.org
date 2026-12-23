@@ -75,11 +75,10 @@ export interface ClaimedJob {
  *
  * Deliberately a shortlist rather than one row: the label and scope rules are
  * in TypeScript, where they are tested, so the query fetches the candidates and
- * the decision stays in one place. A repository with thousands of queued jobs
- * would want this narrowed in SQL - the limit is what keeps that from being
- * urgent.
+ * the decision stays in one place. `takeable` asks for the next page when none
+ * of these is for this runner.
  */
-async function candidates(runner: RunnerFacts, now: Date, limit = 50): Promise<any[]> {
+async function candidates(runner: RunnerFacts, now: Date, limit: number, offset: number): Promise<any[]> {
   let query = db
     .selectFrom('workflow_jobs')
     .innerJoin('workflow_runs', 'workflow_runs.id', '=', 'workflow_jobs.workflow_run_id')
@@ -184,7 +183,52 @@ async function candidates(runner: RunnerFacts, now: Date, limit = 50): Promise<a
     .orderByRaw(raw(defaultBranchFirst(undefined, now)))
     .orderBy('workflow_jobs.id', 'asc')
     .limit(limit)
+    .offset(offset)
     .execute()
+}
+
+/** How many queued jobs one poll reads at a time, and how many pages at most. */
+export const CLAIM_PAGE = 50
+const CLAIM_PAGES = 20
+
+interface Takeable { row: any, facts: JobFacts, repository_id: number }
+
+/**
+ * The first page of the queue holding work this runner may take.
+ *
+ * One page used to be all a poll read. Jobs no machine here can run (a label
+ * nobody has, a repository the runner's queue does not serve) stay queued and
+ * gain priority as they wait, so once fifty of them had aged past fresh work
+ * they were the whole page, and idle machines were told there was nothing
+ * while the queue behind them starved (2026-12-22).
+ */
+async function takeable(runner: RunnerFacts, now: Date): Promise<{ shortlist: Takeable[], queue: QueueFacts | null }> {
+  let queue: QueueFacts | null | undefined
+
+  for (let page = 0; page < CLAIM_PAGES; page++) {
+    const rows = await candidates(runner, now, CLAIM_PAGE, page * CLAIM_PAGE)
+
+    // Most polls have no work. Check local eligibility before reading the
+    // pool or counting up to 5,000 running jobs across the entire instance.
+    const eligible = rows.flatMap((row) => {
+      const facts = factsOf(row)
+      return mayClaim(runner, facts, now).ok ? [{ row, facts, repository_id: facts.repositoryId }] : []
+    })
+
+    if (eligible.length) {
+      if (queue === undefined)
+        queue = await queueOf(runner.id)
+      const pool = queue
+      const accepted = eligible.filter(({ facts }) => queueAccepts(pool, facts.repositoryId).ok)
+      if (accepted.length)
+        return { shortlist: accepted, queue: pool }
+    }
+
+    if (rows.length < CLAIM_PAGE)
+      break
+  }
+
+  return { shortlist: [], queue: queue ?? null }
 }
 
 /**
@@ -326,17 +370,7 @@ export async function claimNextJob(
   now: Date = new Date(),
   options: ClaimOptions = {},
 ): Promise<ClaimedJob | null> {
-  // Most polls have no work. Check local eligibility before reading the
-  // pool or counting up to 5,000 running jobs across the entire instance.
-  const eligible = (await candidates(runner, now)).flatMap((row) => {
-    const facts = factsOf(row)
-    return mayClaim(runner, facts, now).ok ? [{ row, facts, repository_id: facts.repositoryId }] : []
-  })
-  if (!eligible.length)
-    return null
-
-  const queue = await queueOf(runner.id)
-  const shortlist = eligible.filter(({ facts }) => queueAccepts(queue, facts.repositoryId).ok)
+  const { shortlist, queue } = await takeable(runner, now)
   if (!shortlist.length)
     return null
 
