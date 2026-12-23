@@ -8553,7 +8553,7 @@
           },
           {
             "name": "external_id",
-            "type": "integer",
+            "type": "bigint",
             "isPrimaryKey": false,
             "isUnique": false,
             "isNullable": true,
@@ -8978,7 +8978,7 @@
           },
           {
             "name": "external_id",
-            "type": "integer",
+            "type": "bigint",
             "isPrimaryKey": false,
             "isUnique": false,
             "isNullable": true,
@@ -16386,7 +16386,7 @@
       }
     ]
   },
-  "hash": "53bdafc8cc2bc9f8b003b8a8401a78cf793f7e3a3ba4c74b765d5aaa1d8ca531",
+  "hash": "60b0b96db5594d22b162830cfe23328c5cc70762b2467edcfb2d07ab8da3a4bb",
   "dialect": "postgres",
-  "updatedAt": "2026-12-20T21:14:00.942Z"
+  "updatedAt": "2026-12-23T03:38:59.177Z"
 }

@@ -126,6 +126,15 @@ export default defineModel({
     external_id: {
       order: 11,
       fillable: true,
+      /*
+       * `bigint`: GitHub's review comment ids are past four billion.
+       *
+       * A plain numeric attribute generates `integer`, which Postgres refuses
+       * above 2,147,483,647 with "integer out of range", and the whole metadata
+       * sync failed with it. The width is stated here because nothing else
+       * widens it: this is another forge's id, so there is no relation to declare.
+       */
+      type: 'bigint',
       validation: { rule: schema.number() },
       factory: () => null,
     },

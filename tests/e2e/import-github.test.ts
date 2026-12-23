@@ -1324,3 +1324,66 @@ test('metadata sync resolves shared Git storage after a release path expires', a
     await db.deleteFrom('repository_mirrors').where('id', '=', Number(mirror.id)).execute()
   }
 })
+
+/**
+ * GitHub's review comment ids are past 2,147,483,647. With `external_id`
+ * an `integer`, Postgres refused the insert with "integer out of range" and the
+ * job threw: no review comment arrived, and neither did anything the job writes
+ * after them, on every run from the first such comment on.
+ *
+ * The whole job rather than one insert, because what the mirror lost was
+ * everything behind that insert, the checkpoint included. Twice, because the
+ * second run has to recognise the ids it stored: Postgres hands a `bigint`
+ * back as a string.
+ */
+test('metadata sync stores review comments whose upstream ids are past 32 bits', async () => {
+  if (!available) return
+  const db = (globalThis as any).db
+  const nativeFetch = globalThis.fetch
+  const originalLength = FIXTURE.comments.length
+  const ROOT_ID = 4_715_524_710
+  const REPLY_ID = 4_715_806_653
+  const before = '2026-01-10T00:00:00.000Z'
+  const mirror = await db.insertInto('repository_mirrors').values({
+    repository_id: created.repositoryId, provider: 'github', remote_owner: 'acme', remote_name: 'api',
+    remote_url: 'https://github.com/acme/api.git', enabled: true, sync_metadata: true, webhook_secret: 'fixture',
+    metadata_checkpoint_at: before,
+  }).returning(['id']).executeTakeFirst()
+
+  try {
+    FIXTURE.comments.push(
+      { ...FIXTURE.comments[0]!, id: ROOT_ID, line: 50, body: 'A comment from this year.' },
+      { ...FIXTURE.comments[1]!, id: REPLY_ID, line: 50, body: 'And its reply.', in_reply_to_id: ROOT_ID },
+    )
+    globalThis.fetch = ((input: any, options: any) => {
+      const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url)
+      return nativeFetch(url.hostname === 'api.github.com' ? `http://127.0.0.1:${apiPort}${url.pathname}${url.search}` : input, options)
+    }) as typeof fetch
+
+    const job: any = (await import('../../app/Jobs/MirrorMetadataSyncJob')).default
+
+    for (let run = 1; run <= 2; run++) {
+      const result = await job.handle({ mirrorId: Number(mirror.id) })
+      expect(result?.ok, `run ${run}: ${JSON.stringify(result)}`).toBe(true)
+
+      const threads = await db.selectFrom('review_threads').select(['id', 'line']).where('repository_id', '=', created.repositoryId).where('external_id', '=', ROOT_ID).execute()
+      expect(threads, `run ${run}`).toHaveLength(1)
+      expect(Number(threads[0].line)).toBe(50)
+
+      const comments = await db.selectFrom('review_comments').select(['external_id', 'body']).where('review_thread_id', '=', Number(threads[0].id)).orderBy('external_id', 'asc').execute()
+      expect(comments.map((row: any) => [Number(row.external_id), row.body]), `run ${run}`).toEqual([
+        [ROOT_ID, 'A comment from this year.'],
+        [REPLY_ID, 'And its reply.'],
+      ])
+    }
+
+    const after = await db.selectFrom('repository_mirrors').select(['metadata_checkpoint_at', 'metadata_failure_count']).where('id', '=', Number(mirror.id)).executeTakeFirst()
+    expect(new Date(after.metadata_checkpoint_at).getTime()).toBeGreaterThan(new Date(before).getTime())
+    expect(Number(after.metadata_failure_count)).toBe(0)
+  }
+  finally {
+    globalThis.fetch = nativeFetch
+    FIXTURE.comments.splice(originalLength)
+    await db.deleteFrom('repository_mirrors').where('id', '=', Number(mirror.id)).execute()
+  }
+})
