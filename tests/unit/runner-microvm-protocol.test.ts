@@ -156,7 +156,7 @@ describe('the host commands', () => {
     // A device left behind by a crashed job is not a device this job should
     // inherit, along with whatever was attached to it.
     expect(tapScript('rvos41', '172.20.0.1')).toContain('ip link del rvos41')
-    expect(tapScript('rvos41', '172.20.0.1')).toContain('ip tuntap add dev rvos41 mode tap')
+    expect(tapScript('rvos41', '172.20.0.1', 1001)).toContain('ip tuntap add dev rvos41 mode tap user 1001')
   })
 })
 
