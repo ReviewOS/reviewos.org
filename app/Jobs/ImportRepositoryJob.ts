@@ -291,7 +291,7 @@ export async function importGit(progress: ImportProgress, context: StageContext)
 
     // Its 30 second default would SIGKILL any non-trivial import mid-transfer,
     // so the budget is the one a mirror clone has.
-    const fetched = await runGit(staging, ['fetch', '--force', remote.url, '+refs/*:refs/*'], {
+    const fetched = await runGit(staging, ['fetch', '--force', '--no-auto-maintenance', remote.url, '+refs/*:refs/*'], {
       env: remote.env,
       timeoutMs: MIRROR_CLONE_TIMEOUT_MS,
       priority: 'background',

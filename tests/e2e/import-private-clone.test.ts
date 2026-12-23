@@ -163,7 +163,27 @@ describe('importing a private repository', () => {
 
     const { id, path } = await repositoryRow(`private${Date.now()}`)
 
-    await runGitStage(id, token)
+    // git writes down every process it starts.
+    const trace = join(scratch, 'trace.json')
+    const previousTrace = process.env.GIT_TRACE2_EVENT
+    process.env.GIT_TRACE2_EVENT = trace
+    try {
+      await runGitStage(id, token)
+    }
+    finally {
+      if (previousTrace === undefined)
+        delete process.env.GIT_TRACE2_EVENT
+      else
+        process.env.GIT_TRACE2_EVENT = previousTrace
+    }
+
+    // The fetch never leaves a repack running behind it in the worker (#34).
+    const started = (await Bun.file(trace).text())
+      .split('\n')
+      .filter(line => line.includes('"child_start"'))
+      .map(line => (JSON.parse(line).argv as string[]).join(' '))
+    expect(started.some(command => command.includes('remote-http'))).toBe(true)
+    expect(started.filter(command => /\b(?:maintenance|repack)\b/.test(command))).toEqual([])
 
     // The whole history, every ref, and the remote's default branch.
     expect(git(path, '--git-dir', path, 'rev-parse', 'refs/heads/trunk').trim()).toBe(head)
