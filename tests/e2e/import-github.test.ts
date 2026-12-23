@@ -1387,3 +1387,65 @@ test('metadata sync stores review comments whose upstream ids are past 32 bits',
     await db.deleteFrom('repository_mirrors').where('id', '=', Number(mirror.id)).execute()
   }
 })
+
+/**
+ * A sync that throws, as opposed to one that comes back saying it fell short.
+ *
+ * Only the second kind was recorded, so the sweep found a crashing mirror due
+ * again every time it looked. The upstream default branch below is one the job
+ * refuses with a throw, after the issues are already written.
+ */
+test('a metadata sync that throws is recorded, so the sweep backs off', async () => {
+  if (!available) return
+  const db = (globalThis as any).db
+  const nativeFetch = globalThis.fetch
+  const { metadataBackoffSeconds, metadataDue } = await import('../../app/Actions/Mirror/metadata')
+  const checkpoint = '2026-01-10T00:00:00.000Z'
+  const mirror = await db.insertInto('repository_mirrors').values({
+    repository_id: created.repositoryId, provider: 'github', remote_owner: 'acme', remote_name: 'api',
+    remote_url: 'https://github.com/acme/api.git', enabled: true, sync_metadata: true, webhook_secret: 'fixture',
+    interval_seconds: 900, metadata_checkpoint_at: checkpoint, last_metadata_sync_at: checkpoint,
+  }).returning(['id']).executeTakeFirst()
+
+  const read = async (): Promise<any> => await db.selectFrom('repository_mirrors').selectAll().where('id', '=', Number(mirror.id)).executeTakeFirst()
+  // The sweep's own arithmetic, so this fails if the two stop agreeing.
+  const due = (row: any): boolean => metadataDue(
+    row.last_metadata_sync_at ? String(row.last_metadata_sync_at) : null,
+    metadataBackoffSeconds(Number(row.metadata_failure_count ?? 0), Number(row.interval_seconds) * 4),
+  )
+
+  try {
+    globalThis.fetch = ((input: any, options: any) => {
+      const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url)
+      return nativeFetch(url.hostname === 'api.github.com' ? `http://127.0.0.1:${apiPort}${url.pathname}${url.search}` : input, options)
+    }) as typeof fetch
+    const job: any = (await import('../../app/Jobs/MirrorMetadataSyncJob')).default
+
+    expect(due(await read())).toBe(true)
+
+    fixtureDefaultBranch = '--not-a-branch'
+    for (let failures = 1; failures <= 2; failures++) {
+      // Still thrown: the queue has to see it to retry it and to report it.
+      await expect(job.handle({ mirrorId: Number(mirror.id) })).rejects.toThrow('default branch is not supported')
+
+      const row = await read()
+      expect(Number(row.metadata_failure_count)).toBe(failures)
+      expect(String(row.metadata_error)).toContain('default branch is not supported')
+      expect(due(row)).toBe(false)
+      // Left where it was, or what this sync missed would never be read again.
+      expect(new Date(row.metadata_checkpoint_at).toISOString()).toBe(checkpoint)
+    }
+
+    fixtureDefaultBranch = 'main'
+    expect((await job.handle({ mirrorId: Number(mirror.id) })).ok).toBe(true)
+    const recovered = await read()
+    expect(Number(recovered.metadata_failure_count)).toBe(0)
+    expect(recovered.metadata_error).toBeNull()
+  }
+  finally {
+    globalThis.fetch = nativeFetch
+    fixtureDefaultBranch = 'main'
+    await db.updateTable('repositories').set({ default_branch: 'main' }).where('id', '=', created.repositoryId).execute()
+    await db.deleteFrom('repository_mirrors').where('id', '=', Number(mirror.id)).execute()
+  }
+})
