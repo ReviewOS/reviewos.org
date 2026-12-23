@@ -93,6 +93,10 @@ const CACHE_ENV = {
  */
 
 // ts-cloud configuration for deployment
+/** Our own servers, comma-separated. Undefined, not `[]`, which would clear the list. */
+const allowedServerList = (process.env.CLOUDFLARE_ALLOWED_SERVERS || '').split(',').map(address => address.trim()).filter(Boolean)
+const allowedServers = allowedServerList.length ? allowedServerList : undefined
+
 export const tsCloud: TsCloudConfig = {
   /**
    * Project configuration
@@ -535,14 +539,19 @@ export const tsCloud: TsCloudConfig = {
      */
     dns: {
       domain: env.APP_DOMAIN || 'reviewos.org',
-      // No default zone id. The one inherited here belonged to the stacks
-      // project's Route53 account, so every deploy tried to reconcile
-      // reviewos.org's records against somebody else's zone and warned
-      // `InvalidClientTokenId` - noise that would have become a real mistake
-      // the moment the credentials happened to work.
-      //
-      // reviewos.org is registered with Porkbun, not Route53. Left unset, DNS
-      // reconciliation is skipped rather than aimed at the wrong provider.
+      // Registered with Porkbun, served by Cloudflare. Without a
+      // CLOUDFLARE_API_TOKEN in the deploy's environment, both the records and
+      // the zone settings below are skipped.
+      provider: 'cloudflare',
+      zone: {
+        // Bot Fight Mode challenges runners like any other script, and on the
+        // free plan only an address can skip it. The addresses come from the
+        // environment because this repository is public. Unset leaves
+        // Cloudflare's list as it is.
+        allowedServers,
+      },
+      // No default: the inherited id belonged to another project's Route 53
+      // account.
       hostedZoneId: env.AWS_HOSTED_ZONE_ID,
     },
 

@@ -815,6 +815,7 @@ jobs:
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           TYPESENSE_API_KEY: ${{ secrets.TYPESENSE_API_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           PORKBUN_API_KEY: ${{ secrets.PORKBUN_API_KEY }}
           PORKBUN_SECRET_KEY: ${{ secrets.PORKBUN_SECRET_KEY }}
           MIRROR_GITHUB_TOKEN: ${{ secrets.MIRROR_GITHUB_TOKEN }}
@@ -831,7 +832,7 @@ jobs:
             fi
           done
 
-          for name in PORKBUN_API_KEY PORKBUN_SECRET_KEY; do
+          for name in CLOUDFLARE_API_TOKEN; do
             eval "value=\${$name:-}"
             [ -n "$value" ] || echo "::notice::$name is not set; DNS reconciliation will be skipped."
           done
@@ -918,6 +919,8 @@ jobs:
           HETZNER_API_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
           APP_KEY: ${{ secrets.APP_KEY }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ALLOWED_SERVERS: ${{ secrets.CLOUDFLARE_ALLOWED_SERVERS }}
           PORKBUN_API_KEY: ${{ secrets.PORKBUN_API_KEY }}
           PORKBUN_SECRET_KEY: ${{ secrets.PORKBUN_SECRET_KEY }}
           DOTENV_PRIVATE_KEY_PRODUCTION: ${{ secrets.DOTENV_PRIVATE_KEY_PRODUCTION }}
@@ -965,6 +968,8 @@ jobs:
             printf 'HCLOUD_TOKEN=%s\n' "${HCLOUD_TOKEN:-}"
             printf 'APP_KEY=%s\n' "${APP_KEY:-}"
             printf 'DB_PASSWORD=%s\n' "${DB_PASSWORD:-}"
+            printf 'CLOUDFLARE_API_TOKEN=%s\n' "${CLOUDFLARE_API_TOKEN:-}"
+            printf 'CLOUDFLARE_ALLOWED_SERVERS=%s\n' "${CLOUDFLARE_ALLOWED_SERVERS:-}"
             printf 'PORKBUN_API_KEY=%s\n' "${PORKBUN_API_KEY:-}"
             printf 'PORKBUN_SECRET_KEY=%s\n' "${PORKBUN_SECRET_KEY:-}"
             printf 'GITHUB_TOKEN=%s\n' "${GITHUB_TOKEN:-}"
