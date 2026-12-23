@@ -122,8 +122,8 @@ jobs:
           # back to; see config/cloud.ts.
           HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
           HETZNER_API_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ALLOWED_SERVERS: ${{ secrets.CLOUDFLARE_ALLOWED_SERVERS }}
+          # Opens .env.production, which holds the Cloudflare key; see ci.yml.
+          DOTENV_PRIVATE_KEY_PRODUCTION: ${{ secrets.DOTENV_PRIVATE_KEY_PRODUCTION }}
           PORKBUN_API_KEY: ${{ secrets.PORKBUN_API_KEY }}
           PORKBUN_SECRET_KEY: ${{ secrets.PORKBUN_SECRET_KEY }}
           APP_KEY: ${{ secrets.APP_KEY }}
@@ -172,8 +172,6 @@ jobs:
             printf 'HCLOUD_TOKEN=%s\n' "${HCLOUD_TOKEN:-}"
             printf 'APP_KEY=%s\n' "${APP_KEY:-}"
             printf 'DB_PASSWORD=%s\n' "${DB_PASSWORD:-}"
-            printf 'CLOUDFLARE_API_TOKEN=%s\n' "${CLOUDFLARE_API_TOKEN:-}"
-            printf 'CLOUDFLARE_ALLOWED_SERVERS=%s\n' "${CLOUDFLARE_ALLOWED_SERVERS:-}"
             printf 'PORKBUN_API_KEY=%s\n' "${PORKBUN_API_KEY:-}"
             printf 'PORKBUN_SECRET_KEY=%s\n' "${PORKBUN_SECRET_KEY:-}"
             printf 'GITHUB_TOKEN=%s\n' "${GITHUB_TOKEN:-}"

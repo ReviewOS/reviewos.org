@@ -97,6 +97,14 @@ const CACHE_ENV = {
 const allowedServerList = (process.env.CLOUDFLARE_ALLOWED_SERVERS || '').split(',').map(address => address.trim()).filter(Boolean)
 const allowedServers = allowedServerList.length ? allowedServerList : undefined
 
+/**
+ * Blanked in every site's `.env`. The deploy copies all of `.env.production`
+ * into them, and this key edits DNS and firewall rules, which no running
+ * process here does. Stacks holds it back by itself from 0.75.794; until this
+ * app is on that, leaving this out puts the key on the server.
+ */
+const DEPLOY_ONLY_ENV = { CLOUDFLARE_API_TOKEN: '' }
+
 export const tsCloud: TsCloudConfig = {
   /**
    * Project configuration
@@ -539,14 +547,14 @@ export const tsCloud: TsCloudConfig = {
      */
     dns: {
       domain: env.APP_DOMAIN || 'reviewos.org',
-      // Registered with Porkbun, served by Cloudflare. Without a
-      // CLOUDFLARE_API_TOKEN in the deploy's environment, both the records and
-      // the zone settings below are skipped.
+      // Registered with Porkbun, served by Cloudflare. CLOUDFLARE_API_TOKEN is
+      // in .env.production, encrypted. Without it, both the records and the
+      // zone settings below are skipped.
       provider: 'cloudflare',
       zone: {
         // Bot Fight Mode challenges runners like any other script, and on the
-        // free plan only an address can skip it. The addresses come from the
-        // environment because this repository is public. Unset leaves
+        // free plan only an address can skip it. The addresses are encrypted in
+        // .env.production because this repository is public. Unset leaves
         // Cloudflare's list as it is.
         allowedServers,
       },
@@ -849,6 +857,7 @@ export const tsCloud: TsCloudConfig = {
       domain: env.APP_DOMAIN || 'reviewos.org',
       path: '/git',
       proxyTo: `127.0.0.1:${API_PORT}`,
+      env: DEPLOY_ONLY_ENV,
     },
     reviewos: {
       // ReviewOS itself, added to the shared production box alongside the
@@ -1114,6 +1123,7 @@ export const tsCloud: TsCloudConfig = {
       // an empty one fails with an authentication error rather than falling
       // back to trust.
       env: {
+        ...DEPLOY_ONLY_ENV,
         DB_CONNECTION: 'postgres',
         DB_HOST: '127.0.0.1',
         DB_PORT: '5432',
@@ -1340,6 +1350,7 @@ export const tsCloud: TsCloudConfig = {
       // folds the resolved production values in underneath these, so the two
       // services cannot end up pointed at different databases.
       env: {
+        ...DEPLOY_ONLY_ENV,
         // The same address the page site announces. See the note there.
         APP_URL: `https://${env.APP_DOMAIN || 'reviewos.org'}`,
         DB_CONNECTION: 'postgres',

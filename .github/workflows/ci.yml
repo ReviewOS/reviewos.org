@@ -814,15 +814,15 @@ jobs:
           APP_KEY: ${{ secrets.APP_KEY }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DOTENV_PRIVATE_KEY_PRODUCTION: ${{ secrets.DOTENV_PRIVATE_KEY_PRODUCTION }}
           TYPESENSE_API_KEY: ${{ secrets.TYPESENSE_API_KEY }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           PORKBUN_API_KEY: ${{ secrets.PORKBUN_API_KEY }}
           PORKBUN_SECRET_KEY: ${{ secrets.PORKBUN_SECRET_KEY }}
           MIRROR_GITHUB_TOKEN: ${{ secrets.MIRROR_GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           missing=''
-          for name in HCLOUD_TOKEN APP_KEY DB_PASSWORD DEPLOY_SSH_KEY TYPESENSE_API_KEY; do
+          for name in HCLOUD_TOKEN APP_KEY DB_PASSWORD DEPLOY_SSH_KEY DOTENV_PRIVATE_KEY_PRODUCTION TYPESENSE_API_KEY; do
             eval "value=\${$name:-}"
             if [ -n "$value" ]; then
               echo "$name: present (${#value} chars)"
@@ -830,11 +830,6 @@ jobs:
               echo "$name: EMPTY"
               missing="$missing $name"
             fi
-          done
-
-          for name in CLOUDFLARE_API_TOKEN; do
-            eval "value=\${$name:-}"
-            [ -n "$value" ] || echo "::notice::$name is not set; DNS reconciliation will be skipped."
           done
 
           # Not required, and worth saying out loud every time it is absent.
@@ -919,10 +914,11 @@ jobs:
           HETZNER_API_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
           APP_KEY: ${{ secrets.APP_KEY }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ALLOWED_SERVERS: ${{ secrets.CLOUDFLARE_ALLOWED_SERVERS }}
           PORKBUN_API_KEY: ${{ secrets.PORKBUN_API_KEY }}
           PORKBUN_SECRET_KEY: ${{ secrets.PORKBUN_SECRET_KEY }}
+          # Opens .env.production, which holds the Cloudflare key and the servers
+          # it allows. Neither may also be written to .env below: .env wins, and
+          # an empty line there hides the real value.
           DOTENV_PRIVATE_KEY_PRODUCTION: ${{ secrets.DOTENV_PRIVATE_KEY_PRODUCTION }}
           # A real credential, not the workflow's own.
           #
@@ -968,8 +964,6 @@ jobs:
             printf 'HCLOUD_TOKEN=%s\n' "${HCLOUD_TOKEN:-}"
             printf 'APP_KEY=%s\n' "${APP_KEY:-}"
             printf 'DB_PASSWORD=%s\n' "${DB_PASSWORD:-}"
-            printf 'CLOUDFLARE_API_TOKEN=%s\n' "${CLOUDFLARE_API_TOKEN:-}"
-            printf 'CLOUDFLARE_ALLOWED_SERVERS=%s\n' "${CLOUDFLARE_ALLOWED_SERVERS:-}"
             printf 'PORKBUN_API_KEY=%s\n' "${PORKBUN_API_KEY:-}"
             printf 'PORKBUN_SECRET_KEY=%s\n' "${PORKBUN_SECRET_KEY:-}"
             printf 'GITHUB_TOKEN=%s\n' "${GITHUB_TOKEN:-}"
