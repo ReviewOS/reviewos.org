@@ -15,7 +15,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { authenticatedUrl, credentialedRemote } from '../../app/Actions/Mirror/credentials'
@@ -119,4 +119,26 @@ describe('credentialedRemote', () => {
     expect(credentialedRemote('ssh://git@github.com/acme/api.git', 'ghp_abc')).toEqual({ url: 'ssh://git@github.com/acme/api.git', env: {} })
     expect(credentialedRemote('/srv/repos/acme/api.git', 'ghp_abc')).toEqual({ url: '/srv/repos/acme/api.git', env: {} })
   })
+})
+
+test('a credentialed fetch starts no background repack', async () => {
+  const mirror = join(root, 'no-maintenance.git')
+  await initBare(mirror)
+  const trace = join(root, 'trace.log')
+  const before = process.env.GIT_TRACE
+  process.env.GIT_TRACE = trace
+
+  try {
+    const outcome = await fetchMirror(mirror, authenticatedUrl(`${server.url}/acme/private.git`, token))
+    expect(outcome.ok).toBe(true)
+  }
+  finally {
+    if (before === undefined) delete process.env.GIT_TRACE
+    else process.env.GIT_TRACE = before
+  }
+
+  const ran = readFileSync(trace, 'utf8')
+  expect(ran).toContain('fetch')
+  expect(ran).not.toContain('maintenance run')
+  expect(ran).not.toContain('gc --auto')
 })

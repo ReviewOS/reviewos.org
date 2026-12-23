@@ -84,6 +84,11 @@ export async function fetchMirror(
     repositoryPath,
     [
       'fetch',
+      // git repacks after a fetch when it finds enough new objects, detached,
+      // so the repack outlives the fetch and holds the worker's memory for
+      // hours. RepositoryMaintenanceJob packs instead. A flag rather than
+      // GIT_CONFIG_* because a credentialed remote sets those itself.
+      '--no-auto-maintenance',
       '--prune',
       '--tags',
       '--force',
