@@ -10,6 +10,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const created = { userId: 0, repositoryId: 0, handle: '', name: '' }
@@ -91,7 +92,7 @@ describe('the card for a repository', () => {
 })
 
 describe('the card cache', () => {
-  const dir = join('/private/tmp/claude-501/s/258056076400/scratchpad', `og-cache-${process.pid}`)
+  const dir = join(tmpdir(), `og-cache-${process.pid}`)
 
   afterAll(() => {
     rmSync(dir, { recursive: true, force: true })

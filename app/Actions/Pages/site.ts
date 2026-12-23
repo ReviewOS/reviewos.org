@@ -57,6 +57,27 @@ const COLUMNS = [
   'last_error',
 ] as const
 
+/**
+ * A row as the type says it is.
+ *
+ * Every id here is a `bigint` on Postgres, which the driver hands back as a
+ * string, so the row used to say `id: number` and carry `'12'`.
+ */
+function siteRow(row: any): PagesSiteRow | null {
+  if (!row)
+    return null
+
+  const id = (value: unknown): number | null => value === null || value === undefined ? null : Number(value)
+
+  return {
+    ...row,
+    id: Number(row.id),
+    repository_id: Number(row.repository_id),
+    live_artifact_id: id(row.live_artifact_id),
+    live_run_id: id(row.live_run_id),
+  }
+}
+
 /** The site for a repository, or null when nobody has configured one. */
 export async function siteFor(repositoryId: number): Promise<PagesSiteRow | null> {
   const row = await rescue(() => db
@@ -65,7 +86,7 @@ export async function siteFor(repositoryId: number): Promise<PagesSiteRow | null
     .where('repository_id', '=', repositoryId)
     .executeTakeFirst(), null)
 
-  return (row as PagesSiteRow | undefined) ?? null
+  return siteRow(row)
 }
 
 /**
@@ -87,7 +108,7 @@ export async function siteForDomain(domain: string): Promise<PagesSiteRow | null
     .where('enabled', '=', true)
     .executeTakeFirst(), null)
 
-  return (row as PagesSiteRow | undefined) ?? null
+  return siteRow(row)
 }
 
 /**
