@@ -551,6 +551,9 @@ export const tsCloud: TsCloudConfig = {
       // in .env.production, encrypted. Without it, both the records and the
       // zone settings below are skipped.
       provider: 'cloudflare',
+      // Without a registrar the deploy skips the zone settings below. The
+      // nameservers already point at Cloudflare, so it must not move them.
+      registrar: { provider: 'porkbun', delegate: false },
       zone: {
         // Bot Fight Mode challenges runners like any other script, and on the
         // free plan only an address can skip it. The addresses are encrypted in

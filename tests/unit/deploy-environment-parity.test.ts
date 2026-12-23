@@ -31,3 +31,9 @@ test('the Cloudflare key comes from .env.production and stays off the server', a
   for (const [name, site] of sites)
     expect({ name, key: (site as { env?: Record<string, string> }).env?.CLOUDFLARE_API_TOKEN }).toEqual({ name, key: '' })
 })
+
+/** `buddy deploy` returns before the zone settings when no registrar is named. */
+test('the deploy reaches the allowed servers without moving the nameservers', async () => {
+  const { tsCloud } = await import('../../config/cloud')
+  expect(tsCloud.infrastructure?.dns?.registrar).toEqual({ provider: 'porkbun', delegate: false })
+})
