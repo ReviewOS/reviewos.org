@@ -17,13 +17,13 @@ service.
 
 `config/deps.ts`, the client fallback, and `.env.example` use port 8208 so this
 application cannot silently query another project's node on 8108. Pantry 0.11.31
-and newer honor both the API and derived peering ports. Production uses its own
-key and persistent data directory; deployment supplies the same search settings
+and newer honor both the API and derived peering ports. Production uses the
+box's managed node on 8108; deployment supplies the same search settings
 to the API and workers.
 
 ## Indexing
 
-- [x] Keep production search isolated on port 8208, persist its credential across deployments, and reindex the application's model definitions after bulk imports.
+- [x] Keep production search on the box's managed Typesense (port 8108), persist its credential across deployments, and reindex the application's model definitions after bulk imports.
 
 - [x] `useSearch` on `Repository` (name, description, topics, owner handle), `Issue` (title, body,
       labels), `PullRequest`, and `User` (handle, name)

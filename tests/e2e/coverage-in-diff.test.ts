@@ -270,12 +270,16 @@ describe('coverage in the diff', () => {
     expect(before.length).toBe(1)
 
     /*
-     * Two paths the index cannot tell apart - it reads the first 255
-     * characters - so the second row cannot be written. The first file's
-     * could, and used to be, after the old report had already been deleted:
-     * a commit left holding a report no run made.
+     * A report whose first file can be written and whose second or third
+     * cannot. The first used to be, after the old report had already been
+     * deleted: a commit left holding a report no run made.
+     *
+     * The index on the path refuses it, for each engine's own reason. MySQL
+     * reads the first 255 characters, so the two long paths are one path to
+     * it. Postgres reads the whole path and holds at most 2704 bytes of one
+     * after compression, which is why these are random rather than repeated.
      */
-    const long = `src/${'d'.repeat(260)}`
+    const long = `src/${Buffer.from(crypto.getRandomValues(new Uint8Array(1900))).toString('hex')}`
     const { status } = await upload(`SF:app.ts\nDA:1,0\nend_of_record\nSF:${long}/a.ts\nDA:1,1\nend_of_record\nSF:${long}/b.ts\nDA:1,1\nend_of_record\n`)
     expect(status).not.toBe(201)
 

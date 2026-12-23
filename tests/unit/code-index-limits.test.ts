@@ -13,12 +13,13 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildShard, MAX_INDEXED_BYTES, removeShard, writeShard } from '../../app/Actions/CodeIndex/build'
 import { candidatePaths, searchInstance, type Searchable } from '../../app/Actions/CodeIndex/search'
 import { candidates, decodeShard, decodeSummary, emptyShard, encodeShard, trigrams } from '../../app/Actions/CodeIndex/trigram'
 
-const root = join('/private/tmp/claude-501/s/258056076400/scratchpad', `code-index-limits-${process.pid}`)
+const root = join(tmpdir(), `code-index-limits-${process.pid}`)
 const base = 1_900_000_000 + Math.floor(Math.random() * 50_000_000)
 const shardIds: number[] = []
 

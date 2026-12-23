@@ -143,8 +143,13 @@ async function probe(steps: { run: string }[], egress: string[] = []) {
  * the same word. Two CI runs were spent on "failed" meaning a scratch directory
  * that did not exist, which the reason said in full and nobody could see.
  */
-function said(outcome: { state: string, reason?: string }): string {
-  return outcome.state === 'succeeded' ? 'succeeded' : `failed: ${outcome.reason ?? 'no reason given'}`
+function said(outcome: { state: string, reason?: string }, console = ''): string {
+  if (outcome.state === 'succeeded')
+    return 'succeeded'
+
+  // And the end of the console, because a guest that dies before its agent
+  // starts says why there and nowhere else.
+  return `failed: ${outcome.reason ?? 'no reason given'}\n${console.slice(-3000)}`
 }
 
 /** One shell line that says whether a destination answered. */
@@ -184,7 +189,7 @@ describe('a job in a machine', () => {
       [`${REGISTRY}:80`],
     )
 
-    expect(said(outcome)).toBe('succeeded')
+    expect(said(outcome, text)).toBe('succeeded')
     expect(text).toContain('BLOCKED_METADATA')
     expect(text).toContain('REACHED_REGISTRY')
     expect(text).not.toContain('METADATA-CREDENTIALS')
@@ -206,7 +211,7 @@ describe('a job in a machine', () => {
 
     const { text, outcome } = await probe([reach('HOST', `${host}:80`), reach('HOST_ALT', `${host}:5432`)])
 
-    expect(said(outcome)).toBe('succeeded')
+    expect(said(outcome, text)).toBe('succeeded')
     expect(text).toContain('BLOCKED_HOST')
     expect(text).toContain('BLOCKED_HOST_ALT')
   }, 300_000)
@@ -251,7 +256,7 @@ describe('a job in a machine', () => {
     // The default an operator gets by doing nothing.
     const { text, outcome } = await probe([reach('REGISTRY', REGISTRY)])
 
-    expect(said(outcome)).toBe('succeeded')
+    expect(said(outcome, text)).toBe('succeeded')
     expect(text).toContain('BLOCKED_REGISTRY')
   }, 300_000)
 })
