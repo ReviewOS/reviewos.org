@@ -1,4 +1,5 @@
 import { db } from '@stacksjs/database'
+import { looksLikeFailure } from '../../app/Actions/Workflow/logSearch'
 import { millisFor } from '../lib/runStatus'
 import { buildRunChart } from './runChart'
 
@@ -8,7 +9,7 @@ export function failureSummaries(jobs: readonly any[], steps: readonly any[], lo
     const step = steps.find(one => Number(one.workflow_job_id) === Number(job.id) && one.state === 'failed')
     const text = logs.filter(one => Number(one.workflow_job_id) === Number(job.id) && Number(one.attempt ?? 1) === Number(job.attempt ?? 1)).map(one => String(one.content ?? '')).join('')
     const lines = text.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '').split('\n')
-    const at = lines.findIndex(line => /\b(error|failed|panic|exception|fatal)\b/i.test(line))
+    const at = lines.findIndex(looksLikeFailure)
     const excerpt = text ? lines.slice(Math.max(0, at < 0 ? lines.length - 5 : at - 2), at < 0 ? lines.length : at + 4).join('\n').slice(0, 2400) : ''
     return {
       id: Number(job.id), name: String(job.name || job.job_id),

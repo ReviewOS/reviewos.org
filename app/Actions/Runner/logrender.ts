@@ -49,6 +49,9 @@ export interface RenderOptions {
    * of the three ways to answer it.
    */
   images?: Record<string, { src: string, caption?: string }>
+
+  /** How many lines came before the first event here, when only the end of a log is shown. */
+  skipped?: number
 }
 
 /** `14:32:07`, in the reader's terms rather than the runner's timezone. */
@@ -151,7 +154,7 @@ export function renderLog(events: readonly LogEvent[], options: RenderOptions & 
    * is the number a search reports and a reader counts: a fold is a way of
    * showing output, not a second numbering of it.
    */
-  let number = 0
+  let number = options.skipped ?? 0
 
   return groups.map((group) => {
     const body = group.lines

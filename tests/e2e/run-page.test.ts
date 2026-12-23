@@ -1093,6 +1093,52 @@ describe('searching a run\'s output', () => {
   })
 })
 
+describe('a log too long to show whole', () => {
+  test('shows its end, says how much is missing, and gives all of it when asked', async () => {
+    if (!available)
+      return
+
+    const version: any = await db.selectFrom('workflow_versions').select(['id']).orderBy('id', 'desc').limit(1).executeTakeFirst()
+    const text = Array.from({ length: 1500 }, (_, index) => `output ${index + 1}\n`).join('')
+    const number = await makeRun(Number(version.id), 'succeeded', 'succeeded', text, '9'.repeat(40))
+    const at = `/${created.handle}/${created.name}/run/${number}`
+
+    const short = await page(at)
+    const id = /id="log-(\d+)-1500"/.exec(short)?.[1]
+    expect(id).toBeTruthy()
+    expect(short).toContain(`id="log-${id}-501"`)
+    expect(short).not.toContain(`id="log-${id}-500"`)
+    expect(short).toContain('500 earlier lines are not shown.')
+    expect(short).toContain('Show all 1,500 lines')
+    expect(short).toContain(`href="?log=${id}#log-${id}"`)
+
+    // A match above the part shown links to the page that has it.
+    const searched = await page(`${at}?q=output+42`)
+    expect(searched).toContain(`log=${id}#log-${id}-42"`)
+    expect(await page(`${at}?q=1420`)).toContain(`href="#log-${id}-1420"`)
+
+    const whole = await page(`${at}?log=${id}`)
+    expect(whole).toContain(`id="log-${id}-1"`)
+    expect(whole).toContain(`id="log-${id}-1500"`)
+    expect(whole).not.toContain('earlier lines are not shown')
+  })
+
+  test('and only the attempt the job is on', async () => {
+    if (!available)
+      return
+
+    const version: any = await db.selectFrom('workflow_versions').select(['id']).orderBy('id', 'desc').limit(1).executeTakeFirst()
+    const number = await makeRun(Number(version.id), 'succeeded', 'succeeded', 'from the first attempt\n', '8'.repeat(40))
+    const job: any = await db.selectFrom('workflow_jobs').select(['id']).orderBy('id', 'desc').limit(1).executeTakeFirst()
+    await db.updateTable('workflow_jobs').set({ attempt: 2 }).where('id', '=', Number(job.id)).execute()
+    await db.insertInto('workflow_job_logs').values({ workflow_job_id: Number(job.id), attempt: 2, sequence: 1, stream: 'stdout', content: 'from the second attempt\n' }).execute()
+
+    const html = await page(`/${created.handle}/${created.name}/run/${number}`)
+    expect(html).toContain('from the second attempt')
+    expect(html).not.toContain('from the first attempt')
+  })
+})
+
 describe('reading a run without a mouse or a script', () => {
   test('every job is a landing place, and the graph is the way to reach it', async () => {
     if (!available)

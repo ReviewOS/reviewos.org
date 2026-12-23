@@ -83,3 +83,10 @@ function clip(line: string, query: string): string {
 
   return `${from > 0 ? '…' : ''}${line.slice(from, to)}${to < line.length ? '…' : ''}`
 }
+
+const ANSI = /\x1B\[[0-?]*[ -/]*[@-~]/g
+
+/** Whether a line of output reads as the failure rather than the noise around it. */
+export function looksLikeFailure(line: string): boolean {
+  return /\b(error|failed|panic|exception|fatal)\b/i.test(line.replace(ANSI, ''))
+}

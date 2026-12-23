@@ -15,12 +15,14 @@
 import { repositoryForView, repositoryHeaderActions } from '../../../../functions/repo'
 import { relativeTime, shortSha } from '../../../../functions/browse'
 import { artifactSize, millisFor, runDuration, runIsFinished, runLabel, runTone } from '../../../../functions/runs'
-import { eventsFromText, renderLog } from '../../../../functions/runs'
+import { renderLog } from '../../../../functions/runs'
+import { readLogTail } from '../../../../functions/runLogTail'
+import type { LogTail } from '../../../../functions/runLogTail'
 import { explainWaiting, waitingFleet } from '../../../../functions/runs'
 import appConfig from '../../../../../config/app'
 import { failureSummaries, previousSuccessfulRun } from '../../../../functions/runDiagnostics'
 import { buildRunChart } from '../../../../functions/runChart'
-import { searchLog, waitingOn } from '../../../../functions/runs'
+import { waitingOn } from '../../../../functions/runs'
 import { MAX_INLINE_IMAGE_BYTES } from '../../../../../app/Actions/Workflow/LogImageAction'
 // Asked for here rather than through a helper: `setResponseStatus` is a
 // context binding, in scope only inside this script. See the note in
@@ -132,62 +134,33 @@ for (const step of stepRows) {
     stepsByJob.set(jobId, [step])
 }
 
-/**
- * The output each job produced.
- *
- * Read here rather than fetched, because a log that arrives after the page does
- * is a log somebody watches appear - and the run is usually over by the time
- * anybody opens this. The live case is worth a fetch later; the ordinary case
- * is worth being on the page.
- *
- * One query for the run rather than one per job. Bounded by the ceiling the
- * append side enforces, so "everything" is at most a couple of megabytes and
- * the tail is what a reader wants anyway.
- */
-const logRows: any[] = jobRows.length > 0
-  ? await db
-      .selectFrom('workflow_job_logs')
-      .select(['workflow_job_id', 'attempt', 'sequence', 'stream', 'content', 'events'])
-      .where('workflow_job_id', 'in', jobRows.map(job => Number(job.id)))
-      .orderBy('sequence')
-      .execute()
-  : []
-
-const logByJob = new Map<number, string>()
+// Through `useRoute()` rather than the `search` binding, which is declared on
+// some request paths and not others, and an undeclared identifier takes every
+// variable in this script with it.
+const asked = useRoute().query ?? {}
+const query = String(asked.q ?? '').trim().slice(0, 200)
 
 /*
- * The same output as events, for the jobs whose runner sent them.
+ * The output each job produced: the end of it, or all of it for the one job
+ * `?log=` names.
  *
- * Four things cannot be recovered from the text afterwards - which lines were
- * grouped, when each was printed, which stream it came from, and where colour
- * started - so a job that sent structure gets the richer rendering and one that
- * sent bytes gets the same renderer over lines derived from them. Two renderers
- * would mean the half of a log stored before events existed looked different
- * from the half after.
+ * Read here rather than fetched, because the run is usually over by the time
+ * anybody opens this and the end is where a failure is. One job after another
+ * rather than one query for the run: that query returned every attempt of every
+ * job at once, and a busy run was enough to exhaust the page process.
  */
-const eventsByJob = new Map<number, any[]>()
-/*
- * The last sequence each job's output reached, which is where a follower picks
- * up. Without it the live tail would either re-send everything the page already
- * has - megabytes, to draw a screen that is drawn - or guess, and a guess here
- * shows the reader a line twice or drops one.
- */
-const cursorByJob = new Map<number, number>()
+const fullLogJob = Number(asked.log ?? 0)
+const logByJob = new Map<number, LogTail>()
 
-for (const chunk of logRows.filter(chunk => Number(chunk.attempt ?? 1) === Number(jobRows.find(job => Number(job.id) === Number(chunk.workflow_job_id))?.attempt ?? 1))) {
-  const jobId = Number(chunk.workflow_job_id)
-  logByJob.set(jobId, (logByJob.get(jobId) ?? '') + String(chunk.content ?? ''))
-
-  let chunkEvents = eventsFromText(String(chunk.content ?? ''), String(chunk.stream ?? 'stdout'))
-  if (chunk.events) {
-    try {
-      const parsed = JSON.parse(String(chunk.events))
-      if (Array.isArray(parsed)) chunkEvents = parsed
-    }
-    catch { /* The safe text remains the fallback for this chunk. */ }
-  }
-  eventsByJob.set(jobId, [...(eventsByJob.get(jobId) ?? []), ...chunkEvents])
-  cursorByJob.set(jobId, Math.max(cursorByJob.get(jobId) ?? 0, Number(chunk.sequence) || 0))
+for (const job of jobRows) {
+  const id = Number(job.id)
+  logByJob.set(id, await readLogTail({
+    jobId: id,
+    jobName: String(job.name || job.job_id),
+    attempt: Number(job.attempt ?? 1) || 1,
+    lines: id === fullLogJob ? Number.POSITIVE_INFINITY : undefined,
+    query,
+  }))
 }
 
 /*
@@ -466,7 +439,11 @@ const runnersById = new Map<string, any>(runnerRows.map((row: any) => [String(ro
 const runChart = buildRunChart(jobRows)
 const chartNodesById = new Map(runChart.nodes.map(node => [node.id, node]))
 
-const failures = failureSummaries(jobRows, stepRows, logRows)
+const failures = failureSummaries(jobRows, stepRows, jobRows.map(job => ({
+  workflow_job_id: Number(job.id),
+  attempt: job.attempt,
+  content: logByJob.get(Number(job.id))?.excerpt ?? '',
+})))
 const comparison = await previousSuccessfulRun(run, jobRows, runChart)
 const appUrl = String(appConfig.url)
 const publicOrigin = (appUrl.startsWith('http') ? appUrl : 'https://' + appUrl).replace(/\/$/, '')
@@ -618,23 +595,26 @@ const jobs = jobRows.map((job) => {
      * that is exactly what somebody staring at this page wants to see.
      */
     queueTime: chartNodesById.get(Number(job.id))?.waitKnown ? millisFor(chartNodesById.get(Number(job.id))?.waitMs) : '',
-    // Trimmed of trailing blank lines only: everything else is what the job
-    // printed, and a log this screen edited is a log nobody can trust.
-    log: (logByJob.get(Number(job.id)) ?? '').replace(/\s+$/, ''),
+    /** How many lines came before the ones shown, and where all of them are. */
+    logSkipped: (logByJob.get(Number(job.id))?.skipped ?? 0).toLocaleString('en-US'),
+    logShortened: (logByJob.get(Number(job.id))?.skipped ?? 0) > 0,
+    logTotal: (logByJob.get(Number(job.id))?.total ?? 0).toLocaleString('en-US'),
+    logAllHref: `?log=${Number(job.id)}#log-${Number(job.id)}`,
     /*
      * The rendered log: groups a reader can fold, colour a test runner meant,
      * links that are links. Built here rather than in the template because it
      * is markup, and markup assembled in a template is markup nobody escaped.
      */
-    logHtml: renderLog(
-      eventsByJob.get(Number(job.id))
-      ?? eventsFromText((logByJob.get(Number(job.id)) ?? '').replace(/\s+$/, '')),
-      { failed: String(job.state) === 'failed', jobId: Number(job.id), images: logImages },
-    ),
+    logHtml: renderLog(logByJob.get(Number(job.id))?.events ?? [], {
+      failed: String(job.state) === 'failed',
+      jobId: Number(job.id),
+      images: logImages,
+      skipped: logByJob.get(Number(job.id))?.skipped ?? 0,
+    }),
     // The row id the log endpoint is keyed on, and where this page's copy of
     // the output ends.
     id: Number(job.id),
-    cursor: cursorByJob.get(Number(job.id)) ?? 0,
+    cursor: logByJob.get(Number(job.id))?.cursor ?? 0,
     // A job that has finished has nothing more to say, so nothing follows it.
     live: !['succeeded', 'failed', 'cancelled', 'skipped'].includes(String(job.state)),
     steps: (stepsByJob.get(Number(job.id)) ?? []).map(step => ({
@@ -692,22 +672,18 @@ const firstFailedJob = jobs.find((job: any) => job.state === 'failed')
  * result is a URL somebody can paste into a conversation - which is most of the
  * value: "it is failing" and a link to the line are different messages.
  */
-/*
- * Through `useRoute()` rather than the `search` binding, which is declared on
- * some request paths and not others - and an undeclared identifier takes every
- * variable in this script with it, rendering the not-found branch as though the
- * run were gone.
- */
-const query = String((useRoute().query ?? {}).q ?? '').trim().slice(0, 200)
+const matches = jobRows.flatMap((job) => {
+  const id = Number(job.id)
+  const log = logByJob.get(id)
 
-const matches = query
-  ? jobs.flatMap((job: any) => searchLog({
-      jobId: Number(job.id),
-      jobName: String(job.name),
-      text: String(job.log ?? ''),
-      query,
-    }))
-  : []
+  return (log?.matches ?? []).map(match => ({
+    ...match,
+    // A line above the part shown is only on the page when the whole log is.
+    href: match.line > (log?.skipped ?? 0)
+      ? `#log-${id}-${match.line}`
+      : `?q=${encodeURIComponent(query)}&log=${id}#log-${id}-${match.line}`,
+  }))
+})
 
 /*
  * The heading each group prints once.
@@ -940,7 +916,7 @@ const initialLiveRun = { number: runNumber, state: String(run?.state ?? ''), sta
                 the job is what a reader could already do by scrolling.
               --}}
               <p class="log-match">
-                <a href="#log-{{ match.jobId }}-{{ match.line }}">
+                <a href="{{ match.href }}">
                   <span class="muted">{{ match.jobName }}:{{ match.line }}</span>
                 </a>
                 <code class="log-match-text">{{ match.text }}</code>
@@ -1151,12 +1127,18 @@ const initialLiveRun = { number: runNumber, state: String(run?.state ?? ''), sta
               </form>
             @endif
 
-            @if (job.log || job.live)
-              <details class="log"@if (job.live || job.state === 'failed') open @endif>
+            @if (job.logHtml || job.live)
+              <details class="log" id="log-{{ job.id }}"@if (job.live || job.state === 'failed') open @endif>
                 <summary>Output</summary>
                 {{-- `pre` and nothing else. This text came off a machine
                      running somebody's build, so it is escaped and shown, never
                      interpreted. --}}
+                @if (job.logShortened)
+                  <p class="log-shortened muted">
+                    {{ job.logSkipped }} earlier lines are not shown.
+                    <a href="{{ job.logAllHref }}">Show all {{ job.logTotal }} lines</a>
+                  </p>
+                @endif
                 @if (job.logHtml)
                   {{--
                     Already escaped: every piece of text in here went through
@@ -1165,8 +1147,6 @@ const initialLiveRun = { number: runNumber, state: String(run?.state ?? ''), sta
                     that can write a tag owns the page it is shown on.
                   --}}
                   <div class="log-body">{!! job.logHtml !!}</div>
-                @elseif (job.log)
-                  <pre class="log-body">{{ job.log }}</pre>
                 @endif
 
                 {{-- Everything printed after this page loaded, appended rather
@@ -1592,6 +1572,8 @@ const initialLiveRun = { number: runNumber, state: String(run?.state ?? ''), sta
   }
 
   .log > summary:hover { color: var(--text); }
+
+  .log-shortened { margin: 6px 0 0; font-size: 12.5px; }
 
   .log-body {
     margin: 6px 0 0;

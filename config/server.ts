@@ -1,5 +1,6 @@
 import type { ServerConfig } from '@stacksjs/types'
 import { rendersInBackground } from '../app/Actions/Browse/renderPriority'
+import { watchPageMemory } from '../app/Ops/memoryWatch'
 
 /**
  * **What the page process hands to the API process.**
@@ -61,7 +62,12 @@ export default {
    */
   render: {
     background: {
-      match: request => rendersInBackground(request),
+      match: (request) => {
+        // Asked for every page before it renders, which makes this the one
+        // place that knows what the process was doing when its memory grew.
+        watchPageMemory(request)
+        return rendersInBackground(request)
+      },
       concurrency: 1,
       queueLimit: 8,
       retryAfterSeconds: 30,
