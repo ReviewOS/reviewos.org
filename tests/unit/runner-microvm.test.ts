@@ -20,6 +20,7 @@ import {
   machineSpec,
   tapDeviceFor,
 } from '../../app/Actions/Runner/microvm'
+import { stoppedHow } from '../../app/Actions/Runner/microvmSupervisor'
 import { buildEgressPolicy } from '../../app/Actions/Runner/networkPolicy'
 
 const denied = (buildEgressPolicy([]) as any).policy
@@ -201,5 +202,12 @@ describe('the ceilings a guest cannot raise', () => {
      * check out. Worth stating because a request for less is silently raised.
      */
     expect(spec({ diskMib: 64 }).diskMib).toBe(1024)
+  })
+})
+
+describe('a machine that stopped without reporting', () => {
+  test('says how the hypervisor ended, and the last thing it wrote', () => {
+    expect(stoppedHow({ exitCode: 148, signalCode: null }, 'booting\nBad syscall (451)\n')).toBe('firecracker exited 148: Bad syscall (451)')
+    expect(stoppedHow({ exitCode: null, signalCode: 'SIGKILL' }, '')).toBe('firecracker was ended by SIGKILL')
   })
 })

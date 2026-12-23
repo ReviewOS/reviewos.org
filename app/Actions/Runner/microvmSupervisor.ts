@@ -308,6 +308,9 @@ async function boot(input: {
   let text = ''
   let timedOut = false
 
+  // Read from the start, so a full pipe never blocks the hypervisor.
+  const complaint = new Response(child.stderr).text().catch(() => '')
+
   const timer = setTimeout(() => {
     timedOut = true
     child.kill()
@@ -381,7 +384,26 @@ async function boot(input: {
   if (reported)
     return { console: text }
 
-  return { console: text, reason: timedOut ? `the machine was killed after ${input.wallSeconds} seconds` : 'the machine stopped without the agent reporting' }
+  if (timedOut)
+    return { console: text, reason: `the machine was killed after ${input.wallSeconds} seconds` }
+
+  return { console: text, reason: `the machine stopped without the agent reporting (${stoppedHow(child, await complaint)})` }
+}
+
+/**
+ * How the hypervisor ended, in its own words.
+ *
+ * A guest that dies before its agent speaks leaves nothing in the report, and
+ * "stopped without reporting" is the same sentence for a kernel panic, a
+ * refused syscall and a bad configuration. The exit status and the last line
+ * Firecracker wrote tell them apart. The guest never writes to this stream, so
+ * nothing here is a job's output.
+ */
+export function stoppedHow(process: { exitCode: number | null, signalCode: string | null }, stderr: string): string {
+  const ended = process.signalCode ? `firecracker was ended by ${process.signalCode}` : `firecracker exited ${process.exitCode}`
+  const last = stderr.trim().split('\n').pop()?.trim().slice(0, 300)
+
+  return last ? `${ended}: ${last}` : ended
 }
 
 /**

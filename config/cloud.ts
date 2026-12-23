@@ -65,6 +65,20 @@ const OBJECT_STORAGE_ENV = {
   BLOB_S3_CREDENTIALS_FILE: reviewosObjectStorage.credentialsFile,
 }
 
+/*
+ * The cache both sites and their workers share: the box's own Dragonfly, on
+ * loopback. Set by hand in the live `.env` first (2026-12-08). This file writes
+ * that `.env` on every deploy, so left out here, the next one would have put
+ * each process back on a memory cache of its own.
+ */
+const CACHE_ENV = {
+  CACHE_DRIVER: 'redis',
+  CACHE_PREFIX: 'reviewos:cache',
+  REDIS_HOST: '127.0.0.1',
+  REDIS_PORT: '6379',
+  REDIS_URL: 'redis://127.0.0.1:6379',
+}
+
 /**
  * Stacks Cloud Configuration
  *
@@ -1205,6 +1219,7 @@ export const tsCloud: TsCloudConfig = {
          * repair, and it runs in preStart before this takes effect.
          */
         ...OBJECT_STORAGE_ENV,
+        ...CACHE_ENV,
         QUEUE_DRIVER: 'database',
       },
     },
@@ -1341,6 +1356,7 @@ export const tsCloud: TsCloudConfig = {
         // through the API - and on `sync` it would do that work inside the
         // request rather than handing it to the worker.
         ...OBJECT_STORAGE_ENV,
+        ...CACHE_ENV,
         QUEUE_DRIVER: 'database',
       },
     },

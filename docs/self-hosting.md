@@ -1452,11 +1452,12 @@ This command does not send email or SMS and is not a public verification flow.
 
 ## Discovering a GitHub account for mirroring
 
-Production search uses a separate Typesense instance on loopback port 8208.
-Set the GitHub Actions secret `TYPESENSE_API_KEY` to that instance's admin key;
+Production search uses the box's managed Typesense, `ts-cloud-typesense.service`,
+on loopback port 8108 (`SEARCH_PORT` in `config/cloud.ts`).
+Set the GitHub Actions secret `TYPESENSE_API_KEY` to that server's admin key;
 deployment passes it to both the API and workers. Keep the key and index data
-outside release directories. A healthy server on the default port 8108 can
-belong to another application and does not prove this instance can search.
+outside release directories. Other applications on the box share that server, so
+a healthy answer from it does not prove this instance's collections exist.
 After a bulk import, reindex Repository, Issue, PullRequest, Organization,
 Release and User through `./buddy search:reindex <Model>`.
 The committed raw query types target production Postgres. Local setup preserves
