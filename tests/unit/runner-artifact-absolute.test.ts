@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { artifactAction } from '../../app/Actions/Runner/artifactActions'
+import { jobTemp } from '../../app/Actions/Runner/jobTemp'
 
 let root = ''
 let workspace = ''
@@ -24,9 +25,9 @@ let responseDelay = 0
 beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), 'reviewos-artifact-absolute-'))
   workspace = join(root, 'job-1')
-  mkdirSync(join(workspace, '.reviewos-runner', 'temp'), { recursive: true })
+  mkdirSync(jobTemp(workspace), { recursive: true })
   mkdirSync(join(workspace, 'zig-out'), { recursive: true })
-  writeFileSync(join(workspace, '.reviewos-runner', 'temp', 'recorded.diff'), 'diff --git a b\n')
+  writeFileSync(join(jobTemp(workspace), 'recorded.diff'), 'diff --git a b\n')
   writeFileSync(join(workspace, 'zig-out', 'bench.json'), '{}\n')
   writeFileSync(join(root, 'elsewhere.txt'), 'not the job\'s\n')
   server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
@@ -52,7 +53,7 @@ async function entries(): Promise<string[]> {
 
 describe('an absolute upload path', () => {
   test('in the runner temporary directory is uploaded, named by its file', async () => {
-    const outcome = await upload(join(workspace, '.reviewos-runner', 'temp', 'recorded.diff'))
+    const outcome = await upload(join(jobTemp(workspace), 'recorded.diff'))
 
     expect(outcome.ok, outcome.reason).toBe(true)
     expect(await entries()).toEqual(['recorded.diff'])
@@ -73,7 +74,7 @@ describe('an absolute upload path', () => {
   })
 
   test('and a relative path still cannot reach into the runner\'s own directory', async () => {
-    expect((await upload('.reviewos-runner/temp/recorded.diff')).ok).toBe(false)
+    expect((await upload('.reviewos-runner/t/recorded.diff')).ok).toBe(false)
   })
 })
 

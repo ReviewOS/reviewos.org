@@ -5,6 +5,7 @@ import { gunzipSync, gzipSync } from 'node:zlib'
 import { setTimeout as pause } from 'node:timers/promises'
 import { retryAfterMilliseconds } from '@stacksjs/http'
 import { MAX_ARTIFACT_BYTES } from '../Artifact/storage'
+import { jobTemp } from './jobTemp'
 
 interface ArtifactActionInput {
   kind: 'upload' | 'download'
@@ -35,7 +36,7 @@ function uploadBase(workspace: string, pattern: string): { base: string, pattern
   if (!isAbsolute(pattern))
     return { base: realpathSync(workspace), pattern }
 
-  const temp = join(workspace, '.reviewos-runner', 'temp')
+  const temp = jobTemp(workspace)
   for (const candidate of [temp, workspace]) {
     if (!existsSync(candidate))
       continue

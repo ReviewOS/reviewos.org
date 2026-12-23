@@ -60,6 +60,7 @@ import { limitedArgv, limitedCommand, limitsFrom } from './limits'
 import { boundedArgv, memoryScope, scopeEnvironment } from './memoryBound'
 import { checkoutCode as runCheckout } from './checkout'
 import { executionMode } from '../../../config/ci-execution'
+import { jobTemp } from './jobTemp'
 import { keepResumedSteps } from './resume'
 import { recoverWorkspaces, workspaceJournal } from './workspaceJournal'
 import { confirmRetirableWorkspaces, runnerRequest as post } from './httpClient'
@@ -1015,7 +1016,7 @@ export async function runOnce(options: LocalRunnerOptions): Promise<JobOutcome |
    */
   const runnerDirectory = join(workspace, '.reviewos-runner')
 
-  mkdirSync(join(runnerDirectory, 'temp'), { recursive: true })
+  mkdirSync(jobTemp(workspace), { recursive: true })
   mkdirSync(join(runnerDirectory, 'tools'), { recursive: true })
 
   const eventPath = join(runnerDirectory, 'event.json')
@@ -2347,7 +2348,7 @@ function expressionContext(
       os: runnerOs(),
       arch: runnerArch(),
       name: String(job?.runner_name ?? 'local'),
-      temp: join(workspace, '.reviewos-runner', 'temp'),
+      temp: jobTemp(workspace),
       tool_cache: join(workspace, '.reviewos-runner', 'tools'),
     },
     env: state.env,
@@ -3104,7 +3105,7 @@ export function environmentFor(job: any, workspace: string): Record<string, stri
   const run = job?.run ?? {}
   const ref = String(run.ref ?? '')
   const username = process.env.USER || process.env.LOGNAME || userInfo().username
-  const temp = join(workspace, '.reviewos-runner', 'temp')
+  const temp = jobTemp(workspace)
 
   const shared: Record<string, string> = {
     WORKSPACE: workspace,
