@@ -95,6 +95,9 @@ export default defineModel({
     external_id: {
       order: 7,
       fillable: true,
+      // `bigint`, as `ReviewThread.external_id` is: these ids are past four
+      // billion, and an `integer` column refuses them.
+      type: 'bigint',
       validation: { rule: schema.number() },
       factory: () => null,
     },

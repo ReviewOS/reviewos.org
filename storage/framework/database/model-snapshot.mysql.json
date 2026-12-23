@@ -8713,7 +8713,7 @@
           },
           {
             "name": "external_id",
-            "type": "integer",
+            "type": "bigint",
             "isPrimaryKey": false,
             "isUnique": false,
             "isNullable": true,
@@ -9138,7 +9138,7 @@
           },
           {
             "name": "external_id",
-            "type": "integer",
+            "type": "bigint",
             "isPrimaryKey": false,
             "isUnique": false,
             "isNullable": true,
@@ -16386,7 +16386,7 @@
       }
     ]
   },
-  "hash": "754a6e4a318c96a723f76620dff420d798f2ca1a8018bab5cd7aba024b5d82c7",
+  "hash": "117bdaab299cb0ea1dcddfaa4a9d32d69ef1689eb339005130f647c180ce7c95",
   "dialect": "mysql",
-  "updatedAt": "2026-12-20T21:13:59.692Z"
+  "updatedAt": "2026-12-23T03:39:07.957Z"
 }
