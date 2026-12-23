@@ -538,12 +538,19 @@ export function stepScript(step: JobStep): string {
   return lines.join('\n')
 }
 
-/** The commands that bring a tap device up for one machine. */
-export function tapScript(tap: string, hostAddress: string): string {
+/**
+ * The commands that bring a tap device up for one machine.
+ *
+ * Owned by the user Firecracker runs as, which is this process's. The script
+ * runs as root, and a tap made without an owner was open to every user on the
+ * host. Kernels from December 2026 refuse that attach instead (`EPERM`), so
+ * every machine stopped before it booted.
+ */
+export function tapScript(tap: string, hostAddress: string, owner: number = process.getuid?.() ?? 0): string {
   return [
     'set -e',
     `ip link del ${tap} 2>/dev/null || true`,
-    `ip tuntap add dev ${tap} mode tap`,
+    `ip tuntap add dev ${tap} mode tap user ${owner}`,
     `ip addr add ${hostAddress}/30 dev ${tap}`,
     `ip link set ${tap} up`,
     'sysctl -w net.ipv4.ip_forward=1 >/dev/null',
