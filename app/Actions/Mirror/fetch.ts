@@ -84,16 +84,14 @@ export async function fetchMirror(
     repositoryPath,
     [
       'fetch',
+      // git repacks after a fetch when it finds enough new objects, detached,
+      // so the repack outlives the fetch and holds the worker's memory for
+      // hours. RepositoryMaintenanceJob packs instead. A flag rather than
+      // GIT_CONFIG_* because a credentialed remote sets those itself.
+      '--no-auto-maintenance',
       '--prune',
       '--tags',
       '--force',
-      // git's own upkeep after a fetch detaches and repacks inside this
-      // worker's memory limit, which left every other mirror crawling until it
-      // finished (#34). `RepositoryMaintenanceJob` packs mirrors every night.
-      // A flag and not `maintenance.auto` in the worker's environment: a
-      // private mirror's credential travels in `GIT_CONFIG_COUNT` and replaces
-      // whatever was set there.
-      '--no-auto-maintenance',
       remote.url,
       '+refs/heads/*:refs/heads/*',
       '+refs/tags/*:refs/tags/*',

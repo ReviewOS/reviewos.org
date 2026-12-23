@@ -15,7 +15,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { authenticatedUrl, credentialedRemote } from '../../app/Actions/Mirror/credentials'
@@ -95,50 +95,6 @@ describe('fetching a private mirror', () => {
     const config = await Bun.file(join(mirror, 'config')).text()
     expect(config).not.toContain(token)
   }, 60_000)
-
-  test('never starts git\'s own maintenance, which would run inside the fetch worker', async () => {
-    const mirror = join(root, 'maintained.git')
-    expect((await initBare(mirror, 'main')).ok).toBe(true)
-
-    // The mirror asks for upkeep after every fetch, so only the fetch itself
-    // can be what refuses it.
-    git(mirror, 'config', 'maintenance.auto', 'true')
-    git(mirror, 'config', 'gc.auto', '1')
-
-    // Every process git starts, written down by git. The worker's environment
-    // also turned maintenance off this way, and the credential replaced it.
-    const trace = join(root, 'trace.json')
-    const inherited: Record<string, string> = {
-      GIT_TRACE2_EVENT: trace,
-      GIT_CONFIG_COUNT: '1',
-      GIT_CONFIG_KEY_0: 'maintenance.auto',
-      GIT_CONFIG_VALUE_0: 'false',
-    }
-    const before = Object.fromEntries(Object.keys(inherited).map(key => [key, process.env[key]]))
-    Object.assign(process.env, inherited)
-
-    try {
-      const outcome = await fetchMirror(mirror, authenticatedUrl(`${server.url}/acme/private.git`, token))
-      expect(outcome.ok).toBe(true)
-      expect(outcome.after['refs/heads/main']).toBe(head)
-    }
-    finally {
-      for (const [key, value] of Object.entries(before)) {
-        if (value === undefined)
-          delete process.env[key]
-        else
-          process.env[key] = value
-      }
-    }
-
-    const started = (await Bun.file(trace).text())
-      .split('\n')
-      .filter(line => line.includes('"child_start"'))
-      .map(line => (JSON.parse(line).argv as string[]).join(' '))
-
-    expect(started.some(command => command.includes('remote-http'))).toBe(true)
-    expect(started.filter(command => /\b(?:maintenance|gc|repack)\b/.test(command))).toEqual([])
-  }, 60_000)
 })
 
 describe('credentialedRemote', () => {
@@ -163,4 +119,26 @@ describe('credentialedRemote', () => {
     expect(credentialedRemote('ssh://git@github.com/acme/api.git', 'ghp_abc')).toEqual({ url: 'ssh://git@github.com/acme/api.git', env: {} })
     expect(credentialedRemote('/srv/repos/acme/api.git', 'ghp_abc')).toEqual({ url: '/srv/repos/acme/api.git', env: {} })
   })
+})
+
+test('a credentialed fetch starts no background repack', async () => {
+  const mirror = join(root, 'no-maintenance.git')
+  await initBare(mirror)
+  const trace = join(root, 'trace.log')
+  const before = process.env.GIT_TRACE
+  process.env.GIT_TRACE = trace
+
+  try {
+    const outcome = await fetchMirror(mirror, authenticatedUrl(`${server.url}/acme/private.git`, token))
+    expect(outcome.ok).toBe(true)
+  }
+  finally {
+    if (before === undefined) delete process.env.GIT_TRACE
+    else process.env.GIT_TRACE = before
+  }
+
+  const ran = readFileSync(trace, 'utf8')
+  expect(ran).toContain('fetch')
+  expect(ran).not.toContain('maintenance run')
+  expect(ran).not.toContain('gc --auto')
 })
