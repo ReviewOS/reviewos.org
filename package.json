@@ -85,7 +85,7 @@
     "@stacksjs/router": "0.75.687",
     "@stacksjs/search-engine": "0.75.687",
     "@stacksjs/server": "0.75.687",
-    "@stacksjs/stx": "0.2.941",
+    "@stacksjs/stx": "0.2.1087",
     "@stacksjs/ts-cloud": "0.17.5",
     "@stacksjs/ts-ssh": "^0.1.1",
     "@ts-charts/scale": "0.2.7",
@@ -119,16 +119,16 @@
   "overrides": {
     "bun-query-builder": "0.6.4",
     "@stacksjs/bun-router": "^0.1.24",
-    "@stacksjs/stx": "0.2.941",
+    "@stacksjs/stx": "0.2.1087",
     "@stacksjs/ts-ssh": "^0.1.1",
-    "stx-router": "0.2.941",
-    "bun-plugin-stx": "0.2.941",
-    "@stacksjs/components": "0.2.941",
+    "stx-router": "0.2.1087",
+    "bun-plugin-stx": "0.2.1087",
+    "@stacksjs/components": "0.2.1087",
     "@stacksjs/ts-cloud": "0.17.5",
     "@stacksjs/buddy": "0.75.687",
     "@ts-cloud/core": "0.17.5",
     "@ts-cloud/aws-types": "0.17.5",
-    "@stacksjs/desktop": "0.2.941",
-    "@stacksjs/sanitizer": "0.2.941"
+    "@stacksjs/desktop": "0.2.1087",
+    "@stacksjs/sanitizer": "0.2.1087"
   }
 }
