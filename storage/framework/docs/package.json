@@ -8,7 +8,7 @@
     "preview": "bunpress preview"
   },
   "dependencies": {
-    "@stacksjs/alias": "^0.75.628",
+    "@stacksjs/alias": "^0.76.14",
     "@stacksjs/cli": "^0.75.628",
     "@stacksjs/config": "^0.75.628",
     "@stacksjs/env": "^0.75.628",
