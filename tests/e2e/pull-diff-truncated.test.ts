@@ -18,6 +18,8 @@ import { removeRepositoryOwnerDirectory } from '../helpers/repositoryDirectory'
 
 // Before any app module loads: the budget is read once, at import.
 process.env.SSR_DIFF_BYTE_LIMIT = '2048'
+// The rows one page draws, small enough that the second of two files is past it.
+process.env.SSR_DIFF_ROW_LIMIT = '60'
 
 const created = { ownerId: 0, handle: '', name: '', diskPath: '', temp: '', repositoryId: 0 }
 
@@ -132,6 +134,29 @@ beforeAll(async () => {
       draft: false,
     } as any).execute()
 
+    // Two files under the byte budget, only one of which fits in the row limit.
+    await git(work, 'checkout', '-b', 'two-files', 'main')
+    for (const name of ['first', 'second'])
+      await Bun.write(join(work, `${name}.txt`), `${Array.from({ length: 40 }, (unused, index) => `${name}${index}`).join('\n')}\n`)
+    await git(work, 'add', '.')
+    await git(work, 'commit', '-m', 'two files')
+    const twoFilesSha = await git(work, 'rev-parse', 'HEAD')
+    await git(work, 'push', created.diskPath, 'two-files')
+
+    await db.insertInto('pull_requests').values({
+      repository_id: created.repositoryId,
+      number: 2,
+      title: 'More rows than the page draws',
+      body: '',
+      state: 'open',
+      author_id: created.ownerId,
+      base_branch: 'main',
+      head_branch: 'two-files',
+      base_sha: baseSha,
+      head_sha: twoFilesSha,
+      draft: false,
+    } as any).execute()
+
     available = true
   }
   catch (error) {
@@ -179,6 +204,37 @@ describe('a diff larger than the page renders', () => {
     // And it is still a diff: truncation cuts it short, it does not blank the
     // page, which is the failure mode a silent stx error would produce.
     expect(text).toContain('big.txt')
+  }, 60_000)
+})
+
+describe('a diff with more rows than the page draws', () => {
+  const page = async (query: string): Promise<string> => {
+    const answer = await fetch(`http://127.0.0.1:${port}/${created.handle}/${created.name}/pull/2?tab=files${query}`)
+    expect(answer.status).toBe(200)
+    return await answer.text()
+  }
+
+  test('draws what fits, and links to the rest rather than dropping it', async () => {
+    if (!available)
+      return
+
+    const html = await page('')
+
+    expect(html).toContain('first39')
+    expect(html).not.toContain('second39')
+    expect(html).toContain('id="file-second.txt"')
+    expect(html).toContain('this page has reached its size limit')
+    expect(html).toContain('file=second.txt')
+  }, 60_000)
+
+  test('draws the file it left out on a page of its own', async () => {
+    if (!available)
+      return
+
+    const html = await page('&file=second.txt')
+
+    expect(html).toContain('second39')
+    expect(html).not.toContain('this page has reached its size limit')
   }, 60_000)
 })
 

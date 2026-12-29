@@ -14,7 +14,7 @@ import { repositoryForView } from '../../../../functions/repo'
 import { cookieJarFromHeader } from '../../../../functions/identity'
 import { startsCollapsed } from '../../../../../app/Actions/Pull/manifest'
 import { loadStackRows } from '../../../../../app/Actions/Pull/stack'
-import { allowedStrategies, defaultStrategy, approvalsSatisfied, machineAccountsAmong, protectionFor, reviewersWithAuthority, commitDiff, commitsOnBranch, crossFileMoves, diffTotals, isBehindBase, loadCoverage, moveNotes, isGenerated, mergeBlockers, parseDiff, previewsFor, pullRequestDiff, pushActorFor, refreshMergeability, renderDiffFile, highlightDiffFile, loadReviewThreads, anchorThreads, threadSlotFor, branchExists, checksPanel, annotationsByLine, annotationsForLine, renderAnnotations, SSR_DIFF_BYTE_LIMIT } from '../../../../functions/review'
+import { allowedStrategies, defaultStrategy, approvalsSatisfied, machineAccountsAmong, protectionFor, reviewersWithAuthority, commitDiff, commitsOnBranch, crossFileMoves, diffTotals, isBehindBase, loadCoverage, moveNotes, isGenerated, mergeBlockers, parseDiff, previewsFor, pullRequestDiff, pushActorFor, refreshMergeability, filesPastRowLimit, renderDiffFile, renderUndrawnFile, highlightDiffFile, loadReviewThreads, anchorThreads, threadSlotFor, branchExists, checksPanel, annotationsByLine, annotationsForLine, renderAnnotations, SSR_DIFF_BYTE_LIMIT } from '../../../../functions/review'
 import { testSummaryForPull } from '../../../../functions/tests'
 // The stack helpers from the module that owns them. They used to be
 // re-exported by `review.ts` so this line could be one import; two modules
@@ -426,7 +426,10 @@ const threads = anchorThreads(storedThreads, files)
 // and rendering a hundred files to answer a conversation-tab request would be
 // paying the page's whole cost to show a description.
 if (tab === 'files' && !commitMode) {
-  for (const file of files) {
+  // One file on its own page has the whole page to itself.
+  const undrawn = filesPastRowLimit(fileMode ? files.filter(file => file.path === fileMode) : files)
+
+  for (const [index, file] of files.entries()) {
     // Single-file mode renders exactly one; everything else about the page -
     // totals, thread counts, the file list - still reads the whole parse,
     // because the mode changes what is on screen, not what the pull request
@@ -436,6 +439,15 @@ if (tab === 'files' && !commitMode) {
 
     const fileThreads = threads.filter((thread: any) => thread.path === file.path)
     threadsByPath[file.path] = fileThreads
+
+    if (undrawn.has(fileMode ? 0 : index)) {
+      diffHtmlByPath[file.path] = renderUndrawnFile(file, {
+        reviewUrl: reviewScreenUrl,
+        fileUrl: fileMode ? undefined : `?tab=files&file=${encodeURIComponent(file.path)}`,
+        threads: fileThreads.length,
+      })
+      continue
+    }
 
     diffHtmlByPath[file.path] = renderDiffFile(file, {
       expandable: true,
@@ -504,7 +516,13 @@ const boundedCommitDiff = currentCommit
 const commitFiles = currentCommit ? parseDiff(boundedCommitDiff.text) : []
 
 const commitHtml: string[] = []
-for (const file of commitFiles) {
+const undrawnCommitFiles = filesPastRowLimit(commitFiles)
+for (const [index, file] of commitFiles.entries()) {
+  if (undrawnCommitFiles.has(index)) {
+    commitHtml.push(renderUndrawnFile(file, { reviewUrl: reviewScreenUrl }))
+    continue
+  }
+
   commitHtml.push(renderDiffFile(file, {
     expandable: true,
     tokens: await highlightDiffFile(file),
