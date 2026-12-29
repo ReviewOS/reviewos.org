@@ -139,6 +139,7 @@ import { changedPathsFor as changedPathsForImpl, commitDiff as commitDiffImpl, c
 import { allowedStrategies as allowedStrategiesImpl, defaultStrategy as defaultStrategyImpl, isMergeStrategy as isMergeStrategyImpl, mergeBlockers as mergeBlockersImpl } from '../../app/Actions/Pull/merge'
 import { combinedState as combinedStateImpl, requirementSummary as requirementSummaryImpl, requirementsSatisfied as requirementsSatisfiedImpl } from '../../app/Actions/Checks/status'
 import { highlightDiffFile as highlightDiffFileImpl, renderDiffFile as renderDiffFileImpl } from '../../app/Actions/Pull/rows'
+import { filesPastRowLimit as filesPastRowLimitImpl, renderUndrawnFile as renderUndrawnFileImpl } from '../../app/Actions/Pull/rowBudget'
 import { anchorThreads as anchorThreadsImpl, loadReviewThreads as loadReviewThreadsImpl } from '../../app/Actions/Pull/loadThreads'
 import { threadSlotFor as threadSlotForImpl } from '../../app/Actions/Pull/threads'
 import { branchExists as branchExistsImpl } from '../../app/Actions/Pull/restore'
@@ -219,6 +220,10 @@ export const refreshMergeability = refreshMergeabilityImpl
  * screen built for reading it.
  */
 export const renderDiffFile = renderDiffFileImpl
+
+/** Which files a page does not draw, and what stands in their place. */
+export const filesPastRowLimit = filesPastRowLimitImpl
+export const renderUndrawnFile = renderUndrawnFileImpl
 export const highlightDiffFile = highlightDiffFileImpl
 export const loadReviewThreads = loadReviewThreadsImpl
 export const anchorThreads = anchorThreadsImpl

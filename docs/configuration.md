@@ -1718,6 +1718,18 @@ default rather than to zero, which would truncate every diff on the site.
 
 Read by `app/Actions/Pull/load.ts`.
 
+### `SSR_DIFF_ROW_LIMIT`
+
+Default: `10000`, and the line is commented out.
+
+How many diff rows the server-rendered pull request page draws. Every row is
+several hundred bytes of markup, so this is what bounds the page itself. A
+file past it keeps its header and links to its own page and to the review
+screen, and the totals and file list still cover the whole change. A value
+that is not a number falls back to the default.
+
+Read by `app/Actions/Pull/rowBudget.ts`.
+
 ## GitHub
 
 ### `GITHUB_TOKEN`
