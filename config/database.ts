@@ -11,6 +11,12 @@ import { env } from '@stacksjs/env'
 export default {
   default: env.DB_CONNECTION as SupportedDialect || 'sqlite',
 
+  // How many whole copies of the database to keep on the server. Change it here,
+  // or set DB_BACKUP_RETAIN to override it on one server.
+  backups: {
+    retain: Number(process.env.DB_BACKUP_RETAIN) || 2,
+  },
+
   connections: {
     sqlite: {
       // SQLite requires a file path, not a database name
