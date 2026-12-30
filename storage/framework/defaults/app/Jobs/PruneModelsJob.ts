@@ -1,10 +1,11 @@
+import type { PrunableOptions } from '@stacksjs/orm'
 import { log } from '@stacksjs/logging'
 
 interface PrunableModelConfig {
   table: string
   olderThanDays?: number
   column?: string
-  query?: (qb: any) => any
+  query?: PrunableOptions['query']
 }
 
 export default class PruneModelsJob {
@@ -26,7 +27,10 @@ export default class PruneModelsJob {
    * Register a model for pruning.
    */
   public static register(table: string, options: Omit<PrunableModelConfig, 'table'> = {}): void {
-    PruneModelsJob.prunableModels.push({ table, ...options })
+    const { olderThanDays } = options
+    if (olderThanDays !== undefined && (!Number.isFinite(olderThanDays) || olderThanDays < 0))
+      throw new RangeError('[PruneModels] olderThanDays must be a finite, non-negative number')
+    PruneModelsJob.prunableModels.push({ ...options, table })
   }
 
   public static async handle(): Promise<{ total: number, results: Array<{ table: string, pruned: number }> }> {

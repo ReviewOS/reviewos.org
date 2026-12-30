@@ -1,0 +1,5 @@
+interface:
+  display_name: "Stacks Prototype"
+  short_description: "A design question needs throwaway runnable code."
+policy:
+  allow_implicit_invocation: false

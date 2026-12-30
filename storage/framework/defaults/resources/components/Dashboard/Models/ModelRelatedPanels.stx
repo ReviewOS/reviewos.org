@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Card', '../UI/Table')
 <script client>
 // The records that point at the record on this page, one panel per model: a
 // team's members and its invitations, a user's team memberships. From the
@@ -106,7 +107,7 @@ function act(panel: ModelRelatedPanel, payload: { action: string, row: Record<st
   else if (payload.action === 'delete')
     removing.set({ panel, row: payload.row })
   else
-    navigate(modelRecordHref(panel.slug, payload.row.id as number | string))
+    navigate(modelRecordHref(panel.slug, payload.row.id as number | string, from() || undefined))
 }
 
 function openEditor(next: ModelRelatedEditor, start: ModelFormValues): void {
@@ -145,18 +146,25 @@ async function save(): Promise<void> {
   saving.set(true)
   saveError.set('')
   saveErrors.set({})
-  const result = await saveModelRelated(current, parentId(), values(), initial())
-  saving.set(false)
-  if (!result.ok) {
-    saveError.set(result.error)
-    saveErrors.set(result.errors)
-    return
+  try {
+    const result = await saveModelRelated(current, parentId(), values(), initial())
+    if (!result.ok) {
+      saveError.set(result.error)
+      saveErrors.set(result.errors)
+      return
+    }
+    editor.set(null)
+    if (!result.changed)
+      return
+    pushToast('success', current.id === null ? `${current.panel.label} added` : `${current.panel.label} ${current.id} updated`)
+    emit('changed')
   }
-  editor.set(null)
-  if (!result.changed)
-    return
-  pushToast('success', current.id === null ? `${current.panel.label} added` : `${current.panel.label} ${current.id} updated`)
-  emit('changed')
+  catch (error) {
+    saveError.set(error instanceof Error ? error.message : 'This related record could not be saved.')
+  }
+  finally {
+    saving.set(false)
+  }
 }
 
 async function remove(): Promise<void> {
@@ -182,7 +190,7 @@ async function remove(): Promise<void> {
 const removeTitle = derived(() => `Delete this ${removing()?.panel.label.toLowerCase() ?? 'record'}?`)
 const removeWarning = derived(() => {
   const current = removing()
-  return current ? modelDeleteWarning(`${current.panel.label} ${current.row.id}`) : ''
+  return current ? modelDeleteWarning(`${current.panel.label} ${current.row.id}`, Boolean(current.panel.anonymize)) : ''
 })
 
 function viewAll(panel: ModelRelatedPanel): void {
@@ -200,7 +208,7 @@ function add(panel: ModelRelatedPanel): void {
 </script>
 
 <div class="flex flex-col gap-6" data-related-panels>
-  <div :for="panel in panels()" class="min-w-0" data-related-panel>
+  <div :for="panel in panels()" :key="panel.slug" class="min-w-0" data-related-panel>
     <Card padding="none">
       <div class="flex flex-wrap gap-3 items-center justify-between px-6 py-4 border-b border-neutral-200 dark:border-neutral-700">
         <div class="flex gap-3 items-baseline min-w-0">

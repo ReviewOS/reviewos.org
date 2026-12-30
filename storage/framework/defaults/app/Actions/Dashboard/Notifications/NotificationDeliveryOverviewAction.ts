@@ -1,7 +1,7 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database/runtime'
 import { response } from '@stacksjs/router'
-import { dashboardOperationalError } from '../dashboard-response'
+import { dashboardOperationalError, requireDashboardAdmin } from '../dashboard-response'
 import {
   type NotificationDeliveryRow,
   serializeNotificationDelivery,
@@ -121,9 +121,15 @@ export default new Action({
   description: 'Returns aggregate transport health and recent notification delivery attempts.',
   method: 'GET',
   apiResponse: true,
-  async handle() {
+  async handle(request) {
+    const denied = await requireDashboardAdmin(request)
+    if (denied)
+      return denied
+
     try {
-      return response.json(await notificationDeliveryOverview())
+      return response.json(await notificationDeliveryOverview(), {
+        headers: { 'Cache-Control': 'private, no-store' },
+      })
     }
     catch (error) {
       return dashboardOperationalError(error, 'Notification delivery overview could not be loaded.', 'NotificationDeliveryOverviewAction')

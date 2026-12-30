@@ -1,0 +1,5 @@
+interface:
+  display_name: "Stacks Imagegen Web"
+  short_description: "Generating website section REFERENCE IMAGES only (never code)."
+policy:
+  allow_implicit_invocation: false

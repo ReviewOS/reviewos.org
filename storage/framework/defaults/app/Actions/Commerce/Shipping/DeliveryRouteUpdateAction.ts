@@ -4,17 +4,22 @@ import { shippings } from '@stacksjs/commerce'
 
 import { response } from '@stacksjs/router'
 import { commerceIdentifier, commerceNotFound } from '../commerce-action'
+import { deliveryRouteError } from './shipping-input'
 
 export default new Action({
   name: 'DeliveryRoute Update',
   description: 'DeliveryRoute Update ORM Action',
   method: 'PATCH',
   model: DeliveryRoute,
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const identifier = commerceIdentifier(request, 'Delivery route')
     if (identifier.error)
       return identifier.error
     const { id } = identifier
+
+    const error = deliveryRouteError(request)
+    if (error)
+      return error
 
     await request.validate()
     const data = await request.all()

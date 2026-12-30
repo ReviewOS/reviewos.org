@@ -1,5 +1,5 @@
 import { Action } from '@stacksjs/actions/runtime'
-import { passwordResets, RateLimiter } from '@stacksjs/auth'
+import { normalizeAuthEmail, passwordResets, RateLimiter } from '@stacksjs/auth'
 import { response } from '@stacksjs/router'
 import { schema } from '@stacksjs/validation/runtime'
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, PASSWORD_POLICY_MESSAGE } from '../../password-policy'
@@ -49,17 +49,26 @@ export default new Action({
       return response.error('Password confirmation does not match', 422)
     }
 
-    // Rate limit password reset attempts by email
-    const rateLimitKey = `password_reset_attempt:${email.toLowerCase()}`
+    // Rate limit password reset attempts by normalized email
+    const normalizedEmail = normalizeAuthEmail(String(email))
+    const rateLimitKey = `password_reset_attempt:${normalizedEmail}`
     if (await RateLimiter.isRateLimited(rateLimitKey)) {
       return response.error('Too many password reset attempts. Please try again later.', 429)
     }
 
     // Attempt to reset the password
     // This handles user existence check internally and returns a detailed result
-    const result = await passwordResets(email).resetPassword(token, password)
+    const result = await passwordResets(normalizedEmail).resetPassword(token, password)
 
     if (!result.success) {
+      // A password the policy refused (stacksjs/stacks#3604) is not a wrong
+      // link: the link still works, and the person only has to choose another
+      // password. It is a field error, and does not count toward the limit.
+      if (result.reason === 'password-policy') {
+        const message = result.message ?? PASSWORD_POLICY_MESSAGE
+        return response.json({ message, errors: { password: [message] } }, { status: 422 })
+      }
+
       // Record failed attempt for rate limiting
       await RateLimiter.recordFailedAttempt(rateLimitKey)
 

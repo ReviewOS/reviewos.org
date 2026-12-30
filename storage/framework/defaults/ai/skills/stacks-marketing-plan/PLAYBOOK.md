@@ -17,17 +17,17 @@ Invoke this skill when:
 - The user explicitly asks for a "marketing plan," "growth plan," "GTM plan," "fCMO plan," "AARRR plan," or "90-day + 12-month marketing roadmap"
 - An existing scored audit (from any prior current-state assessment) needs to be sequenced into an action plan
 
-**Do not use** when the user wants a tactical execution document for a single channel (use the channel-specific skill instead - `stacks-marketing-emails`, `stacks-marketing-ads`, `stacks-marketing-seo-audit`, `stacks-marketing-onboarding`, etc.), or when the user just wants marketing ideas without commitment to a plan (use `stacks-marketing-ideas`).
+**Do not use** when the user wants a tactical execution document for a single channel (use the channel-specific skill instead - `emails`, `ads`, `seo-audit`, `onboarding`, etc.), or when the user just wants marketing ideas without commitment to a plan (use `marketing-ideas`).
 
 ## How this skill is invoked
 
 ```
-/stacks-marketing-plan {client-name-or-domain}
+/marketing-plan {client-name-or-domain}
 ```
 
 Examples:
-- `/stacks-marketing-plan quietude.app`
-- `/stacks-marketing-plan acme-saas`
+- `/marketing-plan quietude.app`
+- `/marketing-plan acme-saas`
 - `/stacks-marketing-plan` (will prompt for client name)
 
 On invocation, the skill reads `~/marketing-plans/{client-slug}/progress.md` and resumes based on the state machine documented in `references/methodology.md` Step 1.1.2 (fresh → INIT → REVIEW → FINALIZE → finalized). Finalized plans are never silently overwritten - the user is asked whether to revise as v{N+1}, start fresh, or re-open a section.
@@ -40,7 +40,7 @@ The full workflow lives in `references/methodology.md`. Quick summary:
 
 ### Phase 1 - INIT (research + intake)
 
-Read all available materials about the client. Pull data from any wired tools (Ahrefs, GA4 MCP, Stripe MCP, etc.). Conduct structured intake covering: client overview, ICP, current funnel state, funding state, team composition, marketing budget, channels currently active, what's already been done, what's in-flight, what's stuck, tooling stack. Save to `research.md`.
+Read all available materials about the client. Pull SEO, analytics, and billing data through whatever tools are connected, such as an Ahrefs, GA4, or Stripe MCP server, or an export the client provides. Check which are available; don't assume any is connected. Conduct structured intake covering: client overview, ICP, current funnel state, funding state, team composition, marketing budget, channels currently active, what's already been done, what's in-flight, what's stuck, tooling stack. Save to `research.md`.
 
 Use the embedded 17-section current-state rubric (`references/current-state-rubric.md`) as your scoring lens for Section 3 - score each section 0-5 against available materials.
 
@@ -52,13 +52,13 @@ Present each section's draft in chat. For each section you can:
 - Add observations ("also mention Z")
 - Expand ("go deeper on this")
 
-Save each confirmed section to the progress file as you go. The skill is resumable - if interrupted, run `/stacks-marketing-plan client-name` again to pick up at the next unfinished section.
+Save each confirmed section to the progress file as you go. The skill is resumable - if interrupted, run `/marketing-plan client-name` again to pick up at the next unfinished section.
 
 ### Phase 3 - FINALIZE (compile + verify + publish)
 
 Compile all 13 sections into `final_plan.md`. Run a verification pass: confirm cross-references (marketing-ideas idea numbers, related skills, MCP integrations) are accurate; check for machine-specific paths that shouldn't ship; ensure the brand voice matches what was captured in the strategic frame.
 
-Optionally offer to publish to a shared GitHub repo (e.g., `{client-org}/{client-context}/marketing/plan.md`) if the user wants to share it with the team.
+Optionally offer to publish to a **private GitHub repo** (e.g., `{client-org}/{client-context}/marketing/plan.md`), only with explicit client authorization to share this plan with that repo's members. Plans contain confidential budgets, metrics, and funding details. Before cloning, copying, committing, or pushing, verify private visibility and confirm client authorization; if either is missing or cannot be verified, keep the plan local and explain the blocker.
 
 ## The 13-section plan structure
 
@@ -75,7 +75,7 @@ Full template lives in `references/plan-template.md`. The structure:
 9. **90-day roadmap** - Weeks 1-2 (Unblock), 3-4 (Foundation), 5-8 (Velocity), 9-12 (Compound). AARRR-tagged, owner-assigned.
 10. **12-month outlook** - Quarterly milestones tied to funding-stage capability unlocks.
 11. **Marketing operations stack** - Marketing skills + MCP/API integrations mapped to each AARRR stage. Capability unlocks by funding stage.
-12. **Tactical idea bank** - All 139 ideas from `stacks-marketing-ideas` cross-referenced to AARRR + client-specific status (Now / Q2 / Q3+ / Q4+ / Skip).
+12. **Tactical idea bank** - All 139 ideas from `marketing-ideas` cross-referenced to AARRR + client-specific status (Now / Q2 / Q3+ / Q4+ / Skip).
 13. **Measurement, RACI, open decisions, appendix** - North-star metric, leading indicators by stage, RACI table, blocking decisions, links to deeper docs.
 
 ## The AARRR framing
@@ -96,6 +96,20 @@ When the plan defines stage metrics, every rate divides matching closed
 windows: an activation rate counts only cohorts whose observation window has
 ended (a trial still inside its window is pending, not failed - keep it out of
 the denominator and label it pending).
+
+When the request fixes the shape of an allocation (exactly three channels, a
+stated total), the allocation is exactly those lines summing to exactly that
+total. Carve the experimental layer inside a channel's line and name it in
+the rationale ("$800 of the $5,000 paid-social line is held for creative
+tests"). A separate reserve row makes the channels sum to less than the total.
+This takes precedence over adding an experimental budget "on top" (below),
+which applies when the total is yours to set.
+
+When the request supplies a positioning line, quote it once in full and reuse
+its own words in each channel's message. A paraphrase that drops its terms
+reads as a different positioning; an angle that departs from it on purpose is
+labeled as the challenger. Every roadmap phase, the last included, names what
+ships and what it depends on.
 
 ## Marketing as investing - the north-star framing
 
@@ -133,9 +147,9 @@ If the user already has a separately scored audit, ingest those scores directly 
 
 ## Cross-references - skills this plan integrates with
 
-1. **`stacks-marketing-ideas`** - 139 proven marketing tactics. Section 12 of the plan cross-references every one to AARRR + client status. Detail in `references/idea-cross-reference.md`.
-2. **`stacks-marketing-product-marketing`** - Sets up the foundational `.agents/product-marketing.md` context file (positioning, ICP, voice). Read this first; Section 2 (Strategic frame) builds on it.
-3. **AARRR-stage-specific skills** - `stacks-marketing-onboarding`, `stacks-marketing-signup`, `stacks-marketing-emails`, `stacks-marketing-referrals`, `stacks-marketing-pricing`, etc. The "Marketing operations stack" (Section 11) maps these to AARRR stages.
+1. **`marketing-ideas`** - 139 proven marketing tactics. Section 12 of the plan cross-references every one to AARRR + client status. Detail in `references/idea-cross-reference.md`.
+2. **`product-marketing`** - Sets up the foundational `.agents/product-marketing.md` context file (positioning, ICP, voice). Read this first; Section 2 (Strategic frame) builds on it.
+3. **AARRR-stage-specific skills** - `onboarding`, `signup`, `emails`, `referrals`, `pricing`, etc. The "Marketing operations stack" (Section 11) maps these to AARRR stages.
 
 The plan is **opinionated about which skills serve which stages.** Full mapping in `references/ops-stack-mapping.md`.
 
@@ -152,10 +166,10 @@ Full mapping in `references/ops-stack-mapping.md`.
 Every plan must include explicit "what changes when funding closes / when budget unlocks" reasoning. This makes the plan investor-friendly (founders mid-raise see what they're buying) and operationally honest (we're not pretending the team can spend $50K/mo on paid before the round closes).
 
 Standard tiers in `references/funding-stage-unlocks.md`:
-- **Pre-seed / bootstrapped** - $0-$2K/mo total marketing spend; organic only
-- **Seed close** - $5-$15K/mo paid test budget; first marketing hire
-- **Seed deployment** - $20-$50K/mo paid; second marketing hire
-- **Series A** - $50-$150K/mo paid; performance + content + designer; international consideration
+- **Pre-seed / bootstrapped** - $0 - $2K/mo total marketing spend; organic only
+- **Seed close** - $5 - $15K/mo paid test budget; first marketing hire
+- **Seed deployment** - $20 - $50K/mo paid; second marketing hire
+- **Series A** - $50 - $150K/mo paid; performance + content + designer; international consideration
 - **Series B+** - $150K+/mo paid; brand campaigns; PR firm; full-stack marketing org
 
 Use these as anchors. Adjust for category (consumer apps and ecommerce can spend more; deep-tech B2B may spend less).
@@ -175,7 +189,7 @@ For VC-backed Series A+ clients, anchor the 12-month outlook against the **3-3-2
 
 Pitch decks show hockey sticks. Real growth is a series of S-curves with plateaus between them. Full framework in `references/growth-patterns.md`. Key implications for the plan:
 
-- **Phase identification** - $0-10K ARR (grueling), $10K-100K (treacherous middle), $100K-1M (acceleration). Section 3 names the current phase; Section 10 sequences the next.
+- **Phase identification** - $0-10K ARR (grueling), $10K - 100K (treacherous middle), $100K - 1M (acceleration). Section 3 names the current phase; Section 10 sequences the next.
 - **Linear vs step-function** - most healthy SaaS growth is linear (predictable additions per month) punctuated by step-functions (enterprise tier launch, new segment, channel breakthrough). The plan should describe both honestly - not promise exponential.
 - **S-curve layering** - Channel × Product × Market. Start the next S-curve while the current one is still growing. Riding any single S-curve to its ceiling before investing in the next produces multi-month plateaus.
 - **70/20/10 resource allocation** - split the plan's effort/budget across current (70%), next (20%), and experimental (10%) initiatives so the next S-curve is always funded before the current one plateaus.
@@ -185,7 +199,7 @@ Pitch decks show hockey sticks. Real growth is a series of S-curves with plateau
 
 Strategy lives in-house. Execution can - and often should - be outsourced. Full framework in `references/team-and-agency-model.md`. Three implications for every plan:
 
-1. **First hire is a strategist, not a tactician.**Look for a**π-shaped marketer** (two deep skill sets) - common high-leverage combos: Product Marketing + Growth Marketing, Product Marketing + Content Marketing, Growth Marketing + Content Marketing.
+1. **First hire is a strategist, not a tactician.** Look for a **π-shaped marketer** (two deep skill sets) - common high-leverage combos: Product Marketing + Growth Marketing, Product Marketing + Content Marketing, Growth Marketing + Content Marketing.
 2. **Title conservatively.** First marketing hire is almost always Manager or Lead, not VP or CMO. Inflated titles paint the org into a corner when you scale.
 3. **Use contractors and small niche agencies for execution.** Most pre-Series-A companies should rely on individual contractors for nearly all outsourced work; deepen agency relationships as the company moves into Growth Stage and Scale Stage.
 
@@ -198,7 +212,7 @@ A generic plan is a failed plan. Every plan must explicitly customize for:
 3. **Team composition and surface area** - every person who touches marketing, with what they own. Identify whether the strategic owner (if there is one) is π-shaped, T-shaped, or tactical-only.
 4. **What the client is currently doing** - by channel, with status (working / not / TBD).
 5. **What they've already done that should be acknowledged** - past launches, PR moments, content, partnerships. Don't write a plan that ignores work they're proud of.
-6. **Phase of SaaS growth** - $0-10K ARR / $10K-100K / $100K-1M / $1M+. Each phase has its own binding constraint.
+6. **Phase of SaaS growth** - $0-10K ARR / $10K - 100K / $100K - 1M / $1M+. Each phase has its own binding constraint.
 7. **Future funding milestones** - when the next round closes, what budget tier that unlocks, and which capability comes online (first hire, paid channels, agency relationship).
 8. **The marketing skills mapped to specific moves** - every move in the AARRR sections names the skill that executes it.
 9. **The API/MCP/tool connections that enable execution** - every move names the tooling that makes it doable without hiring.
@@ -240,6 +254,27 @@ What separates a good plan from a generic one:
 - Padding the plan with skills/ideas the client doesn't actually need
 - Not acknowledging work the team has already done
 
+**Check and fix before delivering.** After the Phase 3 verification pass, check the compiled draft against every signal and failure mode above, one by one. Copy this into your reply and mark each line:
+
+```
+Quality bar
+- [ ] Every move names its AARRR stage (fix in §4-8)
+- [ ] Recommendations use the client's real budget, team, and channels (fix in §3 and the section that drifted)
+- [ ] 90-day roadmap has an owner on every action (fix in §9)
+- [ ] Funding-stage changes are explained (fix in §10-11)
+- [ ] Ops stack names skills and tools per move (fix in §11)
+- [ ] Idea bank includes skipped ideas with rationale (fix in §12)
+- [ ] Exec summary stands alone (fix in §1)
+- [ ] Open decisions are explicit, including CAC and churn if unknown (fix in §13)
+- [ ] Moves are sequenced, sized to the current team, and specific (fix in §4-9)
+- [ ] No paid budget before the round closes (fix in §8-10)
+- [ ] Brand voice holds in every section (fix against §2)
+- [ ] No padding: every skill and idea serves this client (fix in §11-12)
+- [ ] Past work is acknowledged (fix in §3)
+```
+
+When an item fails, go back to the section named in parentheses, revise it, update `final_plan.md`, and check that item again, plus any section that cites the one you changed. Deliver only when every item passes, or list the ones that can't pass yet (missing client data, for example) as open decisions in §13.
+
 ## Output format
 
 The final deliverable is a single markdown file: `~/marketing-plans/{client-slug}/final_plan.md`.
@@ -266,16 +301,16 @@ The full schema for `progress.md` and the resumption decision tree live in `refe
 
 ## Related skills
 
-- **`stacks-marketing-product-marketing`** - Run first. Captures positioning, ICP, voice in `.agents/product-marketing.md` so every section of the plan references the same foundation.
-- **`stacks-marketing-ideas`** - Source of the 139 tactics in Section 12.
-- **`stacks-marketing-customer-research`** - Deepens the ICP and voice-of-customer inputs that feed Section 2 (Strategic frame).
-- **`stacks-marketing-onboarding`** - Deep work on Section 5 (Activation).
-- **`stacks-marketing-emails`** - Deep work on Section 6 (Retention) + onboarding emails in Section 5.
-- **`stacks-marketing-referrals`** - Deep work on Section 7 (Referral).
-- **`stacks-marketing-pricing`** - Deep work on Section 8 (Revenue).
-- **`stacks-marketing-seo-audit`**/**`stacks-marketing-ai-seo`**/**`stacks-marketing-programmatic-seo`** - Deep work on the SEO portion of Section 4 (Acquisition).
-- **`stacks-marketing-ads`**/**`stacks-marketing-ad-creative`** - Deep work on the paid portion of Section 4 once budget unlocks.
-- **`stacks-marketing-launch`** - Deep work on launch moments inside Section 4 / Section 9.
+- **`product-marketing`** - Run first. Captures positioning, ICP, voice in `.agents/product-marketing.md` so every section of the plan references the same foundation.
+- **`marketing-ideas`** - Source of the 139 tactics in Section 12.
+- **`customer-research`** - Deepens the ICP and voice-of-customer inputs that feed Section 2 (Strategic frame).
+- **`onboarding`** - Deep work on Section 5 (Activation).
+- **`emails`** - Deep work on Section 6 (Retention) + onboarding emails in Section 5.
+- **`referrals`** - Deep work on Section 7 (Referral).
+- **`pricing`** - Deep work on Section 8 (Revenue).
+- **`seo-audit`** / **`ai-seo`** / **`programmatic-seo`** - Deep work on the SEO portion of Section 4 (Acquisition).
+- **`ads`** / **`ad-creative`** - Deep work on the paid portion of Section 4 once budget unlocks.
+- **`launch`** - Deep work on launch moments inside Section 4 / Section 9.
 
 ## Task-specific questions (used during INIT)
 
@@ -292,7 +327,7 @@ The full intake questionnaire lives in `references/methodology.md`. The most imp
 9. **The most important thing to fix this quarter** - founder's read.
 10. **The most important thing to ignore this quarter** - what looks important but isn't.
 
-## How exhaustive should the plan be
+## How exhaustive should the plan be?
 
 Default to comprehensive. Founders share a plan with their team and investors; brevity here is false economy. A 10,000-word plan with the right structure is more useful than a 3,000-word plan that misses the ops stack or the idea bank.
 

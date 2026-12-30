@@ -1,6 +1,6 @@
 ---
 name: stacks-config
-description: Use when working with Stacks configuration, asynchronous overrides, driver capability evidence, framework feature gates, package resource discovery, or request context. Covers @stacksjs/config and the config/ directory.
+description: Use for config/*.ts, async overrides, driver capabilities, feature gates, compliance profiles.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -26,6 +26,42 @@ scalar setting. Destructuring before readiness can capture a default forever.
 The readiness promise and override storage are shared across installed copies.
 Compiled server builds have a separate minimal env config and may deliberately
 set `SKIP_CONFIG_LOADING=true`; see `stacks-server`.
+
+A compiled app has no `config/` beside it, and the loader's `import()` of a
+computed path is one the bundler cannot follow. Its entry hands the loader
+static loaders instead, before anything imports config:
+`registerBundledConfig({ app: () => import('/abs/config/app.ts') })` from the
+dependency-free `@stacksjs/config/sources` (it throws once config has loaded).
+`USER_CONFIG_FILES` / `userConfigFileNames()` list the files the loader reads.
+`settledConfigSource()` says what was loaded: `bundled`, `files` under a root,
+or `skipped`, the files that loaded and those that threw.
+`describeConfigSource()` turns that into one log line.
+
+## App config namespaces
+
+Every `config/<name>.ts` that is not a framework file (`USER_CONFIG_FILES`) or
+a tool's (`TOOL_CONFIG_FILES`: lint, code-style, env, mobile, desktop,
+health, ...) loads as `config.<name>` after the framework files, in file and
+bundled mode alike (`appConfigFileNames()` classifies; the desktop build
+compiles them in). Type it by augmenting `ConfigNamespaces`, never
+`StacksOptions` (the framework defaults are a complete `StacksOptions`):
+
+~~~ts
+// config/fleet.ts
+declare module '@stacksjs/types' {
+  interface ConfigNamespaces { fleet: FleetConfig }
+}
+export const validate: ConfigValidator<FleetConfig> = fleet => fleet.engine ? undefined : 'engine is required'
+export default { engine: 'typesense' } satisfies FleetConfig
+~~~
+
+The name must be an identifier (`my-fleet.ts` is skipped with a warning
+suggesting `myFleet.ts`, and is not loaded); a framework key (`featureFlags.ts`) or `then` / an
+`Object.prototype` name is refused and never shadows anything. Refusals and a
+config file's optional `validate(section)` export (any loaded file, framework
+ones included) join the boot validation issues; `SKIP_CONFIG_VALIDATION=true`
+downgrades refusals to warnings. `ConfigSource.app` and
+`describeConfigSource()` name the loaded namespaces.
 
 Individual exports (app, auth, database, queue, filesystems and others) are also
 available. Use the matching `satisfies ...Config` type or define helper.
@@ -58,7 +94,7 @@ option. Read `validators.ts` before treating it as a complete schema validator.
 
 `feature(name)` reads a bundle's `config/<name>.ts`. Explicit runtime
 enableFeature/disableFeature overrides win, then config enabled and its optional
-env allowlist, then framework fallback (dashboard is on when config is absent).
+env allowlist, then framework fallback (every bundle is off when config is absent).
 resetFeature removes a runtime override; listFeatures snapshots the known set.
 
 Use `buddy features` and the bundle's install/uninstall commands to inspect
@@ -71,6 +107,19 @@ Application config flags augment AppFeatureFlags. Runtime targeting,
 experiments and persisted user flags belong to the separate native
 `@stacksjs/feature-flags` package. Read its exports/config before using it;
 `feature()` is not an A/B allocation API.
+
+## Compliance profile
+
+`config/compliance.ts` sets `profile: false | 'soc2' | 'hipaa' | 'gdpr'` (default
+`false`, stacksjs/stacks#3599). A package reads any setting a profile can
+supply through `complianceDefault(key, explicit, fallback)` from
+`@stacksjs/config`: an explicit app setting wins (`false` and `0` included),
+an unset one takes the profile's value, and with no profile it returns
+`fallback`, today's behaviour. `'hipaa'` and `'gdpr'` include every key `'soc2'` sets.
+`complianceProfile()` throws on an unknown name instead of reading it as no
+profile, and `validateConfig` reports it. To add a setting, add the key to
+`ComplianceDefaults` and a value to each profile in
+`core/config/src/compliance.ts`, then read it through `complianceDefault`.
 
 ## Native resource discovery
 
@@ -87,7 +136,10 @@ Default view selection uses `resolveViewPatterns` and the exported bundle
 metadata. Request-local configuration context lives in `request-context.ts`:
 `useRequestEvent()` reads the scoped request snapshot, while entrypoints
 install scopes. Request context must be established per request; globals or
-cached snapshots cannot represent concurrent users.
+cached snapshots cannot represent concurrent users. A custom view server calls
+`enterRequestScope(request)` as the first statement of stx's `onRequest` hook:
+after an `await` it reaches no script. `runWithViewRequestScopes()` in
+`@stacksjs/server` wraps a render with that request's cache and feature flags.
 
 ## Configuration paths
 
@@ -108,10 +160,25 @@ Use `stacks-env` for validated/coerced environment variables, encrypted files
 and shared-box tenant isolation. Config files hold expressions referencing env;
 editing a nested live object is not the same as persisting that source file.
 
+## Gotchas
+
+- **`@stacksjs/config` is a Proxy over `defaults` and `overrides`:** never capture `const s = config.services` and mutate it in place (once `overridesReady` resolves, reads flip to `overrides[key]` and ignore mutations on the captured default object). In tests, `await overridesReady` in `beforeAll` and assign (`config.services = { ...config.services, ... }`). Assigning `{}` reads as unset and falls back to defaults.
+- **Config sections overlay framework defaults** rather than discarding omitted sibling keys.
+- Fresh `--minimal` apps omit optional `config/*.ts` files and fall back to framework defaults; run `buddy config:publish <name>` to materialize an app-safe copy before customizing.
+- `config/code-style.ts` replaced `config/lint.ts` (see `stacks-lint`).
+- `complianceProfile()` throws on unknown profile names instead of treating them as unset; explicit app settings (`false` and `0` included) override `complianceDefault(...)`.
+- Never cache `useRequestEvent()` or request-scoped config snapshots in module globals; they belong strictly to the active request scope.
+- Editing a live `config.*` object at runtime does not persist changes back to `config/*.ts`.
+
 ## Sources and verification
 
 Public contract: `storage/framework/core/config/src/index.ts`,
-`config.ts`, `overrides.ts`, `capabilities.ts`,
+`config.ts`, `overrides.ts`, `sources.ts`, `capabilities.ts`,
 `features.ts`, `discovered-resources.ts` and `request-context.ts`.
 Retained tests are under `core/config/tests/`; driver readiness also has
 `core/search-engine/tests/early-proxy.test.ts`.
+
+## Related Skills
+
+- `stacks-configuration` - `bunfig.toml` preload order, `tsconfig`/`tsgo` chain, and project bootstrap.
+- `stacks-settings` - mutable runtime application settings (`@stacksjs/settings`) with validation, AES-GCM encryption, caching, tenant scoping, and audit events.

@@ -54,20 +54,38 @@ export interface JobShowResponse {
   job: DashboardJob | null
 }
 
-export async function fetchJobs(filters: JobListFilters = {}): Promise<JobListResponse> {
+function validJobReference(job: DashboardJob): boolean {
+  return (job?.source === 'job' || job?.source === 'failed')
+    && typeof job.recordId === 'string' && Number.isSafeInteger(Number(job.recordId))
+    && /^[1-9]\d*$/.test(job.recordId)
+    && job.id === `${job.source}-${job.recordId}`
+}
+
+function jobListQuery(filters: JobListFilters): URLSearchParams {
   const query = new URLSearchParams()
-  if (filters.page)
-    query.set('page', String(filters.page))
-  if (filters.perPage)
-    query.set('per_page', String(filters.perPage))
+  const page = Math.trunc(filters.page ?? 0)
+  const perPage = Math.trunc(filters.perPage ?? 0)
+  if (Number.isSafeInteger(page) && page > 0)
+    query.set('page', String(page))
+  if (Number.isSafeInteger(perPage) && perPage > 0)
+    query.set('per_page', String(Math.min(200, perPage)))
   if (filters.queue && filters.queue !== 'all')
     query.set('queue', filters.queue)
   if (filters.status && filters.status !== 'all')
     query.set('status', filters.status)
   if (filters.search)
     query.set('search', filters.search)
+  return query
+}
+
+export async function fetchJobs(filters: JobListFilters | URLSearchParams = {}, signal?: AbortSignal): Promise<JobListResponse> {
+  const query = filters instanceof URLSearchParams ? filters : jobListQuery(filters)
   const suffix = query.size > 0 ? `?${query.toString()}` : ''
-  return await dashboardApi<JobListResponse>(`/api/dashboard/jobs${suffix}`)
+  const result = await dashboardApi<JobListResponse>(`/api/dashboard/jobs${suffix}`, { signal })
+  if (!Array.isArray(result?.data) || !result.data.every(validJobReference)
+    || !Number.isSafeInteger(result.total) || result.total < 0)
+    throw new Error('Invalid job history response.')
+  return result
 }
 
 export async function fetchJobStats(): Promise<JobStatsResponse> {
@@ -75,7 +93,11 @@ export async function fetchJobStats(): Promise<JobStatsResponse> {
 }
 
 export async function fetchJob(id: string): Promise<JobShowResponse> {
-  return await dashboardApi<JobShowResponse>(`/api/dashboard/jobs/${encodeURIComponent(id)}`)
+  const result = await dashboardApi<JobShowResponse>(`/api/dashboard/jobs/${encodeURIComponent(id)}`)
+  const job = result?.job
+  if (job !== null && (!validJobReference(job) || (id !== job.id && id !== job.recordId)))
+    throw new Error('Invalid job detail response.')
+  return result
 }
 
 export async function retryJob(id: string): Promise<{ success: boolean, message: string }> {
@@ -99,26 +121,41 @@ export function useJobs() {
   const isLoading = ref(false)
   const error = ref<string | null>(null)
 
+  let activeFilters: JobListFilters = {}
+  let pending: AbortController | undefined
+
   async function loadJobs(filters: JobListFilters = {}) {
+    activeFilters = { ...filters }
+    pending?.abort()
+    const request = new AbortController()
+    pending = request
     isLoading.value = true
     error.value = null
     try {
-      const result = await fetchJobs(filters)
+      const result = await fetchJobs(filters, request.signal)
+      if (request.signal.aborted)
+        return
       jobs.value = result.data
       totalJobs.value = result.total
     }
     catch {
-      error.value = 'Failed to load job history.'
+      if (!request.signal.aborted)
+        error.value = 'Failed to load job history.'
     }
     finally {
-      isLoading.value = false
+      if (pending === request) {
+        pending = undefined
+        isLoading.value = false
+      }
     }
   }
 
   async function retryOneJob(id: string) {
     try {
-      await retryJob(id)
-      await loadJobs()
+      const result = await retryJob(id)
+      if (result?.success !== true)
+        throw new Error(result?.message)
+      await loadJobs(activeFilters)
     }
     catch {
       error.value = `Failed to retry job ${id}.`
@@ -127,8 +164,10 @@ export function useJobs() {
 
   async function retryAllFailedJobs() {
     try {
-      await retryFailedJobs()
-      await loadJobs()
+      const result = await retryFailedJobs()
+      if (result?.success !== true)
+        throw new Error(result?.message)
+      await loadJobs(activeFilters)
     }
     catch {
       error.value = 'Failed to retry failed jobs.'

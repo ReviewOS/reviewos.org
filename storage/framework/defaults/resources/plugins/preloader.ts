@@ -18,7 +18,20 @@
  * syntax-highlighter worker broke. `reportError` from `@stacksjs/validation`
  * was overwriting the web `reportError` the same way.
  */
-const HOST_GLOBALS: ReadonlySet<string> = new Set(Object.getOwnPropertyNames(globalThis))
+const PLATFORM_GLOBALS_SYMBOL = Symbol.for('stacks.platformGlobals')
+const HOST_GLOBALS: ReadonlySet<string> = (() => {
+  const existing = (globalThis as Record<PropertyKey, unknown>)[PLATFORM_GLOBALS_SYMBOL]
+  const snapshot = existing instanceof Set ? existing as Set<string> : new Set(Object.getOwnPropertyNames(globalThis))
+  // A job can import the ORM before the preloader. As in server/src/imports,
+  // exclude only models the ORM installed, leaving host-owned names protected.
+  const ormAdded = (globalThis as Record<PropertyKey, unknown>)[Symbol.for('stacks.ormModelGlobals')]
+  if (ormAdded instanceof Set) {
+    for (const name of ormAdded)
+      snapshot.delete(name)
+  }
+  ;(globalThis as Record<PropertyKey, unknown>)[PLATFORM_GLOBALS_SYMBOL] = snapshot
+  return snapshot
+})()
 
 /**
  * Names never auto-imported onto globalThis, even when the runtime does not
@@ -96,6 +109,11 @@ const entrypoint = (process.argv[1] ?? '').replaceAll('\\', '/')
 const repositoryAction = '(?:release|bump|generate/lib-entries)\\.[jt]s'
 const isRepositoryAction = new RegExp(`(?:^|/)storage/framework/core/actions/src/${repositoryAction}$`).test(entrypoint)
   || new RegExp(`(?:^|/)(?:node_modules|pantry)/@stacksjs/actions/(?:src|dist(?:/src)?)/${repositoryAction}$`).test(entrypoint)
+// Generated webview desktop dev entrypoints (`buddy dev:desktop`) register
+// bundled config via `runWebviewApp()` before `@stacksjs/config` may load
+// (stacksjs/stacks#3766). Skip eager auto-imports so direct invocations and
+// Craft relaunches cannot import `@stacksjs/config` ahead of line 1.
+const isWebviewDevEntry = /(?:^|\/)\.build\/dev-entry\.ts$/.test(entrypoint)
 
 /**
  * A `buddy` installed once for the whole machine, started in this project.
@@ -248,52 +266,74 @@ if (!isRepl && !isPostinstall && !isPassingThrough) {
  * to 40 seconds, so the guard turned a hang into a crawl and the preloader test
  * kept timing out, intermittently, depending on how loaded the runner was.
  *
- * Locating the `node_modules/@stacksjs` directory once and then asking
- * `existsSync` per package is the same question answered with stat calls:
- * microseconds, and it never touches the global cache. The walk is memoised
- * because the answer cannot change within a process.
+ * Locating every ancestor `node_modules/@stacksjs` directory once and then
+ * asking `existsSync` per package is the same question answered with stat
+ * calls: microseconds, and it never touches the global cache. Collecting ALL
+ * ancestor scope directories (instead of stopping at the first) matches
+ * Node/Bun's `node_modules` walk: if a dependency is nested under
+ * `node_modules/@stacksjs/defaults/node_modules/@stacksjs/`, stopping at that
+ * first directory would skip every hoisted framework package in the project's
+ * own `node_modules/@stacksjs/` (stacksjs/stacks#3740). The default walk is
+ * memoised because the answer cannot change within a process.
  *
- * Accepted: a package present in this project's `@stacksjs` scope directory,
- * which covers a real install and a vendored checkout alike (the framework's
- * own core packages are symlinked into it). Anchored on `import.meta.dir`
- * rather than the cwd, so running a command from a subdirectory does not change
- * what loads.
+ * Accepted: a package present in any ancestor `@stacksjs` scope directory,
+ * which covers a real install, nested dependencies, monorepo hoisting and a
+ * vendored checkout alike (the framework's own core packages are symlinked
+ * into it). Anchored on `import.meta.dir` rather than the cwd, so running a
+ * command from a subdirectory does not change what loads.
  */
-let stacksScopeDir: string | null | undefined
+let stacksScopeDirs: readonly string[] | undefined
 
-async function findStacksScopeDir(): Promise<string | null> {
-  if (stacksScopeDir !== undefined)
-    return stacksScopeDir
+export async function findStacksScopeDirs(startDir: string = import.meta.dir): Promise<readonly string[]> {
+  if (startDir === import.meta.dir && stacksScopeDirs !== undefined)
+    return stacksScopeDirs
 
   const { existsSync } = await import('node:fs')
   const { dirname, join } = await import('node:path')
 
-  let dir = import.meta.dir
+  const dirs: string[] = []
+  let dir = startDir
   for (;;) {
     const candidate = join(dir, 'node_modules', '@stacksjs')
-    if (existsSync(candidate)) {
-      stacksScopeDir = candidate
-      return candidate
-    }
+    if (existsSync(candidate))
+      dirs.push(candidate)
     const parent = dirname(dir)
     if (parent === dir)
       break
     dir = parent
   }
 
-  stacksScopeDir = null
-  return null
+  if (startDir === import.meta.dir)
+    stacksScopeDirs = dirs
+  return dirs
 }
 
-async function belongsToThisProject(specifier: string): Promise<boolean> {
-  const scopeDir = await findStacksScopeDir()
-  if (!scopeDir)
+export async function belongsToThisProject(specifier: string, startDir?: string): Promise<boolean> {
+  if (!specifier.startsWith('@stacksjs/'))
+    return false
+
+  const scopeDirs = await findStacksScopeDirs(startDir)
+  if (scopeDirs.length === 0)
     return false
 
   const { existsSync } = await import('node:fs')
   const { join } = await import('node:path')
 
-  return existsSync(join(scopeDir, specifier.slice('@stacksjs/'.length)))
+  const pkgName = specifier.slice('@stacksjs/'.length)
+  return scopeDirs.some(scopeDir => existsSync(join(scopeDir, pkgName)))
+}
+
+function isPreloaderDebugEnabled(): boolean {
+  const flag = process.env.STACKS_PRELOADER_DEBUG
+  if (flag === '1' || flag === 'true')
+    return true
+  const debug = process.env.DEBUG
+  if (!debug)
+    return false
+  return debug.split(',').some((token) => {
+    const t = token.trim()
+    return t === '*' || t === 'stacks:*' || t === 'stacks:preloader'
+  })
 }
 
 // Auto-import ALL Stacks framework modules into globalThis
@@ -342,12 +382,18 @@ export async function loadAutoImports() {
     '@stacksjs/browser',
   ]
 
+  const debugPreloader = isPreloaderDebugEnabled()
   for (const pkg of stacksPackages) {
     // See `belongsToThisProject`. Skipping is what the `catch` below always
     // meant to do; it just never got the chance for a specifier that resolves
     // to a stale copy instead of failing.
-    if (!(await belongsToThisProject(pkg)))
+    if (!(await belongsToThisProject(pkg))) {
+      if (debugPreloader) {
+        const scopeDirs = await findStacksScopeDirs()
+        console.error(`[stacks:preloader] skipping ${pkg}: not found in ancestor scope dirs (${scopeDirs.length ? scopeDirs.join(', ') : 'none'})`)
+      }
       continue
+    }
 
     try {
       const module = await import(pkg)
@@ -359,7 +405,9 @@ export async function loadAutoImports() {
         }
       }
     }
-    catch {
+    catch (error) {
+      if (debugPreloader)
+        console.error(`[stacks:preloader] failed to import ${pkg}:`, error)
       // Package might not exist or not be built yet
     }
   }
@@ -504,7 +552,7 @@ export async function loadAutoImports() {
 // and reads the cached package-discovery manifest, while the frontend/docs
 // servers never touch models — so the preloader's eager ~800ms auto-import +
 // discoverPackages pass is redundant work on the critical boot path. Skip it.
-const skipAutoImports = skipPreloader || process.env.STACKS_DEV_SERVER === '1' || (args.length > 0 && ['--version', '-v', 'version', '--help', '-h', 'help'].includes(args[0]))
+const skipAutoImports = skipPreloader || isWebviewDevEntry || process.env.STACKS_DEV_SERVER === '1' || (args.length > 0 && ['--version', '-v', 'version', '--help', '-h', 'help'].includes(args[0]))
 if (!skipAutoImports) {
   await loadAutoImports()
 
@@ -515,8 +563,14 @@ if (!skipAutoImports) {
       const { discoverPackages } = await import(actionsPackage)
       await discoverPackages()
     }
-    catch {
+    catch (error) {
+      if (isPreloaderDebugEnabled())
+        console.error('[stacks:preloader] package discovery failed:', error)
       // Discovery may fail during early bootstrap — not critical
     }
+  }
+  else if (isPreloaderDebugEnabled()) {
+    const scopeDirs = await findStacksScopeDirs()
+    console.error(`[stacks:preloader] skipping ${actionsPackage} discovery: not found in ancestor scope dirs (${scopeDirs.length ? scopeDirs.join(', ') : 'none'})`)
   }
 }

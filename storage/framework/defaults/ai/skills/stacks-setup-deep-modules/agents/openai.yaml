@@ -1,0 +1,5 @@
+interface:
+  display_name: "Stacks Setup Deep Modules"
+  short_description: "Configure and prove public-entrypoint, test-fixture."
+policy:
+  allow_implicit_invocation: false

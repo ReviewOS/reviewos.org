@@ -1,13 +1,23 @@
+@import('../UI/Button', '../UI/Select', '../UI/ErrorBanner')
 <script client>
 import type { DashboardJob, JobListResponse } from '../../../../functions/jobs'
-import { dashboardApi } from '../../../../functions/dashboard-api'
 import { useServerList } from '../../../../functions/dashboard-list'
-import { retryJob } from '../../../../functions/jobs'
+import { fetchJobs, retryJob } from '../../../../functions/jobs'
 import { pushToast } from '../../../../functions/toasts'
 
 const queues = state<string[]>([])
 const selectedQueue = state('all')
 const selectedStatus = state('all')
+const queueOptions = derived(() => [
+  { value: 'all', label: 'All queues' },
+  ...queues().map(queue => ({ value: queue, label: queue })),
+])
+const statusOptions = [
+  { value: 'all', label: 'All statuses' },
+  { value: 'queued', label: 'Queued' },
+  { value: 'processing', label: 'Processing' },
+  { value: 'failed', label: 'Failed' },
+]
 
 // The server searches, filters and pages across the waiting and failed jobs
 // (stacksjs/stacks#3201); useServerList keeps the request order, paging and
@@ -25,8 +35,8 @@ const {
   load,
   changePage,
 } = useServerList<DashboardJob>({
-  fetch: async (query) => {
-    const data = await dashboardApi<JobListResponse>(`/api/dashboard/jobs?${query}`)
+  fetch: async (query, signal) => {
+    const data = await fetchJobs(query, signal)
     return { ...data, records: data.data }
   },
   filters: () => ({ queue: selectedQueue(), status: selectedStatus() }),
@@ -60,8 +70,13 @@ function nextPage(): void {
     changePage(currentPage() + 1)
 }
 
+const retryingJobId = state<string | null>(null)
+
 async function handleRetry(id: string | CustomEvent<string>): Promise<void> {
   const jobId = typeof id === 'string' ? id : id.detail
+  if (!jobId || retryingJobId() !== null)
+    return
+  retryingJobId.set(jobId)
   try {
     const result = await retryJob(jobId)
     if (!result.success)
@@ -72,6 +87,9 @@ async function handleRetry(id: string | CustomEvent<string>): Promise<void> {
   catch (error) {
     pushToast('error', 'Could not retry job', { detail: String(error) })
   }
+  finally {
+    retryingJobId.set(null)
+  }
 }
 
 onMount(() => {
@@ -80,7 +98,7 @@ onMount(() => {
 </script>
 
 <div class="flex flex-col gap-6">
-  <header>
+  <header data-dashboard-page-heading>
     <h1 class="font-bold text-2xl text-gray-900 dark:text-white">Job History</h1>
     <p class="mt-1 text-gray-500 text-sm dark:text-neutral-400">Search active and failed jobs recorded by the configured queue.</p>
   </header>
@@ -89,13 +107,13 @@ onMount(() => {
     <div>
       <SearchFilter v-model:searchValue="searchQuery" placeholder="Search job names" ariaLabel="Search jobs" class="w-full" />
     </div>
-    <Select v-model:value="selectedQueue" ariaLabel="Queue" placeholder="" :options="[{ value: 'all', label: 'All queues' }, ...queues().map(queue => ({ value: queue, label: queue }))]" />
-    <Select v-model:value="selectedStatus" ariaLabel="Status" placeholder="" :options="[{ value: 'all', label: 'All statuses' }, { value: 'queued', label: 'Queued' }, { value: 'processing', label: 'Processing' }, { value: 'failed', label: 'Failed' }]" />
+    <Select v-model:value="selectedQueue" ariaLabel="Queue" placeholder="" :options="queueOptions()" />
+    <Select v-model:value="selectedStatus" ariaLabel="Status" placeholder="" :options="statusOptions" />
   </div>
 
-  <div :if="loadError()" class="p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ loadError() }}</div>
+  <ErrorBanner :message="loadError()" :loading="isLoading()" @retry="load" />
 
-  <JobTable :jobs="jobs" :loading="isLoading" emptyTitle="No jobs match these filters" @retry="handleRetry" />
+  <JobTable :if="!loadError() || jobs().length > 0" :jobs="jobs" :loading="isLoading" emptyTitle="No jobs match these filters" @retry="handleRetry" />
 
   <div class="flex items-center justify-between">
     <p class="text-gray-500 text-sm dark:text-neutral-400">Showing {{ rangeStart() }} to {{ rangeEnd() }} of {{ total() }}</p>

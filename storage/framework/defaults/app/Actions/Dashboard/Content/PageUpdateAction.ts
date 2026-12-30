@@ -1,6 +1,4 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
-import { db } from '@stacksjs/database/runtime'
 import { transaction } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
 import { dashboardOperationalError } from '../dashboard-response'
@@ -11,7 +9,8 @@ export default new Action({
   name: 'PageUpdateAction',
   description: 'Updates a CMS page from the dashboard.',
   method: 'PATCH',
-  async handle(request: RequestInstance) {
+  model: 'Page',
+  async handle(request) {
     const id = rowId(request)
 
     if (!id)
@@ -23,8 +22,7 @@ export default new Action({
       return response.json({ message: input.message }, 422)
 
     try {
-      const page = await transaction(async (rawTrx) => {
-        const trx = rawTrx as unknown as typeof db
+      const page = await transaction(async (trx) => {
         if (!await rowExists('pages', id, trx))
           return null
 
@@ -33,16 +31,16 @@ export default new Action({
           .select(['published_at'])
           .where('id', '=', id)
           .executeTakeFirst()
-        const published = parsePublished(request.get('published'))
+        const published = request.get('published')
 
         await trx
           .updateTable('pages')
           .set({
             title: input.data.title,
-            template: input.data.template,
-            published_at: published ? current?.published_at || timestamp() : null,
+            ...(request.get('template') === undefined ? {} : { template: input.data.template }),
+            ...(published === undefined ? {} : { published_at: parsePublished(published) ? current?.published_at || timestamp() : null }),
             updated_at: timestamp(),
-          } as any)
+          })
           .where('id', '=', id)
           .execute()
 

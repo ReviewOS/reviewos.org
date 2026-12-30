@@ -1,6 +1,6 @@
 ---
 name: stacks-analytics
-description: Use when adding analytics to a Stacks application - configuring Fathom, Plausible, Google Analytics or self-hosted analytics, generating tracking scripts, privacy-friendly analytics setup, or the analytics configuration. Covers @stacksjs/analytics and config/analytics.ts.
+description: Use for web/product analytics - Fathom, Plausible, GA, self-hosted tracking scripts.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -38,9 +38,25 @@ and so does a selected third-party driver missing its config (the message names
 the exact key to set). An app with no `driver` defaults to AnalyticsHQ. It emits
 nothing until `drivers.analyticshq.siteId` is set.
 
-Nothing injects the script for you - a framework that silently posted pageviews
-to a third party would be the wrong default. Render it yourself in the layout
-that should carry it.
+By default nothing injects the script - a framework that silently posted
+pageviews to a third party would be the wrong default. Render it yourself in the
+layout that should carry it, or opt in with `injectHead: true` in
+`config/analytics.ts`: `buddy dev` and `buddy serve` then put the tag before
+`</head>` on every full HTML page. `enabled` and `environments` still apply,
+paths in `injectHeadExcept` (default `['/dashboard/**']`) get none, and a page
+that already loads the script keeps its one tag and logs a warning.
+
+With a page Content-Security-Policy on (`server.security.csp`), the injected tag
+passes it without any `directives` of your own: on the paths that get the tag,
+the servers add the script's origin to `script-src` (an inline tag, as Google
+Analytics' bootstrap and the self-hosted tracker are, by its `'sha256-...'`
+hash) and the origin the tracker reports to to `connect-src`.
+`analyticsCspSources(config)` returns that list. It is sources, not a nonce, so
+the page stays cacheable. Two cases are still yours: a tag you render in a
+layout with `injectHead` off (list its origins in `csp.directives`), and a
+`script-src` that uses `'strict-dynamic'`, where browsers ignore origins (turn
+on `csp.stampHtmlNonces`, which nonces the injected tag with the rest). A
+directive you set to `'none'` stays `'none'`, and boot logs what it blocks.
 
 ## Drivers
 
@@ -159,6 +175,9 @@ Separate from the drivers, and no script at all: `capturePageviews: true` has th
 stx servers record page GETs into `analytics_events`, which is what feeds the
 native `/analytics/pages`, `/referrers` and `/devices` dashboards.
 
+The scheduler sums each UTC day up in `analytics_daily_rollups`. Rows are kept
+forever unless `retentionDays` is set, which deletes older ones daily.
+
 ## Dashboard Integration
 
 Analytics dashboard at `/dashboard/analytics` displays:
@@ -168,7 +187,7 @@ Analytics dashboard at `/dashboard/analytics` displays:
 - Engagement metrics
 
 ## Gotchas
-- Selecting a driver does not inject anything - call `generateAnalyticsScript()` in your layout
+- Selecting a driver does not inject anything - call `generateAnalyticsScript()` in your layout, or set `injectHead: true`
 - A misconfigured third-party driver throws rather than emitting nothing; the message names the config key
 - AnalyticsHQ is the first-party default and emits nothing until its site id is set
 - `honorDnt: true` respects browser Do Not Track settings

@@ -1,10 +1,14 @@
+@import('../UI/Button', '../UI/Textarea')
 <script client>
+import { localDay } from '@stacksjs/defaults/functions/dashboard-dates'
+
 interface BlogPostRecord {
   slug: string
   title: string
   description: string
   date: string
   author: string
+  authorBio?: string
   poster: string
   draft: boolean
   featured: boolean
@@ -41,6 +45,7 @@ const slug = state('')
 const descriptionText = state('')
 const date = state('')
 const author = state('')
+const authorBio = state('')
 const poster = state('')
 const body = state('')
 const draft = state(true)
@@ -71,32 +76,56 @@ effect(() => {
     postTitle.set(record?.title || '')
     slug.set(record?.slug || '')
     descriptionText.set(record?.description || '')
-    date.set(record?.date || new Date().toISOString().slice(0, 10))
+    date.set(record?.date || localDay())
     author.set(record?.author || '')
+    authorBio.set(record?.authorBio || '')
     poster.set(record?.poster || '')
     draft.set(record?.draft ?? true)
     featured.set(Boolean(record?.featured))
     body.set(record ? '' : loadedBody())
+    confirmingDiscard.set(false)
+    opened.set(peek(contents))
   }
   wasOpen = isOpen
 })
 
 effect(() => {
-  if (open() && editing()?.slug === activeSlug && !bodyLoading())
+  if (open() && editing()?.slug === activeSlug && !bodyLoading()) {
     body.set(loadedBody())
+    opened.set(peek(contents))
+  }
 })
 
 function valid(): boolean {
   return postTitle().trim().length > 0 && !bodyLoading() && !bodyLoadFailed()
 }
 
+// What the fields held when the dialog opened, to tell whether anything
+// would be lost by closing it.
+const opened = state('')
+const confirmingDiscard = state(false)
+
+function contents(): string {
+  return JSON.stringify([postTitle(), slug(), descriptionText(), date(), author(), authorBio(), poster(), draft(), featured(), body()])
+}
+
 function close(): void {
-  if (!busy())
+  if (busy())
+    return
+  // The content of a post still loading is not the writer's to lose.
+  if (!bodyLoading() && !bodyLoadFailed() && contents() !== opened())
+    confirmingDiscard.set(true)
+  else
     emit('close')
 }
 
+function discard(): void {
+  confirmingDiscard.set(false)
+  emit('close')
+}
+
 function submit(): void {
-  if (!valid())
+  if (busy() || !valid())
     return
 
   const postDraft: BlogPostDraft = {
@@ -105,7 +134,7 @@ function submit(): void {
     description: descriptionText().trim(),
     date: date(),
     author: author().trim(),
-    authorBio: '',
+    authorBio: authorBio().trim(),
     poster: poster().trim(),
     featured: featured(),
     draft: draft(),
@@ -118,7 +147,7 @@ function submit(): void {
 <Modal
   :isOpen="open()"
   :title="dialogTitle()"
-  description="Edit the markdown file and its publishing metadata together."
+  description="What the post says, and the details shown with it."
   size="xl"
   :closable="!busy()"
   @close="close"
@@ -126,7 +155,7 @@ function submit(): void {
   <form id="blog-post-editor-form" class="grid gap-4" @submit.prevent="submit">
     <div :if="error()" role="alert" class="flex flex-wrap gap-3 items-center justify-between px-3 py-2 text-red-800 text-sm dark:text-red-200 bg-red-50 dark:bg-red-950/40 border border-red-200 rounded-md dark:border-red-900">
       <span class="flex gap-2 items-start min-w-0">
-        <span class="shrink-0 mt-0.5 h-4 w-4 i-hugeicons-alert-02"></span>
+        <span aria-hidden="true" class="shrink-0 mt-0.5 h-4 w-4 i-hugeicons-alert-02"></span>
         <span>{{ error() }}</span>
       </span>
       <Button :if="bodyLoadFailed()" variant="secondary" size="sm" @click="emit('retry')">Retry loading content</Button>
@@ -137,20 +166,23 @@ function submit(): void {
         <Input v-model:value="postTitle" name="title" label="Title" :required="true" :autofocus="true" />
       </div>
       <div class="sm:col-span-2">
-        <Input v-model:value="slug" name="slug" label="Slug" :placeholder="suggestedSlug()" :spellcheck="false" :monospace="true" :hint="'The file name and public URL: /blog/' + (slug() || suggestedSlug() || 'your-post')" />
+        <Input v-model:value="slug" name="slug" label="Slug" :placeholder="suggestedSlug()" :spellcheck="false" :monospace="true" :hint="'Its address on the site: /blog/' + (slug() || suggestedSlug() || 'your-post')" />
       </div>
       <div class="sm:col-span-2">
-        <Input v-model:value="descriptionText" name="description" label="Description" hint="Used as the excerpt, meta description, and RSS summary." />
+        <Input v-model:value="descriptionText" name="description" label="Description" hint="One or two sentences, shown in lists, search results and feeds." />
       </div>
       <Input v-model:value="date" name="date" label="Date" type="date" />
       <Input v-model:value="author" name="author" label="Author" />
+      <div class="sm:col-span-2">
+        <Input v-model:value="authorBio" name="author_bio" label="Author bio" hint="Optional. A sentence or two about the author." />
+      </div>
       <div class="sm:col-span-2">
         <Input v-model:value="poster" name="poster" label="Poster image" placeholder="/assets/images/example.svg" />
       </div>
       <div class="sm:col-span-2">
         <Textarea v-model:value="body" name="body" label="Content" :rows="14" :monospace="true" :disabled="bodyLoading() || bodyLoadFailed()" :hint="'Markdown. ' + wordCount() + ' words, about ' + readingTime() + ' min read.'" />
         <p :if="bodyLoading()" role="status" class="inline-flex gap-1.5 items-center mt-1.5 text-neutral-500 text-xs dark:text-neutral-400">
-          <span aria-hidden="true" class="h-3.5 w-3.5 animate-spin i-hugeicons-loading-03"></span>
+          <span aria-hidden="true" class="h-3.5 w-3.5 motion-safe:animate-spin i-hugeicons-loading-03"></span>
           Loading content
         </p>
       </div>
@@ -171,3 +203,14 @@ function submit(): void {
     </div>
   </template>
 </Modal>
+
+<ConfirmDialog
+  :isOpen="confirmingDiscard()"
+  title="Discard unsaved changes?"
+  description="What you wrote in this post has not been saved and will be lost."
+  variant="warning"
+  confirmLabel="Discard"
+  cancelLabel="Keep editing"
+  @close="confirmingDiscard.set(false)"
+  @confirm="discard"
+/>

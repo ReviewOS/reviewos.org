@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/EmptyState', '../UI/ConfirmDialog', '../UI/ErrorBanner')
 <script client>
 import type { RemoteCommandResult, RemoteRegistry } from '../../../../functions/remote'
 import { DashboardApiError } from '../../../../functions/dashboard-api'
@@ -16,6 +17,7 @@ const authenticationRequired = state(false)
 const selectedHost = state('')
 const selectedCommand = state('')
 const isRunning = state(false)
+const confirmRunOpen = state(false)
 const result = state<RemoteCommandResult | null>(null)
 const terminalHost = state('')
 
@@ -26,6 +28,12 @@ const commands = derived(() => registry()?.commands ?? [])
 const commandsForHost = derived(() => {
   const host = selectedHost()
   return (registry()?.commands ?? []).filter(command => !command.hosts || command.hosts.includes(host))
+})
+
+effect(() => {
+  const chosen = selectedCommand()
+  if (chosen && !commandsForHost().some(command => command.key === chosen))
+    selectedCommand.set('')
 })
 
 async function load(): Promise<void> {
@@ -49,6 +57,12 @@ async function load(): Promise<void> {
   }
 }
 
+function requestRun(): void {
+  if (!selectedHost() || !selectedCommand() || isRunning())
+    return
+  confirmRunOpen.set(true)
+}
+
 async function run(): Promise<void> {
   if (!selectedHost() || !selectedCommand() || isRunning())
     return
@@ -56,6 +70,7 @@ async function run(): Promise<void> {
   result.set(null)
   try {
     result.set(await requestRemoteCommand(selectedHost(), selectedCommand()))
+    confirmRunOpen.set(false)
   }
   catch (error) {
     pushToast('error', 'The command did not run', { detail: error instanceof Error ? error.message : String(error) })
@@ -76,6 +91,12 @@ function hideTerminal(): void {
 function onTerminalExit(event: CustomEvent<{ reason: string, message?: string }>): void {
   if (event.detail.reason === 'refused')
     pushToast('error', 'The terminal could not open', { detail: event.detail.message ?? '' })
+  else if (event.detail.reason === 'disconnected')
+    pushToast('warning', 'Terminal disconnected', { detail: event.detail.message ?? 'Connection to the host was lost.' })
+}
+
+function onTerminalError(event: CustomEvent<{ message?: string }>): void {
+  pushToast('error', 'Terminal input could not be sent', { detail: event.detail?.message ?? '' })
 }
 
 onMount(() => {
@@ -84,16 +105,14 @@ onMount(() => {
 </script>
 
 <div class="flex flex-col gap-6">
-  <header>
+  <header data-dashboard-page-heading>
     <h1 class="font-bold text-2xl text-gray-900 dark:text-white">Remote</h1>
     <p class="mt-1 text-gray-500 text-sm dark:text-neutral-400">Run configured operations on configured hosts, or open a terminal on a host that allows one. Every run and session is recorded.</p>
   </header>
 
-  <div :if="loadError()" class="p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">
-    {{ loadError() }}
-  </div>
+  <ErrorBanner :message="loadError()" :loading="isLoading()" @retry="load" />
 
-  <div :if="isLoading()" class="text-gray-500 text-sm dark:text-neutral-400">Loading hosts</div>
+  <div :if="isLoading()"><SkeletonList label="Loading hosts" :rows="3" /></div>
 
   <EmptyState
     :if="!isLoading() && authenticationRequired()"
@@ -103,20 +122,20 @@ onMount(() => {
   >
     <template #action>
       <Button tag="a" href="/login?redirect=/remote">
-        <span class="h-4 w-4 i-hugeicons-login-03"></span>
+        <span aria-hidden="true" class="h-4 w-4 i-hugeicons-login-03"></span>
         Sign in
       </Button>
     </template>
   </EmptyState>
 
-  <section :if="!isLoading() && registry() && hosts().length === 0" class="p-6 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+  <section :if="!isLoading() && registry() && hosts().length === 0" data-dashboard-card="default" class="p-6 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
     <h2 class="font-semibold text-gray-900 dark:text-white">No hosts are configured</h2>
     <p class="mt-1 max-w-2xl text-gray-500 text-sm dark:text-neutral-400">
       Declare a host and its pinned host key in <code class="font-mono">config/remote.ts</code>, then define the <code class="font-mono">run-remote-command</code> and <code class="font-mono">open-remote-terminal</code> gates in <code class="font-mono">app/Gates.ts</code>. Until then nobody can reach a server from here, which is the safe default.
     </p>
   </section>
 
-  <section :if="hosts().length > 0" class="overflow-hidden bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+  <section :if="hosts().length > 0" data-dashboard-card="default" class="overflow-hidden bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
     <div class="px-5 py-3 border-b border-gray-200 dark:border-neutral-700">
       <h2 class="font-semibold text-gray-900 dark:text-white">Hosts</h2>
     </div>
@@ -124,10 +143,13 @@ onMount(() => {
       <li :for="entry in hosts()" class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-5 py-3">
         <div>
           <p class="font-medium text-gray-900 dark:text-white">{{ entry.key }}</p>
-          <p class="font-mono text-gray-500 text-xs dark:text-neutral-400">{{ entry.user + '@' + entry.host + ':' + entry.port }}</p>
+          <div class="flex gap-1.5 items-center">
+            <p class="font-mono text-gray-500 text-xs dark:text-neutral-400">{{ entry.user + '@' + entry.host + ':' + entry.port }}</p>
+            <CopyButton :value="entry.user + '@' + entry.host + ':' + entry.port" iconOnly :ariaLabel="'Copy SSH target for ' + entry.key" />
+          </div>
         </div>
         <Button :if="entry.terminal" variant="outline" @click="showTerminal(entry.key)">
-          <span class="h-4 w-4 i-hugeicons-command-line"></span>
+          <span aria-hidden="true" class="h-4 w-4 i-hugeicons-command-line"></span>
           Open terminal
         </Button>
         <span :if="!entry.terminal" class="text-gray-500 text-xs dark:text-neutral-500">Named commands only</span>
@@ -139,18 +161,18 @@ onMount(() => {
     <div class="flex items-center justify-between px-4 py-2 border-b border-neutral-800">
       <p class="font-mono text-neutral-300 text-sm">{{ terminalHost() }}</p>
       <Button variant="ghost" size="sm" @click="hideTerminal()">
-        <span class="h-4 w-4 i-hugeicons-cancel-01"></span>
+        <span aria-hidden="true" class="h-4 w-4 i-hugeicons-cancel-01"></span>
         Close
       </Button>
     </div>
     <div class="p-2 h-[28rem]">
-      <stacks-remote-terminal :host="terminalHost()" class="block h-full" @terminal-exit="onTerminalExit"></stacks-remote-terminal>
+      <stacks-remote-terminal :host="terminalHost()" class="block h-full" @terminal-exit="onTerminalExit" @terminal-error="onTerminalError"></stacks-remote-terminal>
     </div>
   </section>
 
-  <section :if="commands().length > 0" class="p-5 space-y-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+  <section :if="commands().length > 0" data-dashboard-card="default" class="p-5 space-y-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
     <h2 class="font-semibold text-gray-900 dark:text-white">Run a command</h2>
-    <form class="flex flex-col gap-3 sm:flex-row sm:items-end" @submit.prevent="run">
+    <form class="flex flex-col gap-3 sm:flex-row sm:items-end" @submit.prevent="requestRun">
       <label class="flex flex-col gap-1 text-gray-700 text-sm dark:text-neutral-200">
         Host
         <select x-model="selectedHost" class="px-3 py-2 text-sm dark:bg-neutral-700 border border-gray-300 rounded-md dark:border-neutral-600">
@@ -167,12 +189,29 @@ onMount(() => {
       <Button type="submit" :disabled="!selectedCommand()" :loading="isRunning()">Run</Button>
     </form>
 
-    <div :if="result()" class="space-y-2">
+    <div :if="result()" class="flex flex-col gap-2">
       <p class="text-gray-500 text-xs dark:text-neutral-400">
         {{ result()?.command }} on {{ result()?.host }}: {{ result()?.timedOut ? 'timed out' : 'exit ' + result()?.exitCode }} in {{ result()?.durationMs }} ms
       </p>
-      <pre :if="result()?.stdout" class="overflow-auto p-3 max-h-80 font-mono text-neutral-100 text-xs bg-neutral-950 rounded-md">{{ result()?.stdout }}</pre>
-      <pre :if="result()?.stderr" class="overflow-auto p-3 max-h-80 font-mono text-red-200 text-xs bg-neutral-950 rounded-md">{{ result()?.stderr }}</pre>
+      <div :if="result()?.stdout" class="flex flex-col gap-1">
+        <div class="flex justify-end"><CopyButton :value="result()?.stdout || ''" label="Copy stdout" ariaLabel="Copy command stdout" /></div>
+        <pre class="overflow-auto p-3 max-h-80 font-mono text-neutral-100 text-xs bg-neutral-950 rounded-md">{{ result()?.stdout }}</pre>
+      </div>
+      <div :if="result()?.stderr" class="flex flex-col gap-1">
+        <div class="flex justify-end"><CopyButton :value="result()?.stderr || ''" label="Copy stderr" ariaLabel="Copy command stderr" /></div>
+        <pre class="overflow-auto p-3 max-h-80 font-mono text-red-200 text-xs bg-neutral-950 rounded-md">{{ result()?.stderr }}</pre>
+      </div>
     </div>
   </section>
+
+  <ConfirmDialog
+    :isOpen="confirmRunOpen()"
+    variant="warning"
+    title="Run remote command?"
+    :description="'Execute ' + selectedCommand() + ' on host ' + selectedHost() + '. This run is audited under your account.'"
+    confirmLabel="Run command"
+    :busy="isRunning()"
+    @close="confirmRunOpen.set(false)"
+    @confirm="run"
+  />
 </div>

@@ -1,5 +1,5 @@
 import type { Signal } from '@stacksjs/stx'
-import { effect, state } from '@stacksjs/stx'
+import { effect, onDestroy, state } from '@stacksjs/stx'
 
 /**
  * Shared pieces of the dashboard's list screens.
@@ -201,6 +201,8 @@ export function useRecordsDashboard<T>(options: RecordsDashboardOptions<T>): Rec
     },
 
     openCreate(): void {
+      if (saving())
+        return
       editing.set(null)
       editorMode.set('create')
       editorError.set('')
@@ -208,6 +210,8 @@ export function useRecordsDashboard<T>(options: RecordsDashboardOptions<T>): Rec
     },
 
     openEdit(record: T): void {
+      if (saving())
+        return
       editing.set(record)
       editorMode.set('edit')
       editorError.set('')
@@ -223,6 +227,8 @@ export function useRecordsDashboard<T>(options: RecordsDashboardOptions<T>): Rec
     },
 
     requestDelete(record: T): void {
+      if (deleteBusy())
+        return
       deleting.set(record)
       deleteError.set('')
     },
@@ -237,14 +243,14 @@ export function useRecordsDashboard<T>(options: RecordsDashboardOptions<T>): Rec
     upsert(record: T, replacing: T | null): void {
       if (replacing) {
         records.set(records().map(existing => sameRecord(existing, replacing) ? record : existing))
+        clampPage()
         return
       }
       const next = [...records(), record]
       records.set(next)
-      // Land on the page the new row is actually on, not the last page of the
-      // filtered view: a create while a search is active would otherwise jump
-      // somewhere the row is not.
-      page.set(Math.max(1, Math.ceil(next.length / perPage())))
+      // Land on the last visible page of the current filtered set so a create
+      // while a search is active never jumps to an empty out-of-range page.
+      page.set(pageCount())
     },
 
     remove(record: T): void {
@@ -263,12 +269,23 @@ export interface ServerListPage<T> {
   page?: number
 }
 
+function pageTotal(value: unknown): number | undefined {
+  if (value === undefined)
+    return undefined
+  const count = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : value
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0)
+    throw new TypeError('Server returned a page with an invalid total')
+  return count
+}
+
 export interface ServerListOptions<T> {
   /**
    * Ask for one page. `params` carries `sort`, `direction`, the search, the filters,
    * `page` and `per_page`, as the commerce list endpoints read them.
+   * An optional `AbortSignal` is passed as the second argument so callers can
+   * cancel superseded or unmounted requests.
    */
-  fetch: (params: URLSearchParams) => Promise<ServerListPage<T>>
+  fetch: (params: URLSearchParams, signal?: AbortSignal) => Promise<ServerListPage<T>>
   /**
    * The order before any column header is clicked. An accessor when the page
    * has a sort select: changing it hands the order back from a header sort
@@ -289,6 +306,8 @@ export interface ServerListOptions<T> {
    * lists read it; the content lists read `search`.
    */
   searchParam?: string
+  /** When true, syncs search and page state to the browser URL query string. */
+  querySync?: boolean
   /** Called with whatever a load threw, after `loadError` is set. */
   onError?: (error: unknown) => void
   /** Called with each answer that lands, for anything else it carries (a summary, choices). */
@@ -331,18 +350,73 @@ function eventValue<V>(value: V | CustomEvent<V>): V {
  * toasts, and what its endpoint returns beyond the page (`onLoad`).
  */
 export function useServerList<T>(options: ServerListOptions<T>): ServerList<T> {
+  const initialQuery = options.querySync && typeof window !== 'undefined'
+    ? new URLSearchParams(window.location.search)
+    : null
+  const searchKey = options.searchParam ?? 'q'
+  const defaultPerPage = options.perPage ?? 25
+  const initialSearch = initialQuery?.get(searchKey)?.trim() ?? ''
+  const initialPage = Math.max(1, Math.trunc(Number(initialQuery?.get('page'))) || 1)
+  const rawInitialPerPage = Math.trunc(Number(initialQuery?.get('per_page')))
+  const initialPerPage = rawInitialPerPage > 0 && rawInitialPerPage <= LARGEST_PAGE ? rawInitialPerPage : defaultPerPage
+  const initialSort = initialQuery?.get('sort')?.trim() ?? ''
+  const initialDirection = initialQuery?.get('direction') === 'asc' ? 'asc' : initialQuery?.get('direction') === 'desc' ? 'desc' : ''
+  const allowedSortValues = new Set(Object.values(options.columnSorts ?? {}))
+
   const records = state<T[]>([])
   const total = state(0)
-  const page = state(1)
-  const perPage = state(options.perPage ?? 25)
-  const search = state('')
+  const page = state(initialPage)
+  const perPage = state(initialPerPage)
+  const search = state(initialSearch)
   const loading = state(true)
   const loadError = state('')
-  const appliedSearch = state('')
-  const headerSort = state<{ sort: string, direction: string } | null>(null)
+  const appliedSearch = state(initialSearch)
+  const headerSort = state<{ sort: string, direction: string } | null>(
+    initialSort && initialDirection && allowedSortValues.has(initialSort)
+      ? { sort: initialSort, direction: initialDirection }
+      : null,
+  )
   let request = 0
   let timer: ReturnType<typeof setTimeout> | null = null
+  let activeController: AbortController | null = null
+  let disposed = false
   const defaultOrder = () => typeof options.defaultSort === 'function' ? options.defaultSort() : options.defaultSort
+
+  function syncUrl(): void {
+    if (!options.querySync || typeof window === 'undefined')
+      return
+    const url = new URL(window.location.href)
+    if (appliedSearch())
+      url.searchParams.set(searchKey, appliedSearch())
+    else
+      url.searchParams.delete(searchKey)
+    if (page() > 1)
+      url.searchParams.set('page', String(page()))
+    else
+      url.searchParams.delete('page')
+    if (perPage() !== defaultPerPage)
+      url.searchParams.set('per_page', String(perPage()))
+    else
+      url.searchParams.delete('per_page')
+    const activeHeaderSort = headerSort()
+    if (activeHeaderSort) {
+      url.searchParams.set('sort', activeHeaderSort.sort)
+      url.searchParams.set('direction', activeHeaderSort.direction)
+    }
+    else {
+      url.searchParams.delete('sort')
+      url.searchParams.delete('direction')
+    }
+    for (const [name, value] of Object.entries(options.filters?.() ?? {})) {
+      if (value !== '' && value !== 'all')
+        url.searchParams.set(name, value)
+      else
+        url.searchParams.delete(name)
+    }
+    const next = `${url.pathname}${url.search}${url.hash}`
+    if (next !== `${window.location.pathname}${window.location.search}${window.location.hash}`)
+      window.history.replaceState(window.history.state, '', next)
+  }
 
   const params = (): URLSearchParams => {
     const query = new URLSearchParams()
@@ -352,7 +426,7 @@ export function useServerList<T>(options: ServerListOptions<T>): ServerList<T> {
       query.set('direction', order.direction)
     }
     if (appliedSearch())
-      query.set(options.searchParam ?? 'q', appliedSearch())
+      query.set(searchKey, appliedSearch())
     for (const [name, value] of Object.entries(options.filters?.() ?? {})) {
       if (value !== '' && value !== 'all')
         query.set(name, value)
@@ -361,29 +435,44 @@ export function useServerList<T>(options: ServerListOptions<T>): ServerList<T> {
   }
 
   const load = async (): Promise<void> => {
+    if (disposed)
+      return
     const current = ++request
+    activeController?.abort()
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+    activeController = controller
     loading.set(true)
     loadError.set('')
+    syncUrl()
     try {
       const query = params()
-      query.set('page', String(page()))
+      const requestedPage = page()
+      query.set('page', String(requestedPage))
       query.set('per_page', String(perPage()))
-      const result = await options.fetch(query)
-      if (current !== request)
+      const result = await options.fetch(query, controller?.signal)
+      if (disposed || current !== request)
         return
-      records.set(Array.isArray(result.records) ? result.records : [])
-      total.set(Number(result.total) || 0)
-      page.set(Number(result.page) || 1)
+      if (!Array.isArray(result?.records))
+        throw new TypeError('Server returned a page without records')
+      const count = pageTotal(result.total)
+      records.set(result.records)
+      total.set(count ?? 0)
+      const reportedPage = Number(result.page)
+      const serverPage = Number.isSafeInteger(reportedPage) && reportedPage > 0 ? reportedPage : requestedPage
+      if (serverPage !== page()) {
+        page.set(serverPage)
+        syncUrl()
+      }
       options.onLoad?.(result)
     }
     catch (error) {
-      if (current !== request)
+      if (disposed || current !== request || (error instanceof Error && error.name === 'AbortError'))
         return
       loadError.set(error instanceof Error ? error.message : String(error))
       options.onError?.(error)
     }
     finally {
-      if (current === request)
+      if (!disposed && current === request)
         loading.set(false)
     }
   }
@@ -422,11 +511,59 @@ export function useServerList<T>(options: ServerListOptions<T>): ServerList<T> {
     if (timer)
       clearTimeout(timer)
     timer = setTimeout(() => {
+      timer = null
+      if (disposed)
+        return
       appliedSearch.set(term)
       page.set(1)
       void load()
     }, options.searchDelay ?? 250)
   })
+
+  const handlePopState = (): void => {
+    if (disposed || typeof window === 'undefined')
+      return
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+    const query = new URLSearchParams(window.location.search)
+    const nextSearch = query.get(searchKey)?.trim() ?? ''
+    const nextPage = Math.max(1, Math.trunc(Number(query.get('page'))) || 1)
+    const rawPerPage = Math.trunc(Number(query.get('per_page')))
+    const nextPerPage = rawPerPage > 0 && rawPerPage <= LARGEST_PAGE ? rawPerPage : defaultPerPage
+    const nextSort = query.get('sort')?.trim() ?? ''
+    const rawDirection = query.get('direction')
+    const nextDirection = rawDirection === 'asc' ? 'asc' : rawDirection === 'desc' ? 'desc' : ''
+    shownSearch = nextSearch
+    search.set(nextSearch)
+    appliedSearch.set(nextSearch)
+    page.set(nextPage)
+    perPage.set(nextPerPage)
+    headerSort.set(
+      nextSort && nextDirection && allowedSortValues.has(nextSort)
+        ? { sort: nextSort, direction: nextDirection }
+        : null,
+    )
+    void load()
+  }
+
+  if (options.querySync && typeof window !== 'undefined' && typeof window.addEventListener === 'function')
+    window.addEventListener('popstate', handlePopState)
+
+  if (typeof onDestroy === 'function') {
+    onDestroy(() => {
+      disposed = true
+      if (options.querySync && typeof window !== 'undefined' && typeof window.removeEventListener === 'function')
+        window.removeEventListener('popstate', handlePopState)
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      activeController?.abort()
+      activeController = null
+    })
+  }
 
   return {
     records,
@@ -467,14 +604,20 @@ export const LARGEST_PAGE = 100
  */
 export async function readEveryPage<T>(
   get: (page: number, perPage: number) => Promise<{ records?: T[], total?: number }>,
+  options: { maxPages?: number, signal?: AbortSignal } = {},
 ): Promise<T[]> {
+  const maxPages = Math.max(1, Math.trunc(options.maxPages ?? 200))
   const all: T[] = []
-  for (let page = 1; ; page++) {
+  for (let page = 1; page <= maxPages; page++) {
+    options.signal?.throwIfAborted()
     const data = await get(page, LARGEST_PAGE)
+    options.signal?.throwIfAborted()
     if (!Array.isArray(data?.records))
       throw new TypeError('Server returned a page without records')
+    const count = pageTotal(data.total)
     all.push(...data.records)
-    if (data.records.length < LARGEST_PAGE || all.length >= Number(data.total))
+    if (data.records.length < LARGEST_PAGE || (count !== undefined && all.length >= count))
       return all
   }
+  return all
 }

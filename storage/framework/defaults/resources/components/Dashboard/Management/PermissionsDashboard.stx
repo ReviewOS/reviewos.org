@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Tabs', '../UI/ErrorBanner')
 <script client>
   // RBAC management surface (stacksjs/stacks#1845).
   //
@@ -125,6 +126,7 @@
   const submittingRole = state(false)
 
   async function submitNewRole() {
+    if (submittingRole()) return
     const name = newRoleName().trim()
     if (!name) return
     submittingRole.set(true)
@@ -152,6 +154,7 @@
   const submittingPerm = state(false)
 
   async function submitNewPermission() {
+    if (submittingPerm()) return
     const name = newPermName().trim()
     if (!name) return
     submittingPerm.set(true)
@@ -176,6 +179,7 @@
   const selectedUser = state<UserRow | null>(null)
   const selectedUserGuard = state('web')
   const savingUserRoles = state(false)
+  const userDrawerError = state('')
 
   async function loadSelectedUserRoles() {
     const user = selectedUser()
@@ -185,22 +189,29 @@
   }
 
   function selectUser(user: UserRow) {
+    userDrawerError.set('')
     selectedUser.set(user)
     selectedUserGuard.set('web')
     loadSelectedUserRoles()
   }
 
   function changeUserGuard(guardName: string) {
+    userDrawerError.set('')
     selectedUserGuard.set(guardName)
     loadSelectedUserRoles()
   }
 
   async function saveUserRoles(roleNames: string[]) {
     const user = selectedUser()
-    if (!user) return
+    if (!user || savingUserRoles()) return
     savingUserRoles.set(true)
+    userDrawerError.set('')
     try {
-      await rbac.syncUserRoles(user.id, roleNames, selectedUserGuard())
+      const ok = await rbac.syncUserRoles(user.id, roleNames, selectedUserGuard())
+      if (ok)
+        selectedUser.set(null)
+      else
+        userDrawerError.set(rbac.error() || 'Could not save role assignments.')
     }
     finally {
       savingUserRoles.set(false)
@@ -208,6 +219,8 @@
   }
 
   function closeUserDrawer() {
+    if (savingUserRoles()) return
+    userDrawerError.set('')
     selectedUser.set(null)
   }
 
@@ -229,18 +242,25 @@
 
   const selectedRole = state<RoleRow | null>(null)
   const savingRolePerms = state(false)
+  const roleDrawerError = state('')
 
   async function selectRole(role: RoleRow) {
+    roleDrawerError.set('')
     selectedRole.set(role)
     await rbac.loadRolePermissions(role.name, role.guardName)
   }
 
   async function saveRolePerms(permissionNames: string[]) {
     const role = selectedRole()
-    if (!role) return
+    if (!role || savingRolePerms()) return
     savingRolePerms.set(true)
+    roleDrawerError.set('')
     try {
-      await rbac.syncRolePermissions(role.name, permissionNames, role.guardName)
+      const ok = await rbac.syncRolePermissions(role.name, permissionNames, role.guardName)
+      if (ok)
+        selectedRole.set(null)
+      else
+        roleDrawerError.set(rbac.error() || 'Could not save permission assignments.')
     }
     finally {
       savingRolePerms.set(false)
@@ -248,6 +268,8 @@
   }
 
   function closeRoleDrawer() {
+    if (savingRolePerms()) return
+    roleDrawerError.set('')
     selectedRole.set(null)
   }
 
@@ -261,7 +283,7 @@
   })
   const selectedRoleDescription = derived(() => {
     const role = selectedRole()
-    return role ? `Guard: ${role.guardName}` : ''
+    return role ? `${role.name} · Guard: ${role.guardName}` : ''
   })
 
   const rolePermissionsLoading = derived(() => {
@@ -275,13 +297,22 @@
 
   const pendingDelete = state<DeleteTarget | null>(null)
   const deleting = state(false)
+  const deleteError = state('')
 
   function requestRoleDelete(role: RoleRow) {
+    deleteError.set('')
     pendingDelete.set({ kind: 'role', name: role.name, guardName: role.guardName })
   }
 
   function requestPermissionDelete(permission: PermissionRow) {
+    deleteError.set('')
     pendingDelete.set({ kind: 'permission', name: permission.name, guardName: permission.guardName })
+  }
+
+  function closeDeleteDialog() {
+    if (deleting()) return
+    pendingDelete.set(null)
+    deleteError.set('')
   }
 
   const deleteTitle = derived(() => {
@@ -301,12 +332,18 @@
     const target = pendingDelete()
     if (!target || deleting()) return
     deleting.set(true)
+    deleteError.set('')
     try {
       const deleted = target.kind === 'role'
         ? await rbac.deleteRole(target.name, target.guardName)
         : await rbac.deletePermission(target.name, target.guardName)
       if (deleted)
         pendingDelete.set(null)
+      else
+        deleteError.set(rbac.error() || 'Could not delete item.')
+    }
+    catch (cause) {
+      deleteError.set(cause instanceof Error ? cause.message : 'Could not delete item.')
     }
     finally {
       deleting.set(false)
@@ -322,10 +359,9 @@
     return d.toLocaleDateString()
   }
 
-  // Top-level load runs on every page entry (hard reload + SPA swap).
-  // The store dedupes its own loading flag so back-to-back calls don't
-  // double-fire.
-  rbac.load()
+  onMount(() => {
+    void rbac.load()
+  })
 </script>
 
 <template>
@@ -340,20 +376,24 @@
   </div>
 
   <div :if="canManage">
-    <header class="mb-6">
-      <h1 class="font-bold text-2xl text-zinc-900 dark:text-zinc-100">Permissions Management</h1>
-      <p class="mt-1 text-sm text-zinc-500">Manage roles, permissions, and user assignments. Backed by the live <code class="text-xs">user_roles</code> / <code class="text-xs">role_permissions</code> pivots.</p>
+    <header data-dashboard-page-heading class="flex flex-wrap gap-4 items-start justify-between mb-6">
+      <div>
+        <h1 class="font-bold text-2xl text-zinc-900 dark:text-zinc-100">Permissions Management</h1>
+        <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-400">Manage roles, permissions, and user assignments. Backed by the live <code class="text-xs">user_roles</code> / <code class="text-xs">role_permissions</code> pivots.</p>
+      </div>
+      <Button variant="secondary" size="sm" :loading="loading()" @click="rbac.load()">
+        <span :if="!loading()" aria-hidden="true" class="h-4 w-4 i-hugeicons-refresh"></span>
+        Refresh
+      </Button>
     </header>
 
     <!-- Error banner (initial load + transient mutation failures) -->
-    <div :if="error" class="mb-4 px-4 py-3 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950 border border-red-300 rounded-md dark:border-red-800">
-      <span :text="error"></span>
+    <div :if="error" class="mb-4">
+      <ErrorBanner :message="error() || ''" :loading="loading()" @retry="rbac.load()" />
     </div>
 
     <!-- Loading state -->
-    <div :if="loading" class="px-5 py-8 text-center bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800">
-      <p class="text-sm text-zinc-500">Loading…</p>
-    </div>
+    <div :if="loading"><SkeletonTable label="Loading permissions" :rows="6" :columns="activeTab() === 'users' ? 3 : 5" /></div>
 
     <div :if="!loading">
       {{-- `UI/Tabs` rather than four buttons: it carries the `role="tab"` /
@@ -363,39 +403,39 @@
 
       <!-- ─── Roles tab ─────────────────────────────────────── -->
       <div :if="activeTab() === 'roles'" class="space-y-6">
-        <div class="p-5 bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800">
+        <div data-dashboard-card="default" class="p-5 bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800">
           <h2 class="mb-3 font-medium text-sm text-zinc-700 dark:text-zinc-300">Create role</h2>
           <form @submit.prevent="submitNewRole()" class="grid gap-3 grid-cols-1 sm:grid-cols-6">
-            <input x-model="newRoleName" type="text" required maxlength="60" aria-label="Role name" placeholder="Role name (e.g. editor)" class="block sm:col-span-2 px-3 py-1.5 text-sm text-zinc-900 dark:text-zinc-100 dark:bg-neutral-800 border-0 ring-1 ring-zinc-300 rounded-md dark:ring-zinc-700 focus:ring-2 focus:ring-violet-500" />
-            <input x-model="newRoleDescription" type="text" maxlength="255" aria-label="Role description" placeholder="Description (optional)" class="block sm:col-span-2 px-3 py-1.5 text-sm text-zinc-900 dark:text-zinc-100 dark:bg-neutral-800 border-0 ring-1 ring-zinc-300 rounded-md dark:ring-zinc-700 focus:ring-2 focus:ring-violet-500" />
-            <input x-model="newRoleGuard" type="text" required maxlength="60" aria-label="Role guard" placeholder="Guard" class="block px-3 py-1.5 text-sm text-zinc-900 dark:text-zinc-100 dark:bg-neutral-800 border-0 ring-1 ring-zinc-300 rounded-md dark:ring-zinc-700 focus:ring-2 focus:ring-violet-500" />
+            <input x-model="newRoleName" type="text" required maxlength="60" aria-label="Role name" placeholder="Role name (e.g. editor)" class="block sm:col-span-2 px-3 py-1.5 text-sm text-zinc-900 dark:text-zinc-100 dark:bg-neutral-800 border-0 ring-1 ring-zinc-300 rounded-md dark:ring-zinc-700 focus:ring-2 focus:ring-blue-500" />
+            <input x-model="newRoleDescription" type="text" maxlength="255" aria-label="Role description" placeholder="Description (optional)" class="block sm:col-span-2 px-3 py-1.5 text-sm text-zinc-900 dark:text-zinc-100 dark:bg-neutral-800 border-0 ring-1 ring-zinc-300 rounded-md dark:ring-zinc-700 focus:ring-2 focus:ring-blue-500" />
+            <input x-model="newRoleGuard" type="text" required maxlength="60" aria-label="Role guard" placeholder="Guard" class="block px-3 py-1.5 text-sm text-zinc-900 dark:text-zinc-100 dark:bg-neutral-800 border-0 ring-1 ring-zinc-300 rounded-md dark:ring-zinc-700 focus:ring-2 focus:ring-blue-500" />
             <Button type="submit" size="sm" fullWidth :loading="submittingRole()">Add role</Button>
           </form>
         </div>
 
-        <div class="bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800">
+        <div data-dashboard-card="default" class="bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800">
           <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-5 py-3 border-b border-zinc-200 dark:border-zinc-800">
             <h2 class="font-medium text-sm text-zinc-700 dark:text-zinc-300">Roles (<span :text="roles().length"></span>)</h2>
             <SearchFilter v-model:searchValue="roleFilter" placeholder="Filter roles…" ariaLabel="Filter roles" class="w-full sm:w-64" />
           </div>
-          <div :if="filteredRoles().length === 0" class="px-5 py-8 text-center text-sm text-zinc-500" :text="roles().length === 0 ? 'No roles yet.' : 'No matching roles.'"></div>
+          <div :if="!loading() && !error() && filteredRoles().length === 0" class="px-5 py-8 text-center text-sm text-zinc-600 dark:text-zinc-400" :text="roles().length === 0 ? 'No roles yet.' : 'No matching roles.'"></div>
           <div :if="filteredRoles().length > 0" class="overflow-x-auto">
           <table class="min-w-full divide-y divide-zinc-200 dark:divide-zinc-800">
             <thead class="bg-zinc-50 dark:bg-neutral-950/50">
               <tr>
-                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-500 tracking-wider uppercase">Name</th>
-                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-500 tracking-wider uppercase">Guard</th>
-                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-500 tracking-wider uppercase">Description</th>
-                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-500 tracking-wider uppercase">Created</th>
-                <th class="px-5 py-2 font-medium text-right text-xs text-zinc-500 tracking-wider uppercase">Actions</th>
+                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-600 tracking-wider uppercase dark:text-zinc-400">Name</th>
+                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-600 tracking-wider uppercase dark:text-zinc-400">Guard</th>
+                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-600 tracking-wider uppercase dark:text-zinc-400">Description</th>
+                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-600 tracking-wider uppercase dark:text-zinc-400">Created</th>
+                <th class="px-5 py-2 font-medium text-right text-xs text-zinc-600 tracking-wider uppercase dark:text-zinc-400">Actions</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-zinc-200 dark:divide-zinc-800">
               <tr :for="role in filteredRoles">
                 <td class="px-5 py-2 font-medium text-sm text-zinc-900 dark:text-zinc-100">{{ role.name }}</td>
-                <td class="px-5 py-2 text-xs text-zinc-500"><code>{{ role.guardName }}</code></td>
+                <td class="px-5 py-2 text-xs text-zinc-600 dark:text-zinc-400"><code>{{ role.guardName }}</code></td>
                 <td class="px-5 py-2 text-sm text-zinc-600 dark:text-zinc-400">{{ role.description || '-' }}</td>
-                <td class="px-5 py-2 text-xs text-zinc-500">{{ formatDate(role.createdAt) }}</td>
+                <td class="px-5 py-2 text-xs text-zinc-600 dark:text-zinc-400">{{ formatDate(role.createdAt) }}</td>
                 <td class="px-5 py-2 text-right text-sm">
                   <span class="inline-flex gap-1 justify-end">
                     <Button variant="ghost" size="sm" @click="selectTab('matrix'); selectRole(role)">Permissions</Button>
@@ -411,39 +451,39 @@
 
       <!-- ─── Permissions tab ───────────────────────────────── -->
       <div :if="activeTab() === 'permissions'" class="space-y-6">
-        <div class="p-5 bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800">
+        <div data-dashboard-card="default" class="p-5 bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800">
           <h2 class="mb-3 font-medium text-sm text-zinc-700 dark:text-zinc-300">Create permission</h2>
           <form @submit.prevent="submitNewPermission()" class="grid gap-3 grid-cols-1 sm:grid-cols-6">
-            <input x-model="newPermName" type="text" required maxlength="100" aria-label="Permission name" placeholder="Permission name (e.g. posts.publish)" class="block sm:col-span-2 px-3 py-1.5 text-sm text-zinc-900 dark:text-zinc-100 dark:bg-neutral-800 border-0 ring-1 ring-zinc-300 rounded-md dark:ring-zinc-700 focus:ring-2 focus:ring-violet-500" />
-            <input x-model="newPermDescription" type="text" maxlength="255" aria-label="Permission description" placeholder="Description (optional)" class="block sm:col-span-2 px-3 py-1.5 text-sm text-zinc-900 dark:text-zinc-100 dark:bg-neutral-800 border-0 ring-1 ring-zinc-300 rounded-md dark:ring-zinc-700 focus:ring-2 focus:ring-violet-500" />
-            <input x-model="newPermGuard" type="text" required maxlength="60" aria-label="Permission guard" placeholder="Guard" class="block px-3 py-1.5 text-sm text-zinc-900 dark:text-zinc-100 dark:bg-neutral-800 border-0 ring-1 ring-zinc-300 rounded-md dark:ring-zinc-700 focus:ring-2 focus:ring-violet-500" />
+            <input x-model="newPermName" type="text" required maxlength="100" aria-label="Permission name" placeholder="Permission name (e.g. posts.publish)" class="block sm:col-span-2 px-3 py-1.5 text-sm text-zinc-900 dark:text-zinc-100 dark:bg-neutral-800 border-0 ring-1 ring-zinc-300 rounded-md dark:ring-zinc-700 focus:ring-2 focus:ring-blue-500" />
+            <input x-model="newPermDescription" type="text" maxlength="255" aria-label="Permission description" placeholder="Description (optional)" class="block sm:col-span-2 px-3 py-1.5 text-sm text-zinc-900 dark:text-zinc-100 dark:bg-neutral-800 border-0 ring-1 ring-zinc-300 rounded-md dark:ring-zinc-700 focus:ring-2 focus:ring-blue-500" />
+            <input x-model="newPermGuard" type="text" required maxlength="60" aria-label="Permission guard" placeholder="Guard" class="block px-3 py-1.5 text-sm text-zinc-900 dark:text-zinc-100 dark:bg-neutral-800 border-0 ring-1 ring-zinc-300 rounded-md dark:ring-zinc-700 focus:ring-2 focus:ring-blue-500" />
             <Button type="submit" size="sm" fullWidth :loading="submittingPerm()">Add permission</Button>
           </form>
         </div>
 
-        <div class="bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800">
+        <div data-dashboard-card="default" class="bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800">
           <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-5 py-3 border-b border-zinc-200 dark:border-zinc-800">
             <h2 class="font-medium text-sm text-zinc-700 dark:text-zinc-300">Permissions (<span :text="permissions().length"></span>)</h2>
             <SearchFilter v-model:searchValue="permissionFilter" placeholder="Filter permissions…" ariaLabel="Filter permissions" class="w-full sm:w-64" />
           </div>
-          <div :if="filteredPermissions().length === 0" class="px-5 py-8 text-center text-sm text-zinc-500" :text="permissions().length === 0 ? 'No permissions yet.' : 'No matching permissions.'"></div>
+          <div :if="!loading() && !error() && filteredPermissions().length === 0" class="px-5 py-8 text-center text-sm text-zinc-600 dark:text-zinc-400" :text="permissions().length === 0 ? 'No permissions yet.' : 'No matching permissions.'"></div>
           <div :if="filteredPermissions().length > 0" class="overflow-x-auto">
           <table class="min-w-full divide-y divide-zinc-200 dark:divide-zinc-800">
             <thead class="bg-zinc-50 dark:bg-neutral-950/50">
               <tr>
-                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-500 tracking-wider uppercase">Name</th>
-                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-500 tracking-wider uppercase">Guard</th>
-                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-500 tracking-wider uppercase">Description</th>
-                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-500 tracking-wider uppercase">Created</th>
-                <th class="px-5 py-2 font-medium text-right text-xs text-zinc-500 tracking-wider uppercase">Actions</th>
+                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-600 tracking-wider uppercase dark:text-zinc-400">Name</th>
+                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-600 tracking-wider uppercase dark:text-zinc-400">Guard</th>
+                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-600 tracking-wider uppercase dark:text-zinc-400">Description</th>
+                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-600 tracking-wider uppercase dark:text-zinc-400">Created</th>
+                <th class="px-5 py-2 font-medium text-right text-xs text-zinc-600 tracking-wider uppercase dark:text-zinc-400">Actions</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-zinc-200 dark:divide-zinc-800">
               <tr :for="perm in filteredPermissions">
                 <td class="px-5 py-2 font-medium text-sm text-zinc-900 dark:text-zinc-100">{{ perm.name }}</td>
-                <td class="px-5 py-2 text-xs text-zinc-500"><code>{{ perm.guardName }}</code></td>
+                <td class="px-5 py-2 text-xs text-zinc-600 dark:text-zinc-400"><code>{{ perm.guardName }}</code></td>
                 <td class="px-5 py-2 text-sm text-zinc-600 dark:text-zinc-400">{{ perm.description || '-' }}</td>
-                <td class="px-5 py-2 text-xs text-zinc-500">{{ formatDate(perm.createdAt) }}</td>
+                <td class="px-5 py-2 text-xs text-zinc-600 dark:text-zinc-400">{{ formatDate(perm.createdAt) }}</td>
                 <td class="px-5 py-2 text-right text-sm">
                   <Button variant="ghost" size="sm" @click="requestPermissionDelete(perm)"><span class="text-red-600 dark:text-red-400">Delete</span></Button>
                 </td>
@@ -456,25 +496,25 @@
 
       <!-- ─── Users tab ─────────────────────────────────────── -->
       <div :if="activeTab() === 'users'" class="space-y-6">
-        <div class="bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800">
+        <div data-dashboard-card="default" class="bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800">
           <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-5 py-3 border-b border-zinc-200 dark:border-zinc-800">
             <h2 class="font-medium text-sm text-zinc-700 dark:text-zinc-300">Users (<span :text="users().length"></span>)</h2>
             <SearchFilter v-model:searchValue="userFilter" placeholder="Filter users…" ariaLabel="Filter users" class="w-full sm:w-64" />
           </div>
-          <div :if="filteredUsers().length === 0" class="px-5 py-8 text-center text-sm text-zinc-500" :text="users().length === 0 ? 'No users found.' : 'No matching users.'"></div>
+          <div :if="!loading() && !error() && filteredUsers().length === 0" class="px-5 py-8 text-center text-sm text-zinc-600 dark:text-zinc-400" :text="users().length === 0 ? 'No users found.' : 'No matching users.'"></div>
           <div :if="filteredUsers().length > 0" class="overflow-x-auto">
           <table class="min-w-full divide-y divide-zinc-200 dark:divide-zinc-800">
             <thead class="bg-zinc-50 dark:bg-neutral-950/50">
               <tr>
-                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-500 tracking-wider uppercase">Name</th>
-                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-500 tracking-wider uppercase">Email</th>
-                <th class="px-5 py-2 font-medium text-right text-xs text-zinc-500 tracking-wider uppercase">Actions</th>
+                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-600 tracking-wider uppercase dark:text-zinc-400">Name</th>
+                <th class="px-5 py-2 font-medium text-left text-xs text-zinc-600 tracking-wider uppercase dark:text-zinc-400">Email</th>
+                <th class="px-5 py-2 font-medium text-right text-xs text-zinc-600 tracking-wider uppercase dark:text-zinc-400">Actions</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-zinc-200 dark:divide-zinc-800">
               <tr :for="u in filteredUsers">
                 <td class="px-5 py-2 font-medium text-sm text-zinc-900 dark:text-zinc-100">{{ u.name || '-' }}</td>
-                <td class="px-5 py-2 text-sm text-zinc-500">{{ u.email || '-' }}</td>
+                <td class="px-5 py-2 text-sm text-zinc-600 dark:text-zinc-400">{{ u.email || '-' }}</td>
                 <td class="px-5 py-2 text-right text-sm">
                   <Button variant="ghost" size="sm" @click="selectUser(u)">Manage roles</Button>
                 </td>
@@ -487,17 +527,17 @@
 
       <!-- ─── Role × Permission matrix tab ──────────────────── -->
       <div :if="activeTab() === 'matrix'" class="space-y-4">
-        <div class="p-5 bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800">
-          <p class="text-sm text-zinc-500">Pick a role to edit its permission attachments.</p>
+        <div data-dashboard-card="default" class="p-5 bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800">
+          <p class="text-sm text-zinc-600 dark:text-zinc-400">Pick a role to edit its permission attachments.</p>
         </div>
-        <div :if="roles().length === 0" class="px-5 py-8 text-center text-sm text-zinc-500 bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800">No roles yet. Create one on the Roles tab.</div>
+        <div :if="!loading() && !error() && roles().length === 0" data-dashboard-card="default" class="px-5 py-8 text-center text-sm text-zinc-600 dark:text-zinc-400 bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800">No roles yet. Create one on the Roles tab.</div>
         <div :if="roles().length > 0" class="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
-          <button :for="role in roles" type="button" @click="selectRole(role)" class="block px-4 py-3 text-left bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800 hover:border-violet-300 dark:hover:border-violet-700 transition-colors">
+          <button :for="role in roles" type="button" @click="selectRole(role)" class="block px-4 py-3 text-left bg-white dark:bg-neutral-900 border border-zinc-200 rounded-lg dark:border-zinc-800 hover:border-blue-300 dark:hover:border-blue-700 transition-colors">
             <div class="flex gap-2 items-center justify-between">
               <span class="font-medium text-sm text-zinc-900 dark:text-zinc-100">{{ role.name }}</span>
-              <code class="text-[10px] text-zinc-500">{{ role.guardName }}</code>
+              <code class="text-[11px] text-zinc-600 dark:text-zinc-400">{{ role.guardName }}</code>
             </div>
-            <div class="mt-0.5 text-xs text-zinc-500">{{ role.description || 'No description' }}</div>
+            <div class="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">{{ role.description || 'No description' }}</div>
           </button>
         </div>
       </div>
@@ -514,6 +554,7 @@
     :guardOptions="guardOptions()"
     :loading="userRolesLoading()"
     :busy="savingUserRoles()"
+    :error="userDrawerError()"
     emptyMessage="No roles are defined for this guard."
     @guard-change="changeUserGuard"
     @close="closeUserDrawer"
@@ -528,6 +569,7 @@
     :selected="selectedRolePermissions()"
     :loading="rolePermissionsLoading()"
     :busy="savingRolePerms()"
+    :error="roleDrawerError()"
     emptyMessage="No permissions are defined for this guard."
     @close="closeRoleDrawer"
     @save="saveRolePerms"
@@ -538,8 +580,9 @@
     :title="deleteTitle()"
     :description="deleteDescription()"
     :busy="deleting()"
+    :error="deleteError()"
     :confirmLabel="deleting() ? 'Deleting' : 'Delete'"
-    @close="pendingDelete.set(null)"
+    @close="closeDeleteDialog"
     @confirm="confirmDelete"
   />
 </div>

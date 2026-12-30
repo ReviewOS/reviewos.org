@@ -1,6 +1,7 @@
 import type { RemoteAuditSink, RemoteCommand, RemoteHost, RemoteRunner } from './remote-commands'
 import type { TerminalAuditSink, TerminalSpawner } from './remote-terminal'
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { log } from '@stacksjs/logging'
@@ -24,34 +25,92 @@ import { sshArgv, sshTerminalArgv } from './remote-commands'
  * operators, and a shared file is one where a stale entry for a decommissioned
  * box silently authorizes whoever picked up its address.
  */
+const MAX_SSH_STREAM_BYTES = 256 * 1024
+
+async function readBoundedStreamText(stream: ReadableStream<Uint8Array> | null | undefined, maxBytes = MAX_SSH_STREAM_BYTES): Promise<string> {
+  if (!stream)
+    return ''
+  const reader = stream.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  let truncated = false
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done)
+        break
+      if (!value || value.byteLength === 0)
+        continue
+      const remaining = maxBytes - total
+      if (remaining <= 0) {
+        truncated = true
+        await reader.cancel().catch(() => {})
+        break
+      }
+      if (value.byteLength > remaining) {
+        chunks.push(value.subarray(0, remaining))
+        total += remaining
+        truncated = true
+        await reader.cancel().catch(() => {})
+        break
+      }
+      chunks.push(value)
+      total += value.byteLength
+    }
+  }
+  finally {
+    reader.releaseLock()
+  }
+  const combined = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    combined.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  const text = new TextDecoder().decode(combined)
+  return truncated ? `${text}\n[output truncated]` : text
+}
+
 export function createSshRunner(host: RemoteHost, command: RemoteCommand): RemoteRunner {
   return async (_argv, options) => {
-    const dir = mkdtempSync(join(tmpdir(), 'stacks-remote-'))
+    const dir = await mkdtemp(join(tmpdir(), 'stacks-remote-'))
     const knownHostsPath = join(dir, 'known_hosts')
 
     try {
-      writeFileSync(knownHostsPath, host.knownHosts.endsWith('\n') ? host.knownHosts : `${host.knownHosts}\n`)
-      // ssh refuses a known-hosts file others can write.
-      chmodSync(knownHostsPath, 0o600)
+      // Create atomically with mode 0o600 so ssh accepts it without any
+      // world-readable window between write and chmod.
+      await writeFile(knownHostsPath, host.knownHosts.endsWith('\n') ? host.knownHosts : `${host.knownHosts}\n`, { mode: 0o600 })
 
       const proc = Bun.spawn(sshArgv(host, command, knownHostsPath), {
         stdin: 'ignore',
         stdout: 'pipe',
         stderr: 'pipe',
+        // Minimal subprocess environment so app secrets (APP_KEY, DB_*, STRIPE_*) never leak to ssh.
+        env: {
+          PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+          HOME: process.env.HOME ?? tmpdir(),
+          ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}),
+        },
       })
 
       // A run that has not finished is killed rather than left. Without this a
       // hung ssh holds a process and a request until the server restarts.
       let timedOut = false
+      let killTimer: ReturnType<typeof setTimeout> | undefined
       const timer = setTimeout(() => {
         timedOut = true
-        proc.kill()
+        proc.kill('SIGTERM')
+        killTimer = setTimeout(() => {
+          try { proc.kill('SIGKILL') }
+          catch { /* already exited */ }
+        }, 2_000)
+        killTimer.unref?.()
       }, options.timeoutMs)
 
       try {
         const [stdout, stderr, exitCode] = await Promise.all([
-          new Response(proc.stdout).text(),
-          new Response(proc.stderr).text(),
+          readBoundedStreamText(proc.stdout),
+          readBoundedStreamText(proc.stderr),
           proc.exited,
         ])
 
@@ -59,12 +118,14 @@ export function createSshRunner(host: RemoteHost, command: RemoteCommand): Remot
       }
       finally {
         clearTimeout(timer)
+        if (killTimer)
+          clearTimeout(killTimer)
       }
     }
     finally {
       // Always, including on the failure path: a pinned-key file left in the
       // temp directory on every run is both a leak and a growing surface.
-      rmSync(dir, { force: true, recursive: true })
+      await rm(dir, { force: true, recursive: true })
     }
   }
 }
@@ -114,7 +175,7 @@ export function createPtySpawner(argvFor: (host: RemoteHost, knownHostsPath: str
     const knownHostsPath = join(dir, 'known_hosts')
 
     try {
-      writeFileSync(knownHostsPath, host.knownHosts.endsWith('\n') ? host.knownHosts : `${host.knownHosts}\n`)
+      writeFileSync(knownHostsPath, host.knownHosts.endsWith('\n') ? host.knownHosts : `${host.knownHosts}\n`, { mode: 0o600 })
       chmodSync(knownHostsPath, 0o600)
 
       const proc = Bun.spawn(argvFor(host, knownHostsPath), {
@@ -123,6 +184,7 @@ export function createPtySpawner(argvFor: (host: RemoteHost, knownHostsPath: str
           HOME: process.env.HOME ?? tmpdir(),
           TERM: 'xterm-256color',
           LANG: process.env.LANG ?? 'en_US.UTF-8',
+          ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}),
         },
         terminal: {
           cols: size.cols,

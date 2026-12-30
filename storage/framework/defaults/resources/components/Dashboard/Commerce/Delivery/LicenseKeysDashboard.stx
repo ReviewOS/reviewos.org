@@ -1,3 +1,4 @@
+@import('../../UI/Button', '../../UI/ErrorBanner')
 <script client>
 import { dashboardApi } from '../../../../../functions/dashboard-api'
 import { useRecordsDashboard, useServerList } from '../../../../../functions/dashboard-list'
@@ -119,7 +120,7 @@ function matchingLabel(): string {
 function metricCards(): Array<{ label: string, value: string, detail: string }> {
   const current = summary()
   return [
-    { label: 'License keys', value: current.total.toLocaleString(), detail: 'Unique persisted keys' },
+    { label: 'License keys', value: current.total.toLocaleString(), detail: 'All license keys' },
     { label: 'Active', value: current.active.toLocaleString(), detail: 'Currently enabled' },
     { label: 'Assigned', value: current.assigned.toLocaleString(), detail: 'Linked to commerce records' },
     { label: 'Expiring in 30d', value: current.expiring.toLocaleString(), detail: 'Future expiry within 30 days' },
@@ -131,13 +132,15 @@ function setEditorError(message: string): void {
 }
 
 async function saveKey(payload: LicenseKeyPayload): Promise<void> {
+  if (saving())
+    return
   saving.set(true)
   editorError.set('')
   try {
     const current = editing()
     const updated = await dashboardApi<LicenseKeyRecord>(
       current
-        ? `/api/dashboard/commerce/license-keys/${current.id}`
+        ? `/api/dashboard/commerce/license-keys/${encodeURIComponent(String(current.id))}`
         : '/api/dashboard/commerce/license-keys',
       {
         method: current ? 'PATCH' : 'POST',
@@ -159,12 +162,12 @@ async function saveKey(payload: LicenseKeyPayload): Promise<void> {
 
 async function confirmDelete(): Promise<void> {
   const current = deleting()
-  if (!current)
+  if (!current || deleteBusy())
     return
   deleteBusy.set(true)
   deleteError.set('')
   try {
-    await dashboardApi(`/api/dashboard/commerce/license-keys/${current.id}`, {
+    await dashboardApi(`/api/dashboard/commerce/license-keys/${encodeURIComponent(String(current.id))}`, {
       method: 'DELETE',
     })
     deleting.set(null)
@@ -194,11 +197,11 @@ onMount(() => {
   </div>
   </PageHeader>
 
-  <div :if="loadError()" class="flex gap-4 items-center justify-between p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900"><span>{{ loadError() }}</span><Button variant="secondary" size="sm" @click="loadKeys()">Retry</Button></div>
+  <ErrorBanner :message="loadError()" :loading="loading()" @retry="loadKeys()" />
 
   <MetricCards label="License key metrics" columns="grid-cols-1 sm:grid-cols-2 xl:grid-cols-4" :items="metricCards()" />
 
-  <section class="overflow-hidden bg-white dark:bg-neutral-800 border border-gray-200 rounded-xl dark:border-neutral-700">
+  <section data-dashboard-card="default" class="overflow-hidden bg-white dark:bg-neutral-800 border border-gray-200 rounded-xl dark:border-neutral-700">
     <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-4 py-4 border-b border-gray-200 dark:border-neutral-700">
       <div><h2 class="font-semibold text-gray-900 dark:text-white">Key inventory</h2><p class="mt-0.5 text-gray-500 text-xs dark:text-neutral-400">{{ matchingLabel() }}</p></div>
       <SearchFilter placeholder="Search license keys" class="w-full sm:w-80" @search="handleSearch" />

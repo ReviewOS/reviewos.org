@@ -1,3 +1,4 @@
+import { storedBoolean } from '@stacksjs/validation/input'
 import { dashboardApi } from '../dashboard-api'
 
 export interface BillingSubscription {
@@ -25,6 +26,7 @@ export interface BillingTransaction {
   name: string
   description: string
   amount: number | null
+  currency: string
   type: string
   providerId: string
 }
@@ -57,6 +59,16 @@ function text(...values: unknown[]): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+function idText(...values: unknown[]): string {
+  for (const item of values) {
+    if (typeof item === 'string' && item.trim())
+      return item.trim()
+    if (typeof item === 'number' && Number.isFinite(item))
+      return String(item)
+  }
+  return ''
+}
+
 function number(value: unknown): number | null {
   if (value === null || value === undefined || value === '')
     return null
@@ -66,8 +78,11 @@ function number(value: unknown): number | null {
 
 function timestamp(value: unknown): string {
   if (typeof value === 'number') {
+    if (!Number.isFinite(value))
+      return ''
     const milliseconds = value < 10_000_000_000 ? value * 1000 : value
-    return new Date(milliseconds).toISOString()
+    const date = new Date(milliseconds)
+    return Number.isNaN(date.getTime()) ? '' : date.toISOString()
   }
   return typeof value === 'string' ? value : ''
 }
@@ -86,21 +101,23 @@ function normalizeSubscription(value: unknown): BillingSubscription | null {
   const priceAmount = record(price.amount)
 
   return {
-    id: text(stored.id, stored.uuid, stored.provider_id, stored.providerId),
+    // The provider's id, which cancelling the subscription takes. The stored
+    // row's own numeric id is the last resort, not the first answer.
+    id: idText(stored.provider_id, stored.providerId, provider.id, stored.uuid, stored.id),
     plan: text(stored.plan, stored.type, price.name),
     type: text(stored.type, stored.plan),
-    status: text(stored.provider_status, stored.providerStatus, provider.status),
-    amount: number(stored.unit_price ?? stored.unitPrice ?? priceAmount.amount),
+    status: text(provider.status, stored.provider_status, stored.providerStatus),
+    amount: number(priceAmount.amount) ?? number(stored.unit_price ?? stored.unitPrice),
     currency: text(priceAmount.currency),
     periodEnd: timestamp(provider.currentPeriodEnd ?? stored.ends_at ?? stored.endsAt),
-    cancelAtPeriodEnd: Boolean(provider.cancelAtPeriodEnd),
+    cancelAtPeriodEnd: storedBoolean(provider.cancelAtPeriodEnd, false),
   }
 }
 
 function normalizePaymentMethod(value: unknown, defaultId: string): BillingPaymentMethod {
   const method = record(value)
   const card = record(method.card)
-  const id = text(method.id, method.provider_id, method.providerId, method.uuid)
+  const id = idText(method.provider_id, method.providerId, method.id, method.uuid)
 
   return {
     id,
@@ -108,17 +125,18 @@ function normalizePaymentMethod(value: unknown, defaultId: string): BillingPayme
     lastFour: text(method.last4, card.last4, method.last_four, method.lastFour),
     expMonth: number(card.exp_month ?? method.exp_month ?? method.expMonth),
     expYear: number(card.exp_year ?? method.exp_year ?? method.expYear),
-    isDefault: Boolean(method.is_default ?? method.isDefault) || Boolean(id && id === defaultId),
+    isDefault: storedBoolean(method.is_default ?? method.isDefault, false) || Boolean(id && id === defaultId),
   }
 }
 
 function normalizeTransaction(value: unknown): BillingTransaction {
   const transaction = record(value)
   return {
-    id: text(transaction.id, transaction.uuid, transaction.provider_id, transaction.providerId),
+    id: idText(transaction.id, transaction.uuid, transaction.provider_id, transaction.providerId),
     name: text(transaction.name),
     description: text(transaction.description),
     amount: number(transaction.amount),
+    currency: text(transaction.currency) || 'USD',
     type: text(transaction.type),
     providerId: text(transaction.provider_id, transaction.providerId),
   }
@@ -127,7 +145,7 @@ function normalizeTransaction(value: unknown): BillingTransaction {
 export async function fetchBillingOverview(): Promise<BillingOverview> {
   const payload = record(await dashboardApi('/api/dashboard/billing'))
   const defaultMethod = record(payload.defaultPaymentMethod)
-  const defaultId = text(defaultMethod.id, defaultMethod.provider_id, defaultMethod.providerId, defaultMethod.uuid)
+  const defaultId = idText(defaultMethod.provider_id, defaultMethod.providerId, defaultMethod.id, defaultMethod.uuid)
   const paymentMethods = records(payload.paymentMethods).map(method => normalizePaymentMethod(method, defaultId))
 
   if (defaultId && !paymentMethods.some(method => method.id === defaultId))

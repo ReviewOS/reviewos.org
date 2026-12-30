@@ -1,18 +1,17 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { waitlists } from '@stacksjs/commerce'
 import { response } from '@stacksjs/router'
+import { waitlistReportRange } from './WaitlistReportRange'
 
 export default new Action({
   name: 'WaitlistProduct Quantity Distribution',
   description: 'WaitlistProduct Quantity Distribution Action',
   method: 'GET',
-  async handle(request: RequestInstance) {
-    // Params arrive as strings; `getParam` has no type parameter to change that.
-    const startDate = new Date(String(request.getParam('startDate')))
-    const endDate = new Date(String(request.getParam('endDate')))
-
-    if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()))
-      return response.json({ message: 'startDate and endDate must be valid dates.' }, 422)
+  async handle(request) {
+    const range = waitlistReportRange(request)
+    if (range instanceof Response)
+      return range
+    const { startDate, endDate } = range
 
     const quantityDistribution = await waitlists.products.fetchCountByAllQuantities(startDate, endDate)
 
@@ -25,12 +24,13 @@ export default new Action({
     // Sort by quantity for consistent x-axis ordering
     data.sort((a, b) => a.quantity - b.quantity)
 
+    const quantities = data.map(d => d.quantity)
     return response.json({
       data,
       // Add some metadata that might be useful for the graph
       totalOrders: Object.values(quantityDistribution).reduce((sum, count) => sum + count, 0),
-      minQuantity: Math.min(...data.map(d => d.quantity)),
-      maxQuantity: Math.max(...data.map(d => d.quantity)),
+      minQuantity: quantities.length > 0 ? Math.min(...quantities) : 0,
+      maxQuantity: quantities.length > 0 ? Math.max(...quantities) : 0,
     })
   },
 })

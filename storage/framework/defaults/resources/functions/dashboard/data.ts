@@ -123,8 +123,74 @@ const MODEL_PATHS: Record<string, [string, string]> = {
   Transaction: ['app/Models/Transaction.ts', 'app/Models/commerce/Transaction.ts'],
 }
 
-const modelCache = new Map<string, any>()
+export interface DashboardDynamicRecord extends Record<string, unknown> {
+  get: (column: string) => unknown
+}
+
+export interface DashboardDynamicQuery {
+  where: (...args: unknown[]) => DashboardDynamicQuery
+  orderBy: (column: string, direction?: 'asc' | 'desc') => DashboardDynamicQuery
+  orderByDesc: (column: string) => DashboardDynamicQuery
+  limit: (n: number) => DashboardDynamicQuery
+  offset: (n: number) => DashboardDynamicQuery
+  get: () => Promise<DashboardDynamicRecord[]> | DashboardDynamicRecord[]
+  first: () => Promise<DashboardDynamicRecord | null | undefined> | DashboardDynamicRecord | null | undefined
+  count: () => Promise<number> | number
+  avg: (column: string) => Promise<number | null> | number | null
+}
+
+export interface DashboardDynamicModel {
+  readonly name?: string
+  readonly table?: string
+  readonly primaryKey?: string
+  readonly attributes?: Readonly<Record<string, unknown>>
+  readonly traits?: Readonly<Record<string, unknown>>
+  readonly dashboard?: Readonly<Record<string, unknown>>
+  getDefinition?: () => DashboardDynamicModel
+  query?: () => DashboardDynamicQuery
+  where: (...args: unknown[]) => DashboardDynamicQuery
+  orderBy?: (column: string, direction?: 'asc' | 'desc') => DashboardDynamicQuery
+  orderByDesc: (column: string) => DashboardDynamicQuery
+  limit?: (n: number) => DashboardDynamicQuery
+  all?: () => Promise<DashboardDynamicRecord[]> | DashboardDynamicRecord[]
+  get?: () => Promise<DashboardDynamicRecord[]> | DashboardDynamicRecord[]
+  count: () => Promise<number> | number
+  avg: (column: string) => Promise<number | null> | number | null
+  find?: (id: number | string) => Promise<DashboardDynamicRecord | null | undefined> | DashboardDynamicRecord | null | undefined
+  [key: string]: unknown
+}
+
+export interface DashboardRowSource {
+  orderByDesc?: (column: string) => { limit: (n: number) => { get: () => Promise<unknown[]> | unknown[] } }
+  limit?: (n: number) => { get: () => Promise<unknown[]> | unknown[] }
+  all?: () => Promise<unknown[]> | unknown[]
+  get?: (() => Promise<unknown[]> | unknown[]) | Record<string, unknown>
+  count?: () => Promise<number> | number
+}
+
+const modelCache = new Map<string, DashboardDynamicModel>()
 let discoveredModelPathsPromise: Promise<Map<string, string[]>> | null = null
+
+export function clearDashboardModelCache(): void {
+  modelCache.clear()
+  discoveredModelPathsPromise = null
+}
+
+/** Bounded recent rows helper so analytics helpers never scan entire tables into memory. */
+export async function recentRows<T = Record<string, unknown>>(Model: DashboardRowSource | null | undefined, limit = 10_000): Promise<T[]> {
+  if (!Model)
+    return []
+  if (typeof Model.orderByDesc === 'function') {
+    const rows = await Model.orderByDesc('id').limit(limit).get()
+    return Array.isArray(rows) ? rows as T[] : []
+  }
+  if (typeof Model.limit === 'function') {
+    const rows = await Model.limit(limit).get()
+    return Array.isArray(rows) ? rows as T[] : []
+  }
+  const rows = typeof Model.all === 'function' ? await Model.all() : []
+  return Array.isArray(rows) ? (rows.slice(0, limit) as T[]) : []
+}
 
 /**
  * Index every model file once so newly-added framework models and nested
@@ -159,7 +225,10 @@ async function discoverModelPaths(): Promise<Map<string, string[]>> {
     }
 
     return paths
-  })()
+  })().catch((error) => {
+    discoveredModelPathsPromise = null
+    throw error
+  })
 
   return discoveredModelPathsPromise
 }
@@ -183,15 +252,15 @@ export class DashboardModelLoadError extends Error {
   }
 }
 
-async function importModel(name: string): Promise<any | null> {
-  if (modelCache.has(name)) return modelCache.get(name)
+async function importModel(name: string): Promise<DashboardDynamicModel | null> {
+  if (modelCache.has(name)) return modelCache.get(name) ?? null
 
   const candidates = await modelCandidatePaths(name)
 
   for (const abs of candidates) {
     if (!existsSync(abs)) continue
     try {
-      const mod = await import(abs)
+      const mod = await import(abs) as { default?: DashboardDynamicModel } & DashboardDynamicModel
       const M = mod?.default ?? mod
       if (M) {
         modelCache.set(name, M)
@@ -214,7 +283,7 @@ async function importModel(name: string): Promise<any | null> {
  * defaults. Missing files and import failures are explicit errors so a
  * broken model can never be presented as a healthy empty table.
  */
-export async function loadModel(name: string): Promise<any> {
+export async function loadModel(name: string): Promise<DashboardDynamicModel> {
   const Model = await importModel(name)
   if (!Model)
     throw new DashboardModelLoadError(name, 'no matching model file exists')
@@ -225,7 +294,7 @@ export async function loadModel(name: string): Promise<any> {
  * Resolve a model when the caller intentionally supports model-less tables.
  * Import failures still throw. Only a genuinely absent model resolves null.
  */
-export async function loadModelIfExists(name: string): Promise<any | null> {
+export async function loadModelIfExists(name: string): Promise<DashboardDynamicModel | null> {
   return await importModel(name)
 }
 
@@ -233,8 +302,8 @@ export async function loadModelIfExists(name: string): Promise<any | null> {
  * Load several models at once. Resolves to a record so callers can
  * destructure: `const { Order, Product } = await loadModels(['Order', 'Product'])`.
  */
-export async function loadModels<T extends string>(names: T[]): Promise<Record<T, any>> {
-  const out = {} as Record<T, any>
+export async function loadModels<T extends string>(names: T[]): Promise<Record<T, DashboardDynamicModel>> {
+  const out = {} as Record<T, DashboardDynamicModel>
   await Promise.all(names.map(async (n) => {
     out[n] = await loadModel(n)
   }))
@@ -246,7 +315,7 @@ export async function loadModels<T extends string>(names: T[]): Promise<Record<T
  * return values stay visible to the endpoint instead of becoming fake
  * empty datasets.
  */
-export async function allRows(Model: any): Promise<any[]> {
+export async function allRows(Model: DashboardRowSource | null | undefined): Promise<Record<string, unknown>[]> {
   if (!Model)
     throw new TypeError('A model is required to read dashboard rows.')
 
@@ -263,14 +332,14 @@ export async function allRows(Model: any): Promise<any[]> {
 
   if (!Array.isArray(rows))
     throw new TypeError('The dashboard model row query did not return an array.')
-  return rows
+  return rows as Record<string, unknown>[]
 }
 
 /**
  * Count model rows. Models without a count method use the real row query;
  * query failures are never converted to a healthy zero.
  */
-export async function countRows(Model: any): Promise<number> {
+export async function countRows(Model: DashboardRowSource | null | undefined): Promise<number> {
   if (!Model)
     throw new TypeError('A model is required to count dashboard rows.')
 
@@ -289,28 +358,29 @@ export async function countRows(Model: any): Promise<number> {
  * (`row.get('name')`) and plain object rows (`row.name`). Returns the
  * fallback when the column is missing or null/undefined.
  */
-export function safeGet(row: any, key: string, fallback: any = ''): any {
-  if (!row) return fallback
-  if (typeof row.get === 'function') {
-    const value = row.get(key)
+export function safeGet(row: unknown, key: string, fallback: unknown = ''): unknown {
+  if (!row || typeof row !== 'object') return fallback
+  if ('get' in row && typeof (row as { get?: unknown }).get === 'function') {
+    const value = (row as { get: (k: string) => unknown }).get(key)
     if (value !== undefined && value !== null) return value
   }
-  const direct = row[key]
+  const direct = (row as Record<string, unknown>)[key]
   return direct !== undefined && direct !== null ? direct : fallback
 }
 
 /** Group rows by the value of a column. */
-export function countBy(rows: any[], key: string): Record<string, number> {
+export function countBy(rows: readonly unknown[], key: string): Record<string, number> {
   const out: Record<string, number> = {}
   for (const r of rows) {
-    const v = String(safeGet(r, key, '') || 'unknown')
+    const raw = safeGet(r, key, null)
+    const v = raw === null || raw === undefined || raw === '' ? 'unknown' : String(raw)
     out[v] = (out[v] || 0) + 1
   }
   return out
 }
 
 /** Sum a numeric column across rows. */
-export function sumBy(rows: any[], key: string): number {
+export function sumBy(rows: readonly unknown[], key: string): number {
   let total = 0
   for (const r of rows) {
     const v = Number(safeGet(r, key, 0)) || 0
@@ -320,7 +390,7 @@ export function sumBy(rows: any[], key: string): number {
 }
 
 /** Top N values of a column with their counts, sorted desc. */
-export function topN(rows: any[], key: string, n = 5): Array<{ value: string, count: number }> {
+export function topN(rows: readonly unknown[], key: string, n = 5): Array<{ value: string, count: number }> {
   const counts = countBy(rows, key)
   return Object.entries(counts)
     .map(([value, count]) => ({ value, count }))
@@ -328,29 +398,54 @@ export function topN(rows: any[], key: string, n = 5): Array<{ value: string, co
     .slice(0, n)
 }
 
+function parseUtcDate(raw: unknown): Date | null {
+  if (raw instanceof Date)
+    return Number.isNaN(raw.getTime()) ? null : raw
+  if (typeof raw === 'number') {
+    const d = new Date(raw)
+    return Number.isNaN(d.getTime()) ? null : d
+  }
+  if (typeof raw !== 'string')
+    return null
+  const trimmed = raw.trim()
+  if (!trimmed)
+    return null
+  // SQLite/MySQL timestamps like `2026-04-10 14:30:00` are stored in UTC without a trailing Z.
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(trimmed)
+    ? `${trimmed.replace(' ', 'T')}Z`
+    : trimmed
+  const d = new Date(normalized)
+  return Number.isNaN(d.getTime()) ? null : d
+}
+
+function utcDayBuckets(days: number): Record<string, number> {
+  const buckets: Record<string, number> = {}
+  const now = new Date()
+  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+  const count = Math.max(1, Math.trunc(days) || 30)
+  for (let i = count - 1; i >= 0; i--) {
+    const d = new Date(todayUtc - i * 86_400_000)
+    buckets[d.toISOString().slice(0, 10)] = 0
+  }
+  return buckets
+}
+
 /**
- * Group rows into buckets by ISO date. Returns a window of `days` from
+ * Group rows into buckets by UTC ISO date. Returns a window of `days` from
  * today backwards, with zero-counts for empty days so charts render a
- * smooth line. Date column is parsed as `Date(value)`.
+ * smooth line.
  */
 export function groupByDay(
-  rows: any[],
+  rows: readonly unknown[],
   key: string,
   days = 30,
 ): Array<{ date: string, count: number }> {
-  const buckets: Record<string, number> = {}
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(today)
-    d.setDate(today.getDate() - i)
-    buckets[d.toISOString().slice(0, 10)] = 0
-  }
+  const buckets = utcDayBuckets(days)
   for (const r of rows) {
     const raw = safeGet(r, key, null)
     if (!raw) continue
-    const d = new Date(raw)
-    if (Number.isNaN(d.getTime())) continue
+    const d = parseUtcDate(raw)
+    if (!d) continue
     const k = d.toISOString().slice(0, 10)
     if (k in buckets) buckets[k] = (buckets[k] ?? 0) + 1
   }
@@ -358,28 +453,21 @@ export function groupByDay(
 }
 
 /**
- * Sum a numeric column into per-day buckets. Same windowing semantics as
- * `groupByDay` — useful for revenue-over-time charts.
+ * Sum a numeric column into per-day UTC buckets. Same windowing semantics as
+ * `groupByDay` - useful for revenue-over-time charts.
  */
 export function sumByDay(
-  rows: any[],
+  rows: readonly unknown[],
   dateKey: string,
   valueKey: string,
   days = 30,
 ): Array<{ date: string, total: number }> {
-  const buckets: Record<string, number> = {}
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(today)
-    d.setDate(today.getDate() - i)
-    buckets[d.toISOString().slice(0, 10)] = 0
-  }
+  const buckets = utcDayBuckets(days)
   for (const r of rows) {
     const raw = safeGet(r, dateKey, null)
     if (!raw) continue
-    const d = new Date(raw)
-    if (Number.isNaN(d.getTime())) continue
+    const d = parseUtcDate(raw)
+    if (!d) continue
     const k = d.toISOString().slice(0, 10)
     if (!(k in buckets)) continue
     buckets[k] = (buckets[k] ?? 0) + (Number(safeGet(r, valueKey, 0)) || 0)
@@ -388,10 +476,10 @@ export function sumByDay(
 }
 
 /** "5m ago" / "2h ago" / "3d ago" style relative time. Stable on server. */
-export function formatRelative(input: any): string {
+export function formatRelative(input: unknown): string {
   if (!input) return ''
-  const d = new Date(input)
-  if (Number.isNaN(d.getTime())) return String(input)
+  const d = parseUtcDate(input)
+  if (!d) return String(input)
   const diff = Math.max(0, Date.now() - d.getTime())
   const sec = Math.floor(diff / 1000)
   if (sec < 60) return 'just now'
@@ -408,7 +496,7 @@ export function formatRelative(input: any): string {
 }
 
 /** Format any value as USD with no fractional cents for whole numbers. */
-export function formatCurrency(value: any): string {
+export function formatCurrency(value: unknown): string {
   const n = Number(value) || 0
   return `$${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }

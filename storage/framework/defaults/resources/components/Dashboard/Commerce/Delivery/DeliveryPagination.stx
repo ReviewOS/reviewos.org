@@ -1,3 +1,4 @@
+@import('../../UI/Button')
 <script client>
 const currentPage = useReactiveProp('current-page', 1)
 const totalItems = useReactiveProp('total-items', 0)
@@ -5,9 +6,10 @@ const itemsPerPage = useReactiveProp('items-per-page', 10)
 const maxDisplayedPages = useReactiveProp('max-displayed-pages', 5)
 const emit = defineEmits(['select', 'prev', 'next', 'page'])
 
-const totalPages = derived(() => Math.ceil(totalItems() / Math.max(1, itemsPerPage())))
-const startItem = derived(() => totalItems() === 0 ? 0 : ((currentPage() - 1) * itemsPerPage()) + 1)
-const endItem = derived(() => Math.min(currentPage() * itemsPerPage(), totalItems()))
+const totalPages = derived(() => Math.max(1, Math.ceil(totalItems() / Math.max(1, itemsPerPage()))))
+const effectivePage = derived(() => Math.min(Math.max(1, currentPage()), totalPages()))
+const startItem = derived(() => totalItems() === 0 ? 0 : ((effectivePage() - 1) * Math.max(1, itemsPerPage())) + 1)
+const endItem = derived(() => Math.min(effectivePage() * Math.max(1, itemsPerPage()), totalItems()))
 const displayedPages = derived<(number | string)[]>(() => {
   const count = totalPages()
   const limit = Math.max(3, maxDisplayedPages())
@@ -17,7 +19,7 @@ const displayedPages = derived<(number | string)[]>(() => {
   const pages: (number | string)[] = [1]
   const half = Math.floor(limit / 2)
   if (currentPage() - half > 2)
-    pages.push('...')
+    pages.push('before')
 
   const start = Math.max(2, currentPage() - half)
   const end = Math.min(count - 1, currentPage() + half)
@@ -25,7 +27,7 @@ const displayedPages = derived<(number | string)[]>(() => {
     pages.push(page)
 
   if (currentPage() + half < count - 1)
-    pages.push('...')
+    pages.push('after')
   pages.push(count)
   return pages
 })
@@ -35,11 +37,15 @@ function isCurrent(page: number | string): boolean {
 }
 
 function emitPrevious(): void {
+  if (currentPage() <= 1)
+    return
   emit('select', Math.max(1, currentPage() - 1))
   emit('prev')
 }
 
 function emitNext(): void {
+  if (currentPage() >= totalPages())
+    return
   emit('select', Math.min(totalPages(), currentPage() + 1))
   emit('next')
 }
@@ -89,25 +95,27 @@ function emitPage(page: number | string): void {
         :disabled="currentPage() <= 1"
         ariaLabel="Previous page"
       >
-        <span class="h-5 w-5 i-hugeicons-arrow-left-01"></span>
+        <span aria-hidden="true" class="h-5 w-5 i-hugeicons-arrow-left-01"></span>
       </Button>
 
-      <div :for="page in displayedPages" class="contents">
+      <div :for="page in displayedPages()" :key="page" class="contents">
         <Button
-          :if="page !== '...' && isCurrent(page)"
+          :if="typeof page === 'number' && isCurrent(page)"
+          ariaCurrent="page"
           @click="emitPage(page)"
         >
-          <span aria-current="page">{{ page }}</span>
+          {{ page }}
         </Button>
         <Button
-          :if="page !== '...' && !isCurrent(page)"
+          :if="typeof page === 'number' && !isCurrent(page)"
           variant="secondary"
           @click="emitPage(page)"
         >
           {{ page }}
         </Button>
         <span
-          :if="page === '...'"
+          :if="typeof page === 'string'"
+          aria-hidden="true"
           class="inline-flex relative items-center px-4 py-2 font-semibold text-gray-500 text-sm dark:text-neutral-400 bg-white dark:bg-neutral-800 ring-1 ring-gray-300 ring-inset dark:ring-neutral-700"
         >
           ...
@@ -121,7 +129,7 @@ function emitPage(page: number | string): void {
         :disabled="currentPage() >= totalPages()"
         ariaLabel="Next page"
       >
-        <span class="h-5 w-5 i-hugeicons-arrow-right-01"></span>
+        <span aria-hidden="true" class="h-5 w-5 i-hugeicons-arrow-right-01"></span>
       </Button>
     </nav>
   </div>

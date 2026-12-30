@@ -1,6 +1,10 @@
-import process from 'node:process'
 import { auditMigrationLedger, previewPendingMigrations, reconcileMigrationLedger } from '@stacksjs/database'
+import { log } from '@stacksjs/logging'
+import { runBoundedBuddy } from '../dashboard-subprocess'
 import { cachedComputation } from './cached-computation'
+import { migrationRevision } from './migration-revision'
+
+let migrationApplyInFlight = false
 
 export interface MigrationPlanOperation {
   kind: string
@@ -79,9 +83,7 @@ async function computeMigrationPlan() {
     ...('sql' in operation && operation.sql ? { sql: String(operation.sql) } : {}),
     destructive: destructiveKinds.has(String(operation.kind)),
   }))
-  const revision = new Bun.CryptoHasher('sha256')
-    .update(JSON.stringify({ operations, ledger: ledger.entries.map(entry => [entry.file, entry.status]) }))
-    .digest('hex')
+  const revision = migrationRevision(rawOperations, ledger)
 
   return {
     environment: String(process.env.APP_ENV || process.env.NODE_ENV || 'development'),
@@ -117,32 +119,39 @@ export async function migrationPlan(options: { fresh?: boolean } = {}): Promise<
 }
 
 export async function applyMigrationPlan(input: { revision: string, confirmation: string }): Promise<{ message: string }> {
-  const plan = await migrationPlan({ fresh: true })
-  if (input.revision !== plan.revision)
-    throw new MigrationOperationError('The migration plan changed. Refresh and review the new plan before applying it.')
-  if (input.confirmation !== `migrate ${plan.environment}`)
-    throw new MigrationOperationError(`Type migrate ${plan.environment} to confirm this schema change.`)
-  if (!plan.operations.length)
-    return { message: 'The database schema is already current.' }
+  if (migrationApplyInFlight)
+    throw new MigrationOperationError('Another migration is already running. Wait for it to finish before applying changes.')
 
-  const child = Bun.spawn([`${process.cwd()}/buddy`, 'migrate', '--force'], {
-    cwd: process.cwd(),
-    env: { ...process.env, NO_COLOR: '1' },
-    stdout: 'pipe',
-    stderr: 'pipe',
-  })
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ])
-  if (exitCode !== 0)
-    throw new MigrationOperationError(stderr.trim() || stdout.trim() || 'The migration command failed.')
-  // The schema just moved, so every cached plan describing the old one is
-  // wrong. Without this the operations pages would keep showing the applied
-  // work as pending for the rest of the TTL.
-  invalidateMigrationPlan()
-  return { message: `Applied ${plan.operations.length} planned schema operation${plan.operations.length === 1 ? '' : 's'}.` }
+  migrationApplyInFlight = true
+  try {
+    const plan = await migrationPlan({ fresh: true })
+    if (input.revision !== plan.revision)
+      throw new MigrationOperationError('The migration plan changed. Refresh and review the new plan before applying it.')
+    if (input.confirmation !== `migrate ${plan.environment}`)
+      throw new MigrationOperationError(`Type migrate ${plan.environment} to confirm this schema change.`)
+    if (!plan.operations.length)
+      return { message: 'The database schema is already current.' }
+
+    const result = await runBoundedBuddy(['migrate', '--force'], { timeoutMs: 5 * 60_000 })
+    if (result.timedOut)
+      throw new MigrationOperationError('The migration command timed out after 5 minutes.')
+    if (result.exitCode !== 0) {
+      log.error('[dashboard/migrations] migration command failed', {
+        exitCode: result.exitCode,
+        stderr: result.stderr.trim().slice(0, 4000),
+        stdout: result.stdout.trim().slice(0, 4000),
+      })
+      throw new MigrationOperationError(`The migration command failed with exit code ${result.exitCode}. Check the server logs for details.`)
+    }
+    // The schema just moved, so every cached plan describing the old one is
+    // wrong. Without this the operations pages would keep showing the applied
+    // work as pending for the rest of the TTL.
+    invalidateMigrationPlan()
+    return { message: `Applied ${plan.operations.length} planned schema operation${plan.operations.length === 1 ? '' : 's'}.` }
+  }
+  finally {
+    migrationApplyInFlight = false
+  }
 }
 
 export async function reconcileMigrationLedgerPlan(apply = false) {

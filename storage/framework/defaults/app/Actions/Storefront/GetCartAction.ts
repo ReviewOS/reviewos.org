@@ -20,7 +20,7 @@ export default new Action({
   description: 'Return the current cart for the caller cookie.',
   method: 'GET',
 
-  async handle(request: any) {
+  async handle(request) {
     // Verify HMAC; tampered cookies behave the same as no cookie at
     // all — return an empty cart shell instead of looking up the
     // forged token. Legacy unsigned tokens parse through.
@@ -28,7 +28,7 @@ export default new Action({
     if (!token)
       return response.json({ items: [], subtotal: 0, total_items: 0 })
 
-    const cart = await (db as any)
+    const cart = await db
       .selectFrom('carts')
       .where('session_token', '=', token)
       .where('status', '=', 'active')
@@ -38,16 +38,16 @@ export default new Action({
     if (!cart)
       return response.json({ items: [], subtotal: 0, total_items: 0 })
 
-    const rawItems = await (db as any)
+    const rawItems = await db
       .selectFrom('cart_items')
       .where('cart_id', '=', cart.id)
       .selectAll()
       .execute()
 
     const currency = storefrontCurrency(cart.currency)
-    const items = rawItems.map((row: any) => {
+    const items = rawItems.map((row) => {
       const price = Number(row.unit_price)
-      const lineTotal = Number(row.total_price || 0)
+      const lineTotal = price * Number(row.quantity)
       return {
         id: row.id,
         slug: row.product_sku,
@@ -60,11 +60,12 @@ export default new Action({
         lineTotalLabel: storefrontMoney(lineTotal, currency),
       }
     })
-    const subtotal = Number(cart.subtotal || 0)
+    const subtotal = items.reduce((sum: number, item: { lineTotal: number }) => sum + item.lineTotal, 0)
+    const totalItems = items.reduce((sum: number, item: { qty: number }) => sum + item.qty, 0)
 
     return response.json({
       items,
-      total_items: Number(cart.total_items || 0),
+      total_items: totalItems,
       subtotal,
       subtotalLabel: storefrontMoney(subtotal, currency),
       currency,

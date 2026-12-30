@@ -1,0 +1,52 @@
+@import('./Button')
+<script client>
+import { copyToClipboard } from '../../../../functions/dashboard-browser-utils'
+
+const liveValue = useReactiveProp('value', '')
+const liveLabel = useReactiveProp('label', 'Copy')
+const liveCopiedLabel = useReactiveProp('copiedLabel', 'Copied')
+const liveAriaLabel = useReactiveProp('ariaLabel', '')
+const liveSize = useReactiveProp<'xs' | 'sm' | 'md'>('size', 'xs')
+const liveVariant = useReactiveProp<'ghost' | 'secondary' | 'outline' | 'bare'>('variant', 'ghost')
+const liveIconOnly = useReactiveProp('iconOnly', false)
+const liveButtonClass = useReactiveProp('buttonClass', '')
+const copied = state(false)
+const copyFailed = state(false)
+const resetFeedback = useDebounce(() => {
+  copied.set(false)
+  copyFailed.set(false)
+}, 2000)
+
+async function handleCopy(): Promise<void> {
+  const text = String(liveValue() ?? '')
+  if (!text)
+    return
+  const ok = await copyToClipboard(text)
+  copied.set(ok)
+  copyFailed.set(!ok)
+  resetFeedback()
+}
+
+onDestroy(() => {
+  resetFeedback.cancel()
+})
+</script>
+
+<span class="inline-flex items-center">
+  <Button
+    :variant="liveVariant()"
+    :size="liveSize()"
+    :iconOnly="liveIconOnly()"
+    :class="liveButtonClass()"
+    :ariaLabel="liveAriaLabel() || (copied() ? liveCopiedLabel() : copyFailed() ? 'Copy failed' : liveLabel())"
+    :disabled="!liveValue()"
+    @click="handleCopy"
+  >
+    <span
+      aria-hidden="true"
+      :class="'h-3.5 w-3.5 ' + (copied() ? 'text-green-700 dark:text-green-400 i-hugeicons-tick-02' : copyFailed() ? 'text-red-600 dark:text-red-400 i-hugeicons-alert-02' : 'i-hugeicons-copy-01')"
+    ></span>
+    <span :if="!liveIconOnly()" :text="copied() ? liveCopiedLabel() : copyFailed() ? 'Failed' : liveLabel()"></span>
+  </Button>
+  <span class="sr-only" role="status" aria-live="polite" :text="copied() ? 'Copied to clipboard' : copyFailed() ? 'Could not copy to clipboard' : ''"></span>
+</span>

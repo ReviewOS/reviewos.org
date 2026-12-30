@@ -1,0 +1,3 @@
+interface:
+  display_name: "Stacks Auto Imports"
+  short_description: "Auto-imported browser globals, server models, helper manifests, and boot boundaries."

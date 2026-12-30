@@ -1,6 +1,6 @@
 # Google Ads Audit Checklist (Ecommerce)
 
-An itemized, ecommerce-oriented audit of a live Google Ads + Merchant Center account: 32 checks across 11 categories, built to find wasted spend, uncover prospecting opportunities, and surface incremental revenue before scaling.
+An itemized, ecommerce-oriented audit of a live Google Ads + Merchant Center account: 34 checks, built to find wasted spend, uncover prospecting opportunities, and surface incremental revenue before scaling.
 
 **Load [audit-guardrails.md](audit-guardrails.md) first - it governs how every item below is scored.** Each check resolves to exactly one of **pass / fail / unknown / not applicable**. An *unknown* (evidence unavailable) reduces coverage, never health. *Not applicable* (e.g. Shopping checks on a lead-gen account) affects neither. Do not grade what you couldn't see, don't invent negative keywords, and draft every change before touching a live account.
 
@@ -10,7 +10,7 @@ Work top to bottom. For each item, record the result, the evidence you saw (or t
 
 ## Tracking
 
-1. **Conversion tracking configuration** - Confirm a single source of truth for purchases. Two systems counting the same order (GA4 import + native tag, or a duplicate gtag) inflates conversions and makes the bidder optimize toward phantom volume. *Fail if double-counting or missing purchase value; pass on a verified test conversion with the right value + currency.* Deep dive: the **stacks-marketing-conversion-tracking** skill.
+1. **Conversion tracking configuration** - Confirm a single source of truth for purchases. Two systems counting the same order (GA4 import + native tag, or a duplicate gtag) inflates conversions and makes the bidder optimize toward phantom volume. *Fail if double-counting or missing purchase value; pass on a verified test conversion with the right value + currency.* Deep dive: the **conversion-tracking** skill.
 
 ## Targeting
 
@@ -72,13 +72,22 @@ Work top to bottom. For each item, record the result, the evidence you saw (or t
 
 ---
 
+## December 2026 Change Checks
+
+**Checked December 6, 2026.** Recheck the official notices before acting; record the account's actual settings and affected markets.
+
+33. **PMax landing-page image extraction** - From **December 4, 2026**, newly created PMax campaigns default to image extraction on across the UI, Editor, and API, even with account-level Dynamic images off. Existing campaigns retain their configuration. Audit new-campaign templates, actual campaign settings, landing-page image rights, and outdated offers. Record the owner's intended choice; enabled automation is not inherently a failure. For an opt-out, use campaign Settings → Asset optimization → Images → Landing page images, or explicitly set `GENERATE_IMAGE_EXTRACTION` to `OPTED_OUT` in `asset_automation_settings`. API updates replace that entire settings array: retrieve and preserve the other intended entries. Do not infer opt-out from the account toggle or an unread campaign setting. Sources: [dated developer notice](https://developers.google.com/ads/blog/posts/2026/10/upcoming-changes-to-image-extraction-in), [UI instructions](https://support.google.com/google-ads/answer/16189810?hl=en).
+34. **Italy Shopping disruption** - Google's [official notice](https://support.google.com/google-ads/answer/2454022?hl=en) says Merchant, CSS Shopping, and Local Inventory ads on Search, Image Search, and Lens in **Italy** are temporarily removed by the morning of **December 16, 2026, Italy local time**. Identify Italy-targeted feeds, Shopping/PMax exposure, country budgets and forecasts; draft any channel/budget response for approval. Free listings and Shopping delivery in other markets are unaffected by this notice. Keep feeds maintained for eligible uses; do not delete Italy products or stop global Shopping by default. Recheck current availability rather than promise a reopening date.
+
+---
+
 ## Deep dives for items 1 and 3
 
 These two checks find the most money on most accounts. When either fails, run the deeper version.
 
 ### Conversion signal audit (item 1)
 
-Item 1 asks whether conversions are counted correctly. This asks whether the bidder is learning from the right actions. Smart Bidding optimizes toward whatever is included in the "Conversions" column, so a cheap action included there trains the account to buy more of it. Setup mechanics live in [conversion-tracking.md](conversion-tracking.md); this is the audit.
+Item 1 asks whether conversions are counted correctly. This asks whether the bidder is learning from the right actions. Smart Bidding optimizes toward whatever is included in the "Conversions" column, so a cheap action included there trains the account to buy more of it. Setup mechanics live in the [conversion-tracking skill](../../stacks-marketing-conversion-tracking/SKILL.md); this is the audit.
 
 Pull every active conversion action with its category, count setting (one or every), value (static or dynamic), primary or secondary status, and recent volume. Then check:
 

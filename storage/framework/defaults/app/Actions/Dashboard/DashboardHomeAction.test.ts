@@ -40,7 +40,8 @@ describe('dashboard HTTP metrics', () => {
     expect(orderActivityStatus('CANCELED')).toBe('warning')
     expect(orderActivityStatus('cancelled')).toBe('warning')
     expect(orderActivityStatus('failed')).toBe('warning')
-    expect(orderActivityStatus('preparing')).toBe('success')
+    expect(orderActivityStatus('preparing')).toBe('info')
+    expect(orderActivityStatus('delivered')).toBe('success')
   })
 })
 
@@ -64,13 +65,13 @@ describe('dashboard home queries', () => {
     const on = homeStats({
       users,
       products: { status: 'fulfilled', value: 4 },
-      revenue: { status: 'fulfilled', value: 1250 },
+      revenue: { status: 'fulfilled', value: 125000 },
       orders: { status: 'rejected', reason: new Error('down') },
     }, true)
     expect(on.map(stat => [stat.label, stat.value])).toEqual([
       ['Total Users', '12'],
       ['Products', '4'],
-      ['Revenue', '$1,250'],
+      ['Revenue', '$1,250.00'],
       ['Orders', 'Unavailable'],
     ])
   })

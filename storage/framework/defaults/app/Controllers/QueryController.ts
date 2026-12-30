@@ -1,6 +1,44 @@
+import type { RequestInstance } from '@stacksjs/types'
 import { config } from '@stacksjs/config'
 import { db, mutationCount, sql, sqlDateTime } from '@stacksjs/database/runtime'
 import { Controller } from '@stacksjs/server/controllers/base'
+import { requireDashboardAdmin } from '../Actions/Dashboard/dashboard-response'
+import { dashboardQueryColumns } from '../Actions/Dashboard/Queries/query-dashboard'
+
+const MAX_PER_PAGE = 100
+
+function isRequestLike(input: unknown): input is RequestInstance {
+  if (!input || typeof input !== 'object')
+    return false
+  const candidate = input as Record<string, unknown>
+  return typeof candidate.get === 'function'
+    || typeof candidate.getParamAsInt === 'function'
+    || typeof candidate.getParam === 'function'
+    || input instanceof Request
+}
+
+function clampPage(value: unknown, fallback = 1): number {
+  const n = Number(value)
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback
+}
+
+function clampPerPage(value: unknown, fallback = 10): number {
+  const n = Number(value)
+  if (!Number.isFinite(n) || n < 1)
+    return fallback
+  return Math.min(MAX_PER_PAGE, Math.floor(n))
+}
+
+function readRequestParam(request: RequestInstance, key: string): unknown {
+  if (typeof request.get === 'function')
+    return request.get(key)
+  try {
+    return new URL(request.url).searchParams.get(key) ?? undefined
+  }
+  catch {
+    return undefined
+  }
+}
 
 const DAY_MS = 86_400_000
 /** `2026-09-10T11` - the stored timestamp truncated to its hour. */
@@ -114,33 +152,50 @@ export default class QueryController extends Controller {
       }
     }
     catch (error: unknown) {
-      const err = error as Error
-      throw new Error(`Failed to fetch query statistics: ${err.message}`)
+      console.error('[dashboard/api] QueryController.getStats failed:', error)
+      throw new Error('Failed to fetch query statistics.')
     }
   }
 
   /**
    * Get a paginated list of recent queries
    */
-  async getRecentQueries({
-    page = 1,
-    perPage = 10,
-    connection = 'all',
-    type = 'all',
-    status = 'all',
-    search = '',
-  }) {
+  async getRecentQueries(
+    input: RequestInstance | {
+      page?: number
+      perPage?: number
+      connection?: string
+      type?: string
+      status?: string
+      search?: string
+    } = {},
+  ) {
+    const req = isRequestLike(input) ? input : null
+    const opts = req ? {} : (input as {
+      page?: number
+      perPage?: number
+      connection?: string
+      type?: string
+      status?: string
+      search?: string
+    })
+    const page = clampPage(req ? readRequestParam(req, 'page') : opts.page, 1)
+    const perPage = clampPerPage(req ? (readRequestParam(req, 'perPage') ?? readRequestParam(req, 'per_page')) : opts.perPage, 10)
+    const connection = String((req ? readRequestParam(req, 'connection') : opts.connection) ?? 'all') || 'all'
+    const type = String((req ? readRequestParam(req, 'type') : opts.type) ?? 'all') || 'all'
+    const status = String((req ? readRequestParam(req, 'status') : opts.status) ?? 'all') || 'all'
+    const search = String((req ? readRequestParam(req, 'search') : opts.search) ?? '')
     try {
       // The wrapped builder is mutable: every chained call rewrites the
       // same statement text, so a count projection would clobber the
       // data projection on a shared instance. Route both queries
       // through one filter helper over independent builders instead.
-      const applyFilters = (q: any): any => {
+      const applyFilters = (q: ReturnType<typeof db.selectFrom<'query_logs'>>): ReturnType<typeof db.selectFrom<'query_logs'>> => {
         if (connection !== 'all')
           q = q.where('connection', '=', connection)
 
         if (status !== 'all')
-          q = q.where('status', '=', status as any)
+          q = q.where('status', '=', status as 'completed' | 'failed' | 'slow')
 
         if (type !== 'all')
           q = q.where('tags', 'like', `%"${type}"%`)
@@ -193,21 +248,40 @@ export default class QueryController extends Controller {
       }
     }
     catch (error: unknown) {
-      const err = error as Error
-      throw new Error(`Failed to fetch recent queries: ${err.message}`)
+      console.error('[dashboard/api] QueryController.getRecentQueries failed:', error)
+      throw new Error('Failed to fetch recent queries.')
     }
   }
 
   /**
    * Get a list of slow queries
    */
-  async getSlowQueries({
-    page = 1,
-    perPage = 10,
-    threshold = 0,
-    connection = 'all',
-    search = '',
-  }) {
+  async getSlowQueries(
+    input: RequestInstance | {
+      page?: number
+      perPage?: number
+      threshold?: number
+      connection?: string
+      search?: string
+    } = {},
+  ) {
+    const req = isRequestLike(input) ? input : null
+    const opts = req ? {} : (input as {
+      page?: number
+      perPage?: number
+      threshold?: number
+      connection?: string
+      search?: string
+    })
+    const page = clampPage(req ? readRequestParam(req, 'page') : opts.page, 1)
+    const perPage = clampPerPage(req ? (readRequestParam(req, 'perPage') ?? readRequestParam(req, 'per_page')) : opts.perPage, 10)
+    const rawThreshold = req ? readRequestParam(req, 'threshold') : opts.threshold
+    const parsedThreshold = Number(rawThreshold)
+    const threshold = rawThreshold !== undefined && rawThreshold !== '' && Number.isFinite(parsedThreshold)
+      ? parsedThreshold
+      : 0
+    const connection = String((req ? readRequestParam(req, 'connection') : opts.connection) ?? 'all') || 'all'
+    const search = String((req ? readRequestParam(req, 'search') : opts.search) ?? '')
     try {
       let slowThreshold = threshold
       if (slowThreshold < 0)
@@ -215,7 +289,7 @@ export default class QueryController extends Controller {
 
       // Mutable builder: see getRecentQueries for why count and data
       // queries are independent builders sharing one filter helper.
-      const applyFilters = (q: any): any => {
+      const applyFilters = (q: ReturnType<typeof db.selectFrom<'query_logs'>>): ReturnType<typeof db.selectFrom<'query_logs'>> => {
         q = q.where('duration', '>=', slowThreshold)
 
         if (connection !== 'all')
@@ -269,19 +343,33 @@ export default class QueryController extends Controller {
       }
     }
     catch (error: unknown) {
-      const err = error as Error
-      throw new Error(`Failed to fetch slow queries: ${err.message}`)
+      console.error('[dashboard/api] QueryController.getSlowQueries failed:', error)
+      throw new Error('Failed to fetch slow queries.')
     }
   }
 
   /**
    * Get a single query by ID
    */
-  async getQuery(id: number) {
+  async getQuery(input: RequestInstance | number) {
+    let id: number
+    if (isRequestLike(input)) {
+      const fromMethod = typeof input.getParamAsInt === 'function'
+        ? input.getParamAsInt('id')
+        : Number((input as unknown as { params?: Record<string, string> }).params?.id)
+      id = Number(fromMethod)
+    }
+    else {
+      id = Number(input)
+    }
+
+    if (!Number.isInteger(id) || id <= 0)
+      throw new Error('Invalid query id')
+
     try {
       const query = await db
         .selectFrom('query_logs')
-        .selectAll()
+        .select([...dashboardQueryColumns])
         .where('id', '=', id)
         .executeTakeFirst()
 
@@ -304,7 +392,6 @@ export default class QueryController extends Controller {
 
       return {
         ...query,
-        bindings: safeParse(query.bindings, null),
         tags: safeParse(query.tags),
         affected_tables: safeParse(query.affected_tables),
         indexes_used: safeParse(query.indexes_used),
@@ -312,18 +399,27 @@ export default class QueryController extends Controller {
         optimization_suggestions: safeParse(query.optimization_suggestions),
       }
     }
-    catch (error: any) {
-      throw new Error(`Failed to fetch query: ${error.message}`)
+    catch (error: unknown) {
+      if (error instanceof Error && error.message === 'Query not found')
+        throw error
+      console.error('[dashboard/api] QueryController.getQuery failed:', error)
+      throw new Error('Failed to fetch query.')
     }
   }
 
   /**
    * Get query timeline data for charts
    */
-  async getQueryTimeline({
-    timeframe = 'day', // 'day', 'week', 'month'
-    type = 'all',
-  }) {
+  async getQueryTimeline(
+    input: RequestInstance | {
+      timeframe?: string
+      type?: string
+    } = {},
+  ) {
+    const req = isRequestLike(input) ? input : null
+    const opts = req ? {} : (input as { timeframe?: string, type?: string })
+    const timeframe = String((req ? readRequestParam(req, 'timeframe') : opts.timeframe) ?? 'day') || 'day'
+    const type = String((req ? readRequestParam(req, 'type') : opts.type) ?? 'all') || 'all'
     try {
       let bucketWidth: number
       let windowMs: number
@@ -383,8 +479,8 @@ export default class QueryController extends Controller {
       }
     }
     catch (error: unknown) {
-      const err = error as Error
-      throw new Error(`Failed to fetch query timeline: ${err.message}`)
+      console.error('[dashboard/api] QueryController.getQueryTimeline failed:', error)
+      throw new Error('Failed to fetch query timeline.')
     }
   }
 
@@ -440,15 +536,23 @@ export default class QueryController extends Controller {
       }))
     }
     catch (error: unknown) {
-      const err = error as Error
-      throw new Error(`Failed to fetch frequent queries: ${err.message}`)
+      console.error('[dashboard/api] QueryController.getFrequentQueries failed:', error)
+      throw new Error('Failed to fetch frequent queries.')
     }
   }
 
   /**
    * Prune old query logs
    */
-  async pruneQueryLogs() {
+  async pruneQueryLogs(): Promise<{ pruned: number, retentionDays: number }>
+  async pruneQueryLogs(request: RequestInstance): Promise<{ pruned: number, retentionDays: number } | Response>
+  async pruneQueryLogs(request?: RequestInstance): Promise<{ pruned: number, retentionDays: number } | Response> {
+    if (request && isRequestLike(request)) {
+      const denied = await requireDashboardAdmin(request)
+      if (denied)
+        return denied
+    }
+
     try {
       const retentionDays = config.database?.queryLogging?.retention || 7
 
@@ -473,8 +577,8 @@ export default class QueryController extends Controller {
       }
     }
     catch (error: unknown) {
-      const err = error as Error
-      throw new Error(`Failed to prune query logs: ${err.message}`)
+      console.error('[dashboard/api] QueryController.pruneQueryLogs failed:', error)
+      throw new Error('Failed to prune query logs.')
     }
   }
 }

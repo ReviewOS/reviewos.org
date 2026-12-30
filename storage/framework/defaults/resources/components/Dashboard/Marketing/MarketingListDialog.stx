@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Select', '../UI/Textarea')
 <script client>
 import type { MarketingListRecord } from '../../../../app/Actions/Dashboard/Marketing/marketing-list-records'
 
@@ -58,7 +59,7 @@ function markSlugManual(next: string): void {
 }
 
 function submit(): void {
-  if (!name().trim() || !slug().trim())
+  if (busy() || !name().trim() || !slug().trim())
     return
   emit('submit', {
     name: name().trim(),
@@ -74,8 +75,9 @@ function submit(): void {
 <Modal
   :isOpen="open()"
   :title="mode() === 'edit' ? 'Edit email list' : 'Add email list'"
-  description="Settings persist through the EmailList model and its generated API contract."
+  description="Name the list and choose how people join."
   size="lg"
+  :closable="!busy()"
   @close="emit('close')"
 >
     <form id="marketing-list-form" @submit.prevent="submit">

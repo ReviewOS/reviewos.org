@@ -1,6 +1,7 @@
 ---
 name: stacks-path
-description: Use when working with file paths in Stacks - 100+ framework-aware path builder functions for every directory in the project (actions, app, config, database, models, routes, storage, etc.), plus Node.js path utilities (join, resolve, basename, dirname, etc.). Covers @stacksjs/path.
+description: Use for framework-aware project path helpers (appPath, configPath, storagePath, modelsPath) and path utilities.
+disable-model-invocation: true
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -45,7 +46,7 @@ userEventsPath()                   // ~/app/Events.ts
 ```typescript
 actionsPath()                      // ~/storage/framework/core/actions
 buddyPath()                        // ~/storage/framework/core/buddy
-runtimePath()                      // ~/storage/framework/buddy (Buddy output)
+runtimePath()                      // ~/storage/framework/runtime (runtime state)
 buildPath()                        // ~/storage/framework/core/build
 cachePath()                        // ~/storage/framework/core/cache (package source, not cache data)
 cloudPath()                        // ~/storage/framework/core/cloud (package source)

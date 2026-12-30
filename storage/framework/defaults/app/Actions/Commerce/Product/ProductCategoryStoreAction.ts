@@ -2,16 +2,36 @@ import { Action } from '@stacksjs/actions/runtime'
 import { products } from '@stacksjs/commerce'
 import { toSnakeCaseKeys } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
+import { categoryInputError, normalizeFlag } from './product-input'
 
 export default new Action({
   name: 'Product Category Store',
   description: 'Creates a product category through the native commerce module.',
   method: 'POST',
   model: Category,
-  async handle(request: RequestInstance) {
+  async handle(request) {
     await request.validate()
+    const error = categoryInputError(request)
+    if (error)
+      return error
 
-    const data = toSnakeCaseKeys(request.all())
+    const data = toSnakeCaseKeys(request.only([
+      'name',
+      'description',
+      'slug',
+      'image_url',
+      'imageUrl',
+      'is_active',
+      'isActive',
+      'parent_category_id',
+      'parentCategoryId',
+      'display_order',
+      'displayOrder',
+    ]))
+    const flagError = normalizeFlag(data, 'is_active')
+    if (flagError)
+      return flagError
+
     const model = await products.categories.store(data)
 
     return response.json(model)

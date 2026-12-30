@@ -24,8 +24,59 @@ const emit = defineEmits(['change'])
 const searchTerm = state('')
 const matches = state<ProductChoice[]>([])
 const searching = state(false)
+const activeIndex = state(-1)
+const pickerRoot = useRef<HTMLElement>('pickerRoot')
+const listboxId = useId('commerce-product-picker')
 let request = 0
-let timer: ReturnType<typeof setTimeout> | null = null
+const searchSoon = useDebounce(() => { void search(searchTerm().trim()) }, 250)
+
+function dismissMatches(): void {
+  searchSoon.cancel()
+  matches.set([])
+  activeIndex.set(-1)
+}
+
+useClickOutside(pickerRoot, dismissMatches)
+
+onDestroy(() => {
+  searchSoon.cancel()
+})
+
+function optionId(choice: ProductChoice): string {
+  return `${listboxId}-option-${choice.id}`
+}
+
+function activeOptionId(): string {
+  const list = options()
+  const idx = activeIndex()
+  if (idx < 0 || idx >= list.length)
+    return ''
+  return optionId(list[idx]!)
+}
+
+function handleSearchKeydown(event: KeyboardEvent): void {
+  const list = options()
+  if (event.key === 'Escape' && list.length > 0) {
+    event.preventDefault()
+    event.stopPropagation()
+    dismissMatches()
+    return
+  }
+  if (!list.length)
+    return
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    activeIndex.set((activeIndex() + 1) % list.length)
+  }
+  else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    activeIndex.set(activeIndex() <= 0 ? list.length - 1 : activeIndex() - 1)
+  }
+  else if (event.key === 'Enter' && activeIndex() >= 0 && activeIndex() < list.length) {
+    event.preventDefault()
+    add(list[activeIndex()]!)
+  }
+}
 
 async function search(term: string): Promise<void> {
   const current = ++request
@@ -46,13 +97,8 @@ async function search(term: string): Promise<void> {
   if (current !== request)
     return
   matches.set(found)
+  activeIndex.set(-1)
   searching.set(false)
-}
-
-function searchSoon(): void {
-  if (timer)
-    clearTimeout(timer)
-  timer = setTimeout(() => { void search(searchTerm().trim()) }, 250)
 }
 
 function isChosen(id: string): boolean {
@@ -74,6 +120,7 @@ function add(choice: ProductChoice): void {
   emit('change', [...selected(), { id: choice.id, label: choice.label }])
   searchTerm.set('')
   matches.set([])
+  activeIndex.set(-1)
 }
 
 function remove(id: string): void {
@@ -97,19 +144,26 @@ function remove(id: string): void {
   </ul>
   <p :else class="text-gray-500 text-xs dark:text-neutral-400">{{ emptyLabel() }}</p>
 
-  <div :if="!full()" class="relative">
-    <Input v-model:value="searchTerm" type="search" ariaLabel="Search products to add" placeholder="Search products by name or id" @input="searchSoon()" />
-    <ul :if="options().length > 0" class="absolute overflow-auto z-20 mt-1 py-1 max-h-56 w-full bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700 shadow-lg" role="listbox">
-      <li :for="choice in options()" :key="choice.id" role="option">
-        <button type="button" class="flex gap-3 items-center justify-between px-3 py-2 w-full text-left text-sm hover:bg-gray-50 dark:hover:bg-neutral-700" @click="add(choice)">
-          <span class="text-gray-900 truncate dark:text-white">{{ choice.label }}</span>
-          <span class="flex-shrink-0 text-gray-400 text-xs">{{ choice.detail }}</span>
-        </button>
+  <div :if="!full()" ref="pickerRoot" class="relative">
+    <Input v-model:value="searchTerm" type="search" role="combobox" :ariaExpanded="String(options().length > 0)" :ariaControls="listboxId" ariaAutocomplete="list" :ariaActiveDescendant="activeOptionId()" ariaLabel="Search products to add" placeholder="Search products by name or id" @input="searchSoon()" @keydown="handleSearchKeydown" />
+    <ul :if="options().length > 0" :id="listboxId" aria-label="Matching products" class="absolute overflow-auto z-20 mt-1 py-1 max-h-56 w-full bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700 shadow-lg" role="listbox">
+      <li
+        :for="choice in options()"
+        :key="choice.id"
+        :id="optionId(choice)"
+        role="option"
+        :aria-selected="String(activeOptionId() === optionId(choice))"
+        class="flex gap-3 items-center justify-between px-3 py-2 w-full text-left text-sm transition-colors cursor-pointer"
+        :class="activeOptionId() === optionId(choice) ? 'bg-blue-50 dark:bg-blue-950/40' : 'hover:bg-gray-50 dark:hover:bg-neutral-700'"
+        @click="add(choice)"
+      >
+        <span class="text-gray-900 truncate dark:text-white">{{ choice.label }}</span>
+        <span class="flex-shrink-0 text-gray-500 text-xs dark:text-neutral-400">{{ choice.detail }}</span>
       </li>
     </ul>
-    <p :if="searching()" class="mt-1 text-gray-400 text-xs">Searching...</p>
+    <p :if="searching()" role="status" class="mt-1 text-gray-500 text-xs dark:text-neutral-400">Searching...</p>
   </div>
 
-  <p :if="error()" class="text-red-600 text-xs dark:text-red-400">{{ error() }}</p>
+  <p :if="error()" role="alert" class="text-red-600 text-xs dark:text-red-400">{{ error() }}</p>
   <p :else-if="hint()" class="text-gray-500 text-xs dark:text-neutral-400">{{ hint() }}</p>
 </div>

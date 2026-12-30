@@ -70,15 +70,22 @@ export function useNavigation(): NavigationSnapshot {
       const parts = window.location.pathname.split('/').filter(Boolean)
       if (parts.length === 0) return ''
       const i = index < 0 ? parts.length + index : index
-      return parts[i] ?? ''
+      const raw = parts[i] ?? ''
+      if (!raw) return ''
+      try {
+        return decodeURIComponent(raw)
+      }
+      catch {
+        return raw
+      }
     },
 
     urlIdParam: () => {
       if (typeof window === 'undefined') return null
       const last = window.location.pathname.split('/').filter(Boolean).pop()
-      if (!last) return null
+      if (!last || !/^\d+$/.test(last)) return null
       const n = Number(last)
-      return Number.isFinite(n) && n > 0 ? n : null
+      return Number.isSafeInteger(n) && n > 0 ? n : null
     },
 
     urlQuery: (name: string) => {
@@ -88,12 +95,20 @@ export function useNavigation(): NavigationSnapshot {
 
     replacePath: (next: string) => {
       if (typeof window === 'undefined') return
-      window.history.replaceState({}, '', next)
+      window.history.replaceState(window.history.state, '', next)
     },
 
     openExternal: (url: string) => {
       if (typeof window === 'undefined') return
-      window.open(url, '_blank', 'noopener,noreferrer')
+      try {
+        const parsed = new URL(url, window.location.href)
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+          return
+        window.open(parsed.href, '_blank', 'noopener,noreferrer')
+      }
+      catch {
+        // Ignore invalid URLs.
+      }
     },
   }
 }

@@ -7,7 +7,8 @@ export default new Action({
   name: 'Category Update',
   description: 'Category Update ORM Action',
   method: 'PATCH',
-  async handle(request: RequestInstance) {
+  model: 'Categorizable',
+  async handle(request) {
     /*
      * PATCH, so these are NOT required: a partial update sends the fields it
      * means to change. The messages used to say "X is required", which fires on
@@ -34,7 +35,11 @@ export default new Action({
     // Only the fields the request sent: an absent one copied through
     // request.get() reached the query as undefined, which binds NULL and
     // erased the stored value (stacksjs/stacks#3010).
-    const data = request.only(['name', 'description'])
+    const raw = request.only(['name', 'description'])
+    const data = {
+      ...(raw.name !== undefined ? { name: raw.name } : {}),
+      ...(raw.description != null ? { description: raw.description } : {}),
+    }
 
     const model = await categorizable.update({ id, ...data })
 

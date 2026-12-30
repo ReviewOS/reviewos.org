@@ -1,6 +1,4 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
-import { db } from '@stacksjs/database/runtime'
 import { transaction } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
 import { dashboardOperationalError } from '../dashboard-response'
@@ -27,7 +25,8 @@ export default new Action({
   name: 'CommentUpdateAction',
   description: 'Updates a CMS comment status from the dashboard.',
   method: 'PATCH',
-  async handle(request: RequestInstance) {
+  model: 'Comment',
+  async handle(request) {
     const id = rowId(request)
 
     if (!id)
@@ -45,8 +44,7 @@ export default new Action({
 
     if (source === 'commentables') {
       try {
-        const comment = await transaction(async (rawTrx) => {
-          const trx = rawTrx as unknown as typeof db
+        const comment = await transaction(async (trx) => {
           if (!await rowExists('commentables', id, trx))
             return null
 
@@ -59,7 +57,7 @@ export default new Action({
               approved_at: stored === 'approved' ? now : null,
               rejected_at: stored === 'rejected' ? now : null,
               updated_at: timestamp(),
-            } as any)
+            })
             .where('id', '=', id)
             .execute()
 
@@ -80,8 +78,7 @@ export default new Action({
     }
 
     try {
-      const comment = await transaction(async (rawTrx) => {
-        const trx = rawTrx as unknown as typeof db
+      const comment = await transaction(async (trx) => {
         if (!await rowExists('comments', id, trx))
           return null
 
@@ -91,7 +88,7 @@ export default new Action({
             status,
             is_approved: status === 'approved',
             updated_at: timestamp(),
-          } as any)
+          })
           .where('id', '=', id)
           .execute()
 

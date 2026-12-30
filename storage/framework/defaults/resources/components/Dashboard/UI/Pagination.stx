@@ -11,7 +11,15 @@ const maxVisiblePages = useReactiveProp('maxVisiblePages', 5)
 const emit = defineEmits(['page', 'prev', 'next', 'per-page'])
 const selectedItemsPerPage = state(20)
 
-const perPageOptions = [10, 20, 25, 50, 100]
+const basePerPageOptions = [10, 20, 25, 50, 100]
+
+const perPageOptions = derived(() => {
+  const active = Number(itemsPerPage())
+  const options = [...basePerPageOptions]
+  if (Number.isFinite(active) && active > 0 && !options.includes(active))
+    options.push(active)
+  return options.sort((a, b) => a - b)
+})
 
 effect(() => {
   selectedItemsPerPage.set(itemsPerPage())
@@ -23,17 +31,20 @@ const totalPages = derived(() => {
   return Math.max(1, Math.ceil(totalItems() / Math.max(1, itemsPerPage())))
 })
 
-const rangeStart = derived(() => totalItems() === 0 ? 0 : (currentPage() - 1) * itemsPerPage() + 1)
-const rangeEnd = derived(() => Math.min(currentPage() * itemsPerPage(), totalItems()))
+const effectivePage = derived(() => Math.min(Math.max(1, currentPage()), totalPages()))
+const rangeStart = derived(() => totalItems() === 0 ? 0 : (effectivePage() - 1) * itemsPerPage() + 1)
+const rangeEnd = derived(() => Math.min(effectivePage() * itemsPerPage(), totalItems()))
+
+type PageItem = number | 'ellipsis-start' | 'ellipsis-end'
 
 const visiblePages = derived(() => {
   const total = totalPages()
-  const current = currentPage()
+  const current = effectivePage()
   const maximum = Math.max(3, maxVisiblePages())
   if (total <= maximum)
     return Array.from({ length: total }, (_, index) => index + 1)
 
-  const pages: Array<number | 'ellipsis-start' | 'ellipsis-end'> = [1]
+  const pages: PageItem[] = [1]
   const windowSize = Math.max(1, maximum - 2)
   let start = Math.max(2, current - Math.floor(windowSize / 2))
   let end = Math.min(total - 1, start + windowSize - 1)
@@ -49,24 +60,24 @@ const visiblePages = derived(() => {
   return pages
 })
 
-function goToPage(page: number): void {
-  if (page < 1 || page > totalPages() || page === currentPage())
+function goToPage(page: PageItem): void {
+  if (typeof page !== 'number' || page < 1 || page > totalPages() || page === effectivePage())
     return
   emit('page', page)
 }
 
 function previousPage(): void {
-  if (currentPage() <= 1)
+  if (effectivePage() <= 1)
     return
   emit('prev')
-  emit('page', currentPage() - 1)
+  emit('page', effectivePage() - 1)
 }
 
 function nextPage(): void {
-  if (currentPage() >= totalPages())
+  if (effectivePage() >= totalPages())
     return
   emit('next')
-  emit('page', currentPage() + 1)
+  emit('page', effectivePage() + 1)
 }
 
 function emitItemsPerPage(event: Event): void {
@@ -78,8 +89,8 @@ function emitItemsPerPage(event: Event): void {
   <div class="flex flex-wrap gap-4 items-center text-neutral-500 text-sm dark:text-neutral-400">
     <label :if="showItemsPerPage()" class="flex gap-2 items-center">
       <span>Show</span>
-      <select x-model.number="selectedItemsPerPage" class="px-2 py-1.5 text-neutral-700 text-sm dark:text-neutral-200 bg-white dark:bg-neutral-800 border border-neutral-300 rounded-md dark:border-neutral-600" @change="emitItemsPerPage($event)">
-        <option :for="option in perPageOptions" :value="option">{{ option }}</option>
+      <select aria-label="Items per page" x-model.number="selectedItemsPerPage" class="px-2 py-1.5 text-neutral-700 text-sm dark:text-neutral-200 bg-white dark:bg-neutral-800 border border-neutral-300 rounded-md dark:border-neutral-600 focus-visible:ring-2 focus-visible:ring-blue-500/40 focus:outline-none" @change="emitItemsPerPage($event)">
+        <option :for="option in perPageOptions()" :key="option" :value="option">{{ option }}</option>
       </select>
       <span>per page</span>
     </label>
@@ -93,22 +104,22 @@ function emitItemsPerPage(event: Event): void {
   </div>
 
   <nav class="flex gap-1 items-center" aria-label="Pagination">
-    <Button variant="secondary" iconOnly :disabled="currentPage() <= 1" ariaLabel="Previous page" @click="previousPage">
-      <span class="block h-5 w-5 i-hugeicons-arrow-left-01"></span>
+    <Button variant="secondary" iconOnly :disabled="effectivePage() <= 1" ariaLabel="Previous page" @click="previousPage">
+      <span aria-hidden="true" class="block h-5 w-5 i-hugeicons-arrow-left-01"></span>
     </Button>
 
-    <div :for="page in visiblePages()" class="contents">
-      <span :if="typeof page !== 'number'" class="px-2 text-neutral-500 dark:text-neutral-500">...</span>
-      <Button :if="typeof page === 'number' && page === currentPage()" @click="goToPage(page)">
-        <span aria-current="page">{{ page }}</span>
+    <div :for="page in visiblePages()" :key="String(page)" class="contents">
+      <span :if="typeof page !== 'number'" aria-hidden="true" class="px-2 text-neutral-500 dark:text-neutral-400">...</span>
+      <Button :if="typeof page === 'number' && page === effectivePage()" ariaCurrent="page" :ariaLabel="'Page ' + page" @click="goToPage(page)">
+        {{ page }}
       </Button>
-      <Button :if="typeof page === 'number' && page !== currentPage()" variant="secondary" @click="goToPage(page)">
+      <Button :if="typeof page === 'number' && page !== effectivePage()" variant="secondary" :ariaLabel="'Page ' + page" @click="goToPage(page)">
         {{ page }}
       </Button>
     </div>
 
-    <Button variant="secondary" iconOnly :disabled="currentPage() >= totalPages()" ariaLabel="Next page" @click="nextPage">
-      <span class="block h-5 w-5 i-hugeicons-arrow-right-01"></span>
+    <Button variant="secondary" iconOnly :disabled="effectivePage() >= totalPages()" ariaLabel="Next page" @click="nextPage">
+      <span aria-hidden="true" class="block h-5 w-5 i-hugeicons-arrow-right-01"></span>
     </Button>
   </nav>
 </div>

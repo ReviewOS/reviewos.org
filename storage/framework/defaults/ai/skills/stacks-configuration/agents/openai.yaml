@@ -1,0 +1,5 @@
+interface:
+  display_name: "Stacks Configuration"
+  short_description: "Project-level config - bunfig.toml preload order, tsconfig/tsgo chain, workspaces, .env, scripts."
+policy:
+  allow_implicit_invocation: false

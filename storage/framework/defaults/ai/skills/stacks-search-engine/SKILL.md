@@ -1,6 +1,6 @@
 ---
 name: stacks-search-engine
-description: Use when implementing search in Stacks - full-text search with Meilisearch or Algolia backends, document indexing, search settings management, the useSearch model trait for automatic indexing, or search driver configuration. Covers @stacksjs/search-engine and config/search-engine.ts.
+description: Use for full-text search - Meilisearch/Algolia, indexing, settings, useSearch trait.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -91,6 +91,7 @@ buddy search-engine:update --flush            # flush before re-indexing
 buddy search-engine:update --settings         # update search settings only
 buddy search-engine:settings                  # list current settings
 buddy search-engine:settings --model Product  # settings for specific model
+buddy search:status                           # health, memory, documents per index; non-zero when unhealthy
 ```
 
 ## Driver Comparison
@@ -104,13 +105,17 @@ buddy search-engine:settings --model Product  # settings for specific model
 ## config/search-engine.ts
 
 ```typescript
-{ driver: 'opensearch' }  // 'meilisearch' | 'algolia' | 'opensearch' | 'typesense'
+{ driver: env.SEARCH_ENGINE_DRIVER || 'meilisearch' }  // 'meilisearch' | 'algolia' | 'opensearch' | 'typesense'
 ```
 
-Environment variables: `MEILISEARCH_HOST`, `MEILISEARCH_KEY`, `SEARCH_ENGINE_DRIVER`
+Environment variables: `SEARCH_ENGINE_DRIVER`; `MEILISEARCH_HOST`, `MEILISEARCH_KEY`;
+`TYPESENSE_HOST`, `TYPESENSE_PORT`, `TYPESENSE_PROTOCOL`, `TYPESENSE_API_KEY`;
+`OPENSEARCH_HOST`, `OPENSEARCH_PORT`, `OPENSEARCH_PROTOCOL`, `OPENSEARCH_AUTH`;
+`ALGOLIA_APP_ID`, `ALGOLIA_API_KEY`, `ALGOLIA_SEARCH_KEY`. Drivers read them through
+`config.searchEngine`, never `process.env`.
 
 ## Gotchas
-- Default driver is `opensearch` - configure in config or env
+- Default driver is `meilisearch` - set `SEARCH_ENGINE_DRIVER` to change it
 - A selected driver must implement the complete `SearchEngineDriver` surface; never satisfy the type with an empty cast
 - `useSearch` trait determines which model fields are indexed
 - `displayable` controls which fields appear in search results
@@ -122,8 +127,9 @@ Environment variables: `MEILISEARCH_HOST`, `MEILISEARCH_KEY`, `SEARCH_ENGINE_DRI
 - Algolia requires API keys from your Algolia dashboard
 - Settings updates don't re-index - run `search-engine:update` after changes
 - Bulk reindex, flush and settings updates use the schema's model scope: application models override defaults, nested models are included, and framework defaults are a fallback unless explicitly enabled. Maintenance commands exit nonzero on provider errors.
-- Model reindexing uses bounded chunks. Query, projection and provider failures propagate without retrying the entire table through `all()`. Legacy adapters without chunking still send bounded projection and write batches.
-- Chunk queries order by the model's primary key, so database page plans cannot repeat or omit unchanged records during a rebuild.
+- Model reindexing pages by primary key (keyset: `WHERE pk > last ORDER BY pk LIMIT n`), never OFFSET. Query, projection and provider failures propagate without retrying the entire table through `all()`; a model with no query builder is loaded whole only when it has at most 10,000 rows.
+- Large non-model data: `buddy search:import <index> <file.jsonl[.zst]>` / `importDocuments()` stream with bounded memory (Typesense).
+- Zero-downtime rebuilds: `buddy search:reindex <Model> --swap` (Typesense, OpenSearch aliases); roll back with `buddy search:alias`.
 
 
 ## Readiness and driver boundaries

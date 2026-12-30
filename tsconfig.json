@@ -17,6 +17,22 @@
   // deliberately never reaches into them.
   "extends": "./storage/framework/tsconfig.app.json",
   "compilerOptions": {
+    /* Path aliases. Stated here, relative to this file, because Bun does not
+       resolve the ones the framework config declares: without this block
+       `~/app/...` typechecks and then fails at run time. */
+    "paths": {
+      "Actions/*": ["./app/Actions/*"],
+      "Commands/*": ["./app/Commands/*"],
+      "Jobs/*": ["./app/Jobs/*"],
+      "Middleware/*": ["./app/Middleware/*"],
+      "Models/*": ["./app/Models/*"],
+      "Notifications/*": ["./app/Notifications/*"],
+      "@stacksjs/defaults/*": ["./storage/framework/defaults/*", "./node_modules/@stacksjs/defaults/*"],
+      "~/*": ["./*"],
+      "@/*": ["./resources/*"],
+      "/__deps/charts.js": ["./node_modules/@stacksjs/charts"]
+    },
+
     /* Language and environment */
     "target": "esnext",
     "lib": ["esnext", "dom"],

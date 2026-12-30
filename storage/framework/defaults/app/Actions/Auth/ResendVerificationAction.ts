@@ -1,11 +1,12 @@
-// No imports needed - everything is auto-imported!
+import { Action } from '@stacksjs/actions/runtime'
+import { response } from '@stacksjs/router'
 
 export default new Action({
   name: 'ResendVerificationAction',
   description: 'Resend email verification link',
   method: 'POST',
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const user = await request.user()
 
     if (!user) {

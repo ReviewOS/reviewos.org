@@ -1,0 +1,40 @@
+<script client>
+import { useSettingsWindow } from '@stacksjs/defaults/views/dashboard/composables/useSettingsWindow'
+
+const settingsWindow = useSettingsWindow
+const query = settingsWindow.query
+const search = useRef<HTMLInputElement>('settingsSearch')
+const emit = defineEmits(['open-result'])
+
+function isEditingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement))
+    return false
+  return Boolean(target.closest('textarea, input, [contenteditable="true"], .cm-editor, [data-code-editor]'))
+}
+
+useEventListener('keydown', (event: KeyboardEvent) => {
+  if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k')
+    return
+  if (isEditingTarget(event.target))
+    return
+  event.preventDefault()
+  settingsWindow.browserNavOpen.set(true)
+  nextTick(() => {
+    search.current?.focus()
+    search.current?.select()
+  })
+})
+
+function clearSearch(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && query()) {
+    event.preventDefault()
+    query.set('')
+  }
+}
+</script>
+
+<form class="dashboard-settings-search" role="search" @submit.prevent="emit('open-result')">
+  <span class="i-f7-search" aria-hidden="true"></span>
+  <input x-model="query" ref="settingsSearch" type="search" placeholder="Search settings" aria-label="Search settings"
+    autocomplete="off" @keydown="clearSearch($event)">
+</form>

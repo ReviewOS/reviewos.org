@@ -1,5 +1,11 @@
+import process from 'node:process'
 import { HttpError } from '@stacksjs/error-handling'
 import { Middleware } from '@stacksjs/router'
+
+function isDevelopmentEnv(): boolean {
+  const env = (process.env.APP_ENV || process.env.NODE_ENV || '').trim().toLowerCase()
+  return env === 'development'
+}
 
 /**
  * Token Abilities Middleware
@@ -22,11 +28,12 @@ export default new Middleware({
   async handle(request) {
     // Get the required abilities from middleware parameters
     // This would be passed like 'abilities:read,write'
-    const requiredAbilities = request._middlewareParams?.abilities?.split(',') || []
+    const requiredAbilities = (request._middlewareParams?.abilities?.split(',') || [])
+      .map((a: string) => a.trim())
+      .filter(Boolean)
 
     if (requiredAbilities.length === 0) {
-      // No abilities required, pass through
-      return
+      throw new HttpError(500, 'Abilities middleware requires at least one ability parameter')
     }
 
     // Get the current access token
@@ -49,7 +56,10 @@ export default new Middleware({
     // Check if token has ALL required abilities
     for (const ability of requiredAbilities) {
       if (!tokenAbilities.includes(ability.trim())) {
-        throw new HttpError(403, `Missing required ability: ${ability.trim()}`)
+        const message = isDevelopmentEnv()
+          ? `Missing required ability: ${ability.trim()}`
+          : 'Forbidden.'
+        throw new HttpError(403, message)
       }
     }
   },

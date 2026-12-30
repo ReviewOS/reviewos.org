@@ -1,12 +1,17 @@
 import type { RequestInstance } from '@stacksjs/types'
 import type { ModelOption } from './model-relations'
+import type { DashboardModelLike } from './model-types'
 import { Action } from '@stacksjs/actions/runtime'
+import { getDatabaseDialect } from '@stacksjs/database/runtime'
+import { auditsModelReads, recordModelRead } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
+import { safeGet } from '../../../../resources/functions/dashboard/data'
 import { resolveDashboardModel } from '../../../../resources/functions/dashboard/model-access'
+import { containsPattern } from '../Content/content-list'
 import { dashboardOperationalError } from '../dashboard-response'
 import { optionsFromRows } from './model-options'
 import { modelHintColumn, modelLabelColumn } from './model-relations'
-import { humanizeIdentifier, isValidModelSlug, slugToPascal } from './model-write'
+import { isValidModelSlug, modelRowKey, modelSingular, slugToPascal } from './model-write'
 
 /** How many records a search offers. A picker is for finding one, not browsing. */
 const OPTION_LIMIT = 20
@@ -18,10 +23,25 @@ interface OptionsInput {
   ids?: unknown
 }
 
-function parseIds(raw: unknown): number[] {
+/** The ids asked about: numbers, or for a model keyed by a string it declares, those strings. */
+function parseIds(raw: unknown, keyedByString = false): Array<number | string> {
   const parts = Array.isArray(raw) ? raw : String(raw ?? '').split(',')
-  const ids = parts.map(part => Number.parseInt(String(part).trim(), 10)).filter(id => Number.isSafeInteger(id) && id > 0)
-  return [...new Set(ids)].slice(0, ID_LIMIT)
+  if (keyedByString)
+    return [...new Set(parts.map(part => String(part).trim()).filter(id => id.length > 0 && id.length <= 512))].slice(0, ID_LIMIT)
+
+  const parsed: number[] = []
+
+  for (const part of parts) {
+    const text = String(part).trim()
+    if (!/^[1-9]\d*$/.test(text))
+      continue
+
+    const id = Number(text)
+    if (Number.isSafeInteger(id) && id > 0)
+      parsed.push(id)
+  }
+
+  return [...new Set(parsed)].slice(0, ID_LIMIT)
 }
 
 /**
@@ -46,53 +66,80 @@ export default new Action({
       return response.json({ message: 'Model slug must be lowercase kebab-case.' }, 400)
 
     const modelName = slugToPascal(slug)
-    let Model: any
+    let Model: DashboardModelLike | null
+
     try {
-      Model = await resolveDashboardModel(modelName)
+      Model = await resolveDashboardModel(modelName) as DashboardModelLike | null
     }
     catch (error) {
       return dashboardOperationalError(error, `${modelName} could not be loaded.`, 'ModelOptionsAction.resolve')
     }
+
     if (!Model || typeof Model.where !== 'function')
       return response.json({ message: `No ORM model named ${modelName}.` }, 404)
 
     const input = request.all()
     const q = String(input.q ?? '').trim().slice(0, 100)
-    const ids = parseIds(input.ids)
+    const keyedByString = Model.autoIncrement === false
+    const key = modelRowKey(Model)
+    const hasIdsParam = input.ids !== undefined && input.ids !== null && (Array.isArray(input.ids) ? input.ids.length > 0 : String(input.ids).trim() !== '')
+    const ids = parseIds(input.ids, keyedByString)
     const labelColumn = modelLabelColumn(Model)
     const hintColumn = modelHintColumn(Model)
-    const modelLabel = humanizeIdentifier(modelName)
+    const modelLabel = modelSingular(Model, modelName)
+
+    if (hasIdsParam && ids.length === 0)
+      return { options: [], modelLabel, labelColumn }
 
     try {
       // Built the way the model browser builds its search: from the model's
       // own query, with raw conditions inside the group.
-      let query = Model.query() as any
+      const dialect = getDatabaseDialect()
+      let query = Model.query!()
+
       if (ids.length > 0) {
-        query = query.whereIn('id', ids)
+        query = query.whereIn(key, ids)
       }
       else if (q) {
-        const numeric = /^\d+$/.test(q) ? Number(q) : null
+        const numericCandidate = /^[1-9]\d{0,15}$/.test(q) ? Number(q) : null
+        const numeric = numericCandidate !== null && Number.isSafeInteger(numericCandidate) ? numericCandidate : null
+        const pattern = containsPattern(q)
         const conditions: Array<[string, string | number]> = [labelColumn, hintColumn]
           .filter((column): column is string => Boolean(column))
-          // Lowercased on both sides: a model query's LIKE is case-sensitive
-          // on PostgreSQL (stacksjs/stacks#3202).
-          .map(column => [`LOWER(${column}) LIKE LOWER(?)`, `%${q}%`])
-        if (numeric !== null)
-          conditions.push(['id = ?', numeric])
+          // Lowercased on both sides with escaped wildcards so `_` and `%`
+          // match literally on every SQL dialect (stacksjs/stacks#3202).
+          .map(column => [`LOWER(${dialect === 'postgres' ? `CAST(${column} AS TEXT)` : column}) LIKE ? ESCAPE '!'`, pattern])
+        // The record's own key, typed in: an id, or a declared key's value.
+        if (keyedByString)
+          conditions.push([`${key} = ?`, q])
+        else if (numeric !== null)
+          conditions.push([`${key} = ?`, numeric])
         // Nothing to search by name and the term is not an id: no match, not everything.
         if (conditions.length === 0)
           return { options: [], modelLabel, labelColumn }
-        query = query.whereGroup((group: any) => {
+
+        query = query.whereGroup((group) => {
           for (const [index, [condition, value]] of conditions.entries())
             group = index === 0 ? group.whereRaw(condition, value) : group.orWhereRaw(condition, value)
           return group
         })
       }
 
-      const rows = await query.orderBy(labelColumn ?? 'id', 'asc').take(ids.length > 0 ? ID_LIMIT : OPTION_LIMIT).get() as any[]
+      const rows = await query.orderBy(labelColumn ?? key, 'asc').take(ids.length > 0 ? ID_LIMIT : OPTION_LIMIT).get()
       const list = Array.isArray(rows) ? rows : []
 
       const options: ModelOption[] = await optionsFromRows(Model, modelName, list)
+
+      if (auditsModelReads(Model)) {
+        try {
+          const result = response.json({ options, modelLabel, labelColumn }, { status: 200, headers: { 'Cache-Control': 'private, no-store' } })
+          await recordModelRead(modelName, 'index', list.map(row => safeGet(row, key, null)))
+          return result
+        }
+        catch (error) {
+          return dashboardOperationalError(error, `${modelLabel} records could not be audited.`, 'ModelOptionsAction.readAudit', 503)
+        }
+      }
 
       return { options, modelLabel, labelColumn }
     }

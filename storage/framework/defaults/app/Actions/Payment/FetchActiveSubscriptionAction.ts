@@ -8,7 +8,7 @@ export default new Action({
   name: 'FetchActiveSubscriptionAction',
   description: 'Fetch the current active subscription',
   method: 'GET',
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const user = await request.user()
 
     if (!user)
@@ -19,7 +19,10 @@ export default new Action({
 
     try {
       const active = await user.activeSubscription()
-      return response.json(active ? { subscription: active.subscription, providerSubscription: forBrowser(active.providerSubscription) } : null)
+      // The local row can still say active while its cancellation webhook is pending.
+      if (!active || active.providerSubscription.status === 'canceled')
+        return response.json(null)
+      return response.json({ subscription: active.subscription, providerSubscription: forBrowser(active.providerSubscription) })
     }
     catch (error) {
       return paymentFailure(error)

@@ -7,7 +7,7 @@ export default new Action({
   name: 'Tag Update',
   description: 'Tag Update ORM Action',
   method: 'PATCH',
-  async handle(request: RequestInstance) {
+  async handle(request) {
     /*
      * PATCH, so these are NOT required: a partial update sends the fields it
      * means to change. The messages used to say "X is required", which fires on
@@ -35,7 +35,7 @@ export default new Action({
     // erased the stored value (stacksjs/stacks#3010).
     const data = {
       id,
-      ...request.only(['name', 'description']),
+      ...(request.only(['name', 'description']) as { name?: string, description?: string }),
     }
 
     const model = await tags.update(data)

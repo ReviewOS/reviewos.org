@@ -1,11 +1,12 @@
 import type { QueryBuilderDialect } from '@stacksjs/database/runtime'
 import { db, getDatabaseDialect } from '@stacksjs/database/runtime'
+import { escapeCsvCell } from '../dashboard-csv'
 import type { QueryReader } from '../Content/content-list'
 import { containsPattern, countOf, LIST_PAGE_SIZES, pageWithin, queryText } from '../Content/content-list'
 import type { CommerceCustomerRecord, CommerceCustomerStatus, CommerceCustomerSummary } from './commerce-customer-records'
 import { normalizeCommerceCustomerRecord } from './commerce-customer-records'
 import type { CommerceSqlRunner } from './commerce-sql'
-import { asText, binder, sqlRows } from './commerce-sql'
+import { asText, binder, MAX_COMMERCE_EXPORT_ROWS, sqlRows } from './commerce-sql'
 
 /**
  * One page of customers, searched, filtered, sorted and counted by the
@@ -152,18 +153,21 @@ export async function readCustomersForExport(
   run: CommerceSqlRunner = db,
   dialect: QueryBuilderDialect = getDatabaseDialect(),
   batchSize: number = 500,
+  maxRows: number = MAX_COMMERCE_EXPORT_ROWS,
 ): Promise<CommerceCustomerRecord[]> {
   const { where, values } = customerFilter(query, dialect)
   const records: CommerceCustomerRecord[] = []
-  for (let offset = 0; ; offset += batchSize) {
+  for (let offset = 0; records.length < maxRows; offset += batchSize) {
+    const take = Math.min(batchSize, maxRows - records.length)
     const batch = sqlRows(await run.unsafe(
-      `SELECT * FROM customers${where}${orderBy(query, dialect)} LIMIT ${batchSize} OFFSET ${offset}`,
+      `SELECT * FROM customers${where}${orderBy(query, dialect)} LIMIT ${take} OFFSET ${offset}`,
       values,
     ).execute())
     records.push(...batch.map(normalizeCommerceCustomerRecord))
-    if (batch.length < batchSize)
+    if (batch.length < take)
       return records
   }
+  return records
 }
 
 /** A byte order mark, so spreadsheet apps read the file as UTF-8. */
@@ -171,7 +175,7 @@ const BOM = String.fromCharCode(0xFEFF)
 
 /** The CSV "Export filtered" downloads: the page's columns, for every matching customer. */
 export function customersCsv(records: CommerceCustomerRecord[], currency: string, minor: (amount: number, currency: string) => string): string {
-  const escape = (value: string): string => `"${value.replaceAll('"', '""')}"`
+  const escape = (value: string): string => escapeCsvCell(value, { alwaysQuote: true })
   const header = ['Name', 'Email', 'Phone', 'Status', `Total spent (${currency})`, 'Last order', 'Avatar URL']
   const lines = records.map(record => [
     record.name,

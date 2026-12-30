@@ -1,8 +1,9 @@
+import { raw } from 'bun-query-builder'
 import { db, getDatabaseDialect, sqlHelpers } from '@stacksjs/database/runtime'
 import type { CommentableRow, CommentStatus, DashboardComment } from './comment-input'
 import { COMMENT_STATUSES, commentableRecord, dashboardStatusForCommentable, isMissingTableError, isSafeTableName, newestFirst, normalizeCommentStatus, parseCommentableRow } from './comment-input'
 import type { ListQuery, QueryReader } from './content-list'
-import { countOf, pageWithin, parseListQuery, queryText } from './content-list'
+import { containsPattern, countOf, pageWithin, parseListQuery, queryText } from './content-list'
 
 /**
  * One page of the dashboard's comments, read by the database.
@@ -90,18 +91,18 @@ function legacyRecord(row: CommentRow): DashboardComment {
 }
 
 /** `comments.status` is an enum or CHECK of exactly these values, so it compares as is. */
-function legacyFiltered(query: CommentListQuery): any {
-  let chain: any = db.selectFrom('comments')
+function legacyFiltered(query: CommentListQuery) {
+  let chain = db.selectFrom('comments')
   if (query.status !== 'all')
     chain = chain.where('status', '=', query.status)
   if (query.search) {
-    const term = `%${query.search}%`
-    chain = chain.whereGroup((group: any) => group
-      .whereLike('content', term)
-      .orWhereLike('body', term)
-      .orWhereLike('author_name', term)
-      .orWhereLike('author_email', term)
-      .orWhereLike('post_title', term))
+    const term = containsPattern(query.search)
+    chain = chain.whereGroup(group => group
+      .whereRaw(raw`LOWER(content) LIKE ${term} ESCAPE '!'`)
+      .orWhereRaw(raw`LOWER(body) LIKE ${term} ESCAPE '!'`)
+      .orWhereRaw(raw`LOWER(author_name) LIKE ${term} ESCAPE '!'`)
+      .orWhereRaw(raw`LOWER(author_email) LIKE ${term} ESCAPE '!'`)
+      .orWhereRaw(raw`LOWER(post_title) LIKE ${term} ESCAPE '!'`))
   }
   return chain
 }
@@ -123,16 +124,43 @@ async function legacyRows(query: CommentListQuery, limit: number): Promise<Dashb
 
 /* -------------------------------------------------------- commentables */
 
+const NON_COMMENTABLE_TABLES = new Set([
+  'users',
+  'personal_access_tokens',
+  'oauth_access_tokens',
+  'oauth_refresh_tokens',
+  'password_resets',
+  'magic_link_tokens',
+  'sessions',
+  'roles',
+  'permissions',
+  'role_permissions',
+  'user_roles',
+  'teams',
+  'team_members',
+  'team_invitations',
+  'failed_jobs',
+  'jobs',
+  'logs',
+  'errors',
+  'requests',
+  'query_logs',
+  'webhook_endpoints',
+  'webhook_deliveries',
+  'feedback_tokens',
+  'migrations',
+])
+
 /**
  * The column that names each kind of thing a trait comment was left on, by
- * table: its title, else its name. A type that is not a safe identifier, has
- * no such table, or has neither column has none, and its comments show a
- * plain `posts #3` label, as they always did.
+ * table: its title, else its name. Sensitive system/auth tables and invalid
+ * identifiers are skipped so `commentables_type` can never probe unrelated
+ * internal tables.
  */
 async function ownerLabelColumns(types: string[]): Promise<Map<string, 'title' | 'name'>> {
   const columns = new Map<string, 'title' | 'name'>()
   for (const type of types) {
-    if (!isSafeTableName(type))
+    if (!isSafeTableName(type) || NON_COMMENTABLE_TABLES.has(type.toLowerCase()))
       continue
     for (const column of ['title', 'name'] as const) {
       try {
@@ -162,7 +190,16 @@ async function ownerLabels(rows: CommentableRow[], columns: Map<string, 'title' 
 
   for (const [type, ids] of idsByType) {
     const column = columns.get(type)!
-    const owners = await (db as any).selectFrom(type).select(['id', column]).whereIn('id', [...new Set(ids)]).execute() as Array<Record<string, unknown>>
+    const dynamicDb = db as unknown as {
+      selectFrom: (table: string) => {
+        select: (cols: readonly string[]) => {
+          whereIn: (col: string, vals: readonly number[]) => {
+            execute: () => Promise<Array<Record<string, unknown>>>
+          }
+        }
+      }
+    }
+    const owners = await dynamicDb.selectFrom(type).select(['id', column]).whereIn('id', [...new Set(ids)]).execute()
     for (const owner of owners) {
       const label = String(owner[column] ?? '').trim()
       if (label)
@@ -206,11 +243,11 @@ function commentableWhere(query: CommentListQuery, columns: Map<string, 'title' 
     clauses.push(COMMENTABLE_STATUS_SQL[query.status])
 
   if (query.search) {
-    const term = `%${query.search}%`
+    const term = containsPattern(query.search)
     const searched = guestAuthors ? ['title', 'body', 'author_name', 'author_email'] : ['title', 'body']
-    const matches = searched.map(column => `LOWER(${column}) LIKE LOWER(${bind(term)})`)
+    const matches = searched.map(column => `LOWER(${column}) LIKE ${bind(term)} ESCAPE '!'`)
     for (const [type, column] of columns)
-      matches.push(`(commentables_type = '${type}' AND commentables_id IN (SELECT id FROM ${type} WHERE LOWER(${column}) LIKE LOWER(${bind(term)})))`)
+      matches.push(`(commentables_type = '${type}' AND commentables_id IN (SELECT id FROM ${type} WHERE LOWER(${column}) LIKE ${bind(term)} ESCAPE '!'))`)
     clauses.push(`(${matches.join(' OR ')})`)
   }
 
@@ -287,7 +324,8 @@ export async function readCommentPage(query: CommentListQuery): Promise<CommentP
   // row is read.
   const [commentTotal, trait, legacyStatusRows] = await Promise.all([legacyTotal(query), prepareCommentables(query), legacyCounts()])
   const total = commentTotal + (trait?.total ?? 0)
-  const page = pageWithin(query.page, total, query.perPage)
+  const maxPage = Math.max(1, Math.floor(5_000 / Math.max(1, query.perPage)))
+  const page = Math.min(pageWithin(query.page, total, query.perPage), maxPage)
   const limit = page * query.perPage
 
   const [legacy, traitRows] = await Promise.all([

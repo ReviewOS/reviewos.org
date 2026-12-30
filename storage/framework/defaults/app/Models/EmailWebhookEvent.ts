@@ -1,7 +1,9 @@
+import type { StacksModelStatic } from '@stacksjs/orm'
+import type { InferredEnumValidator, StringValidatorType, TimestampValidatorType } from '@stacksjs/validation/runtime'
 import { defineModel } from '@stacksjs/orm'
 import { schema } from '@stacksjs/validation/runtime'
 
-export default defineModel({
+const definition = {
   name: 'EmailWebhookEvent',
   table: 'email_webhook_events',
   primaryKey: 'id',
@@ -25,10 +27,10 @@ export default defineModel({
     useApi: {
       uri: 'email-webhook-events',
       routes: ['index', 'show', 'destroy'],
-      // Reads stay as they were; writes need an admin.
+      // Admins only. The rows name other people (addresses, IPs), and
       // provider webhook events are the audit trail for what the provider told us,
       // so `auth` alone let any signed-in caller do it (stacksjs/stacks#2412).
-      middleware: { read: ['auth'], write: ['auth', 'role:admin'] },
+      middleware: ['auth', 'role:admin'],
     },
   },
 
@@ -37,23 +39,27 @@ export default defineModel({
       required: true,
       fillable: true,
       validation: {
-        rule: schema.enum(['mailgun', 'postmark', 'ses', 'sendgrid']),
+        rule: schema.enum(['mailgun', 'postmark', 'ses', 'sendgrid']) as InferredEnumValidator<'mailgun' | 'postmark' | 'ses' | 'sendgrid'>,
       },
     },
     eventId: {
       required: true,
       hidden: true,
       validation: {
-        rule: schema.string().required().max(512),
+        rule: schema.string().required().max(512) as StringValidatorType,
       },
     },
     processedAt: {
       required: true,
       validation: {
-        rule: schema.timestamp().required(),
+        rule: schema.timestamp().required() as TimestampValidatorType,
       },
     },
   },
 
   dashboard: { enabled: false },
-} as const)
+} as const
+
+const EmailWebhookEventModel: StacksModelStatic<typeof definition> = defineModel(definition)
+
+export default EmailWebhookEventModel

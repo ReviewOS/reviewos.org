@@ -1,5 +1,7 @@
+import { Database } from 'bun:sqlite'
 import { describe, expect, it } from 'bun:test'
-import { dashboardQueryColumns, mapDashboardQueryLog, parseQueryLogList, queryType } from './query-dashboard'
+import { dashboardQueryColumns, mapDashboardQueryLog, parseQueryLogList, queryLogId, queryType } from './query-dashboard'
+import { parseQueryListQuery, queryLogFilter } from './query-list'
 
 describe('query dashboard projection', () => {
   it('classifies supported query types', () => {
@@ -53,4 +55,37 @@ describe('query dashboard projection', () => {
     expect(() => mapDashboardQueryLog({ ...base, status: 'pending' }))
       .toThrow('query log 7 status must be completed, failed, or slow')
   })
+})
+
+it('filters the same unknown connections the dashboard lists and excludes future queries', () => {
+  const db = new Database(':memory:')
+  try {
+    db.run('CREATE TABLE query_logs (connection TEXT, executed_at TEXT)')
+    for (const connection of [null, '', 'unknown', 'primary'])
+      db.run('INSERT INTO query_logs VALUES (?, ?)', [connection, '2026-01-02T00:00:00.000'])
+    db.run("INSERT INTO query_logs VALUES ('future', '2026-01-03T00:00:00.000')")
+    const { range, all } = queryLogFilter({
+      connection: 'unknown', page: 1, perPage: 10, status: 'all', type: 'all', range: 'hour',
+    }, Date.parse('2026-01-02T00:30:00Z'), 'sqlite')
+    const count = (filter: typeof range) => db.query(`SELECT * FROM query_logs ${filter.sql}`).all(...filter.values).length
+    expect(count(range)).toBe(4)
+    expect(count(all)).toBe(3)
+  }
+  finally {
+    db.close()
+  }
+})
+
+it('rejects unsafe page numbers and non-decimal query pagination', () => {
+  for (const input of [{ page: '9007199254740993' }, { page: '1e2' }, { per_page: '0x19' }]) {
+    const params: Record<string, unknown> = input
+    expect(parseQueryListQuery(key => params[key])).toHaveProperty('error')
+  }
+})
+
+it('does not select another query by rounding or coercing an invalid route id', () => {
+  expect(queryLogId('42')).toBe(42)
+  expect(queryLogId('0x2a')).toBeNull()
+  expect(queryLogId('9007199254740993')).toBeNull()
+  expect(queryLogId('1e4')).toBeNull()
 })

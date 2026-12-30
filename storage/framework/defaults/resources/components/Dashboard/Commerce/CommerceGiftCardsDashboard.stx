@@ -1,10 +1,11 @@
+@import('../UI/Button', '../UI/Select')
 <script client>
 import type {
   GiftCardRecord,
   GiftCardStatus,
   GiftCardSummary,
 } from '../../../../app/Actions/Dashboard/Commerce/gift-card-records'
-import { DashboardApiError, dashboardApi } from '../../../../functions/dashboard-api'
+import { DashboardApiError, dashboardApi, dashboardDownload } from '../../../../functions/dashboard-api'
 import { useServerList } from '../../../../functions/dashboard-list'
 import { pushToast } from '../../../../functions/toasts'
 
@@ -109,16 +110,35 @@ function matchingLabel(): string {
 function metricCards(): Array<{ label: string, value: string, detail: string }> {
   const current = summary()
   return [
-    { label: 'Gift cards', value: String(current.total), detail: 'Persisted GiftCard records' },
+    { label: 'Gift cards', value: String(current.total), detail: 'All gift cards' },
     { label: 'Available', value: String(current.available), detail: 'Enabled, active, and funded' },
     { label: 'Digital', value: String(current.digital), detail: `${current.total - current.digital} physical` },
     { label: 'Reloadable', value: String(current.reloadable), detail: `${current.enabled} enabled` },
   ]
 }
 
+const exporting = state(false)
+
 /** Every matching gift card as CSV, built by the server, not just the page shown. */
 function exportHref(): string {
   return `/api/dashboard/commerce/gift-cards/export?${params()}`
+}
+
+async function exportFiltered(): Promise<void> {
+  if (exporting())
+    return
+  exporting.set(true)
+  try {
+    await dashboardDownload(exportHref(), `gift-cards-${new Date().toISOString().slice(0, 10)}.csv`)
+  }
+  catch (error) {
+    pushToast('error', 'Could not export gift cards', {
+      detail: error instanceof Error ? error.message : String(error),
+    })
+  }
+  finally {
+    exporting.set(false)
+  }
 }
 
 function loadGiftCards(): Promise<void> {
@@ -149,12 +169,14 @@ function closeDialog(): void {
 }
 
 async function saveGiftCard(payload: GiftCardWritePayload): Promise<void> {
+  if (saving())
+    return
   const current = editingRecord()
   const editing = dialogMode() === 'edit' && current !== null
   saving.set(true)
   validationErrors.set({})
   try {
-    await dashboardApi(editing ? `/api/dashboard/commerce/gift-cards/${current.id}` : '/api/dashboard/commerce/gift-cards', {
+    await dashboardApi(editing ? `/api/dashboard/commerce/gift-cards/${encodeURIComponent(String(current.id))}` : '/api/dashboard/commerce/gift-cards', {
       method: editing ? 'PATCH' : 'POST',
       body: payload,
     })
@@ -194,11 +216,11 @@ function closeDelete(): void {
 
 async function deleteGiftCard(): Promise<void> {
   const current = deletingRecord()
-  if (!current)
+  if (!current || deleting())
     return
   deleting.set(true)
   try {
-    await dashboardApi(`/api/dashboard/commerce/gift-cards/${current.id}`, { method: 'DELETE' })
+    await dashboardApi(`/api/dashboard/commerce/gift-cards/${encodeURIComponent(String(current.id))}`, { method: 'DELETE' })
     deletingRecord.set(null)
     detailsRecord.set(null)
     pushToast('success', 'Gift card deleted', { detail: current.code })
@@ -220,15 +242,15 @@ onMount(() => {
 </script>
 
 <div class="flex flex-col gap-6">
-  <PageHeader title="Gift Cards" description="Manage native GiftCard balances, recipients, delivery, and lifecycle state.">
+  <PageHeader title="Gift Cards" description="Gift card balances, recipients, delivery and status.">
   <div class="flex flex-wrap gap-2">
-    <Button variant="secondary" :loading="loading()" @click="loadGiftCards()"><span :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>Refresh</Button>
-    <Button tag="a" variant="secondary" :href="exportHref()" download><span class="h-4 w-4 i-hugeicons-download-04"></span>Export filtered</Button>
-    <Button @click="openAdd()"><span class="h-4 w-4 i-hugeicons-add-01"></span>Add gift card</Button>
+    <Button variant="secondary" :loading="loading()" @click="loadGiftCards()"><span aria-hidden="true" :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>Refresh</Button>
+    <Button variant="secondary" :loading="exporting()" @click="exportFiltered()"><span :if="!exporting()" aria-hidden="true" class="h-4 w-4 i-hugeicons-download-04"></span>Export filtered</Button>
+    <Button @click="openAdd()"><span aria-hidden="true" class="h-4 w-4 i-hugeicons-add-01"></span>Add gift card</Button>
   </div>
   </PageHeader>
 
-  <div :if="loadError()" class="p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ loadError() }}</div>
+  <ErrorBanner :message="loadError()" @retry="loadGiftCards()" />
 
   <MetricCards label="Gift card metrics" columns="grid-cols-2 lg:grid-cols-4" :items="metricCards()" />
 

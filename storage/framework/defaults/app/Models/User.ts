@@ -1,11 +1,14 @@
 import type { Attributes } from '@stacksjs/types'
+import type { Faker, ModelOwnership, StacksModelStatic } from '@stacksjs/orm'
+import type { StringValidatorType } from '@stacksjs/validation/runtime'
+import { identityAuditEnabled } from '@stacksjs/config/compliance'
 import { defineModel, selfOwnership } from '@stacksjs/orm'
 import { makeHashSync } from '@stacksjs/security'
 // soon, these will be auto-imported
 import { schema } from '@stacksjs/validation/runtime'
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../password-policy'
 
-export default defineModel({
+const definition = {
   name: 'User', // defaults to the sanitized file name
   table: 'users', // defaults to the lowercase, plural name of the model name (or the name of the model file)
   primaryKey: 'id', // defaults to `id`
@@ -22,9 +25,10 @@ export default defineModel({
   // A caller may write their own row and no other (stacksjs/stacks#2375). The
   // owner column IS the primary key here, so without this `User` is the worst
   // case the issue describes: an authenticated caller able to PATCH any user.
-  ownership: selfOwnership(),
+  ownership: selfOwnership() as ModelOwnership,
 
   traits: {
+    useAudit: { transactional: true, enabled: identityAuditEnabled as () => boolean },
     gdpr: { erasure: 'anonymize', basis: 'contract', purpose: 'User account and sign-in' },
     useAuth: {
       usePasskey: true,
@@ -59,8 +63,8 @@ export default defineModel({
       routes: ['index', 'store', 'show'],
       // Registration is handled by the dedicated, rate-limited
       // `/register` action. The generated User CRUD surface exposes PII
-      // and must only be available to authenticated operators.
-      middleware: ['auth'],
+      // and must only be available to authenticated admin operators.
+      middleware: ['auth', 'role:admin'],
     },
   },
 
@@ -80,14 +84,14 @@ export default defineModel({
         // The same floor registration applies. This rule said five while its
         // message said three, so "Ava" could sign up and then could not have
         // a letter of her name corrected. The ceiling is the column's.
-        rule: schema.string().required().min(2).max(100),
+        rule: schema.string().required().min(2).max(100) as StringValidatorType,
         message: {
           min: 'Name must have a minimum of 2 characters',
           max: 'Name must have a maximum of 100 characters',
         },
       },
 
-      factory: faker => faker.person.fullName(),
+      factory: (faker: Faker): string => faker.person.fullName(),
     },
 
     email: {
@@ -96,7 +100,7 @@ export default defineModel({
       order: 1,
       fillable: true,
       validation: {
-        rule: schema.string().email().required(),
+        rule: schema.string().email().required() as StringValidatorType,
         message: {
           required: 'Email is required',
           email: 'Email must be a valid email address',
@@ -107,7 +111,7 @@ export default defineModel({
       // person: "Alex Castillo" was seeded as kimberly.lee@..., and every row
       // of the dashboard's Users page looked like a data error. Titles and
       // suffixes ("Dr.", "Jr.") are not part of anyone's address.
-      factory: (faker, { name }) => {
+      factory: (faker: Faker, { name }: Readonly<Record<string, unknown>>): string => {
         const words = String(name ?? '').split(/\s+/).filter(word => word && !word.endsWith('.') && !/^(?:jr|sr|ii|iii|iv|md|phd|dds)$/i.test(word))
         if (words.length === 0)
           return faker.internet.email()
@@ -120,17 +124,17 @@ export default defineModel({
       hidden: true,
       fillable: true,
       validation: {
-        rule: schema.string().required().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_LENGTH),
+        rule: schema.string().required().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_LENGTH) as StringValidatorType,
         message: {
           required: 'Password is required',
-          min: `Password must have a minimum of ${PASSWORD_MIN_LENGTH} characters`,
-          max: `Password must have a maximum of ${PASSWORD_MAX_LENGTH} characters`,
+          min: `Password must have a minimum of ${PASSWORD_MIN_LENGTH} characters` as string,
+          max: `Password must have a maximum of ${PASSWORD_MAX_LENGTH} characters` as string,
         },
       },
 
       // Must satisfy the rule above, or seeded users fail their own model's
       // validation. `123456` did once the minimum moved to 8 (#2226).
-      factory: () => 'password1234',
+      factory: (): string => 'password1234',
     },
 
     avatar: {
@@ -138,17 +142,17 @@ export default defineModel({
       order: 4,
       fillable: true,
       validation: {
-        rule: schema.string().max(2048),
+        rule: schema.string().max(2048) as StringValidatorType,
         message: {
           max: 'Avatar URL must be at most 2048 characters',
         },
       },
 
-      factory: faker => faker.image.avatar(),
+      factory: (faker: Faker): string => faker.image.avatar(),
     },
   },
   get: {
-    salutationName: (attributes: Attributes) => {
+    salutationName: (attributes: Attributes): string => {
       return `Mr. ${attributes.name}`
     },
   },
@@ -158,13 +162,15 @@ export default defineModel({
     // one. That holds the thread for the length of the hash (about a quarter
     // of a second at 12 rounds). An app that would rather wait for it without
     // blocking makes this `async` with `makeHash`, and awaits its User writes.
-    password: (attributes: Attributes) => makeHashSync(attributes.password, { algorithm: 'bcrypt' }),
+    password: (attributes: Attributes): string => makeHashSync(String(attributes.password ?? ''), { algorithm: 'bcrypt' }),
   },
   dashboard: {
     highlight: true,
-    // The list is for telling accounts apart. The two-factor step, the
-    // billing id and the rest are on the account's own page.
-    columns: ['name', 'email', 'emailVerifiedAt', 'createdAt'],
+    // The list is for telling accounts apart, and for seeing who has a
+    // second factor: an authenticator app, a passkey, or none, and whether
+    // they must have one (stacksjs/stacks#3601). The billing id and the rest
+    // are on the account's own page.
+    columns: ['name', 'email', 'emailVerifiedAt', 'secondFactor', 'createdAt'],
     // The row of numbers above the list: how many, how many are new, how
     // many confirmed their email.
     regions: { listTop: 'DataStatCards' },
@@ -191,7 +197,35 @@ export default defineModel({
         // On the account's own page, where who it is can be read first. Not
         // one press away on every row of a list.
         on: ['record'],
+        // A disabled account is sent no link: it could not sign in with one.
+        when: { disabledAt: null },
+      },
+      // Offboarding (stacksjs/stacks#3605): someone who left keeps their
+      // history and loses their access. Disabling is undone by enabling;
+      // what it revoked is not.
+      {
+        name: 'disable',
+        label: 'Disable account',
+        action: 'Actions/Dashboard/Users/UserDisableAction',
+        icon: 'i-hugeicons-user-block-01',
+        confirm: 'They are signed out everywhere and cannot sign in until the account is enabled again. Their tokens and API keys are revoked for good.',
+        destructive: true,
+        on: ['record'],
+        when: { disabledAt: null },
+      },
+      {
+        name: 'enable',
+        label: 'Enable account',
+        action: 'Actions/Dashboard/Users/UserEnableAction',
+        icon: 'i-hugeicons-user-check-01',
+        confirm: 'They can sign in again. The sessions, tokens and API keys they had before stay revoked.',
+        on: ['record'],
+        when: { disabledAt: { not: null } },
       },
     ],
   },
-} as const)
+} as const
+
+const UserModel: StacksModelStatic<typeof definition> = defineModel(definition)
+
+export default UserModel

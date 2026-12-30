@@ -34,9 +34,14 @@ interface FeedbackInput {
  * than the picture, and telling the reviewer their submission failed would
  * invite a resubmit that files the card twice.
  */
-async function storeAttachment(
+export async function storeAttachment(
   cardId: number,
   attachment: { bytes: Uint8Array, mimeType: string, extension: string },
+  /** Records the stored file against the card. A parameter so a test needs no database. */
+  record: (row: { cardId: number, disk: string, path: string, mimeType: string, sizeBytes: number }) => Promise<unknown> = async (row) => {
+    const { CardAttachment } = await import('@stacksjs/orm')
+    return CardAttachment.create(row)
+  },
 ): Promise<void> {
   try {
     const { dashboard } = await import('@stacksjs/config')
@@ -44,23 +49,39 @@ async function storeAttachment(
     // from `filesystems.driver`, which an app may point at `public`: an
     // unauthenticated stranger's upload does not belong in a web-served
     // directory.
-    const disk = String((dashboard as any)?.feedback?.attachments?.disk || 'local')
+    const disk = String((dashboard as { feedback?: { attachments?: { disk?: string } } } | undefined)?.feedback?.attachments?.disk || 'local')
     const path = feedbackAttachmentPath(cardId, randomUUID(), attachment.extension)
 
+    // The one unauthenticated write path the dashboard has: the screenshot is
+    // scanned before it touches a disk, and a scanner that cannot answer
+    // refuses it (fail closed). A refusal lands in the catch below, so the
+    // card is filed without its picture and the stranger learns nothing.
     const { Storage } = await import('@stacksjs/storage')
-    await Storage.disk(disk as never).write(path, attachment.bytes)
+    await Storage.writeScanned(path, attachment.bytes, { disk: disk as never, surface: 'forms', context: { cardId } })
 
-    const { CardAttachment } = await import('@stacksjs/orm')
-    await CardAttachment.create({
-      cardId,
-      disk,
-      path,
-      mimeType: attachment.mimeType,
-      sizeBytes: attachment.bytes.byteLength,
-    })
+    try {
+      await record({
+        cardId,
+        disk,
+        path,
+        mimeType: attachment.mimeType,
+        sizeBytes: attachment.bytes.byteLength,
+      })
+    }
+    catch (error) {
+      // Without the row, deleting the card could never find this file.
+      try {
+        await Storage.disk(disk as never).deleteFile(path)
+      }
+      catch (cleanupError) {
+        console.warn(`[FeedbackStoreAction] could not remove unrecorded screenshot for card ${cardId}`, cleanupError)
+      }
+      throw error
+    }
   }
   catch (err) {
-    console.warn(`[FeedbackStoreAction] card ${cardId} was filed without its screenshot: ${err instanceof Error ? err.message : String(err)}`)
+    const signature = (err as { signature?: string })?.signature
+    console.warn(`[FeedbackStoreAction] card ${cardId} was filed without its screenshot: ${err instanceof Error ? err.message : String(err)}${signature ? ` (${signature})` : ''}`)
   }
 }
 
@@ -106,55 +127,49 @@ export default new Action({
       return response.json({ message: `The description must be ${MAX_DESCRIPTION} characters or fewer.` }, 400)
     const description = rawDescription || undefined
 
-    // The screenshot is judged BEFORE anything is written. Filing the card
-    // first and then refusing the file would show the reviewer an error for a
-    // report that was in fact saved, and the obvious thing to do about an
-    // error is to send it again.
+    // Authorize the public feedback token BEFORE buffering screenshot bytes in RAM.
     const sent = request.getFiles('screenshot')
     const screenshot = sent.length > 0 ? sent[0] : request.file('screenshot')
     if (sent.length > FEEDBACK_ATTACHMENT_MAX_FILES)
       return response.json({ message: `Attach ${FEEDBACK_ATTACHMENT_MAX_FILES === 1 ? 'one screenshot' : `${FEEDBACK_ATTACHMENT_MAX_FILES} screenshots`} at most.` }, 400)
 
-    let attachment: { bytes: Uint8Array, mimeType: string, extension: string } | undefined
     if (screenshot) {
-      // Size first, and on its own. The router hands this an `UploadedFile`
-      // wrapper, which reports `size` synchronously and has no `slice`, so
-      // reading the leading bytes means reading the whole file. Sniffing
-      // first would load a 2 GB upload into memory to decide it was too
-      // large.
       const size = Number(screenshot.size || 0)
       const sized = acceptAttachmentSize(size)
       if (!sized.ok)
         return response.json({ message: sized.message }, 400)
-
-      const bytes = await screenshot.bytes()
-      const verdict = acceptAttachment({ size, head: bytes.subarray(0, SNIFF_BYTES) })
-      if (!verdict.ok)
-        return response.json({ message: verdict.message }, 400)
-
-      attachment = {
-        bytes,
-        // From the bytes, never from `screenshot.mimeType`, which the
-        // submitter writes. The dashboard serves the file as this.
-        mimeType: verdict.type,
-        extension: verdict.extension,
-      }
     }
 
     try {
-      const token = await (db as any)
+      const token = await db
         .selectFrom('feedback_tokens')
         .where('token', '=', hashFeedbackToken(raw))
         .select(['id', 'board_id', 'revoked_at', 'expires_at', 'label'])
         .executeTakeFirst()
 
       const verdict = authorizeFeedbackToken(token)
-      if (!verdict.ok) {
+      if (!verdict.ok || !token) {
         // Logged with its reason and never with the token, so an operator can
         // tell a revoked link from a guessed one without the log holding a
         // live credential.
-        console.warn(`[FeedbackStoreAction] refused a submission: ${verdict.reason}`)
+        console.warn(`[FeedbackStoreAction] refused a submission: ${verdict.ok ? 'missing-token' : verdict.reason}`)
         return response.json({ message: refusalMessage() }, 404)
+      }
+
+      let attachment: { bytes: Uint8Array, mimeType: string, extension: string } | undefined
+      if (screenshot) {
+        const bytes = await screenshot.bytes()
+        const fileVerdict = acceptAttachment({ size: bytes.byteLength, head: bytes.subarray(0, SNIFF_BYTES) })
+        if (!fileVerdict.ok)
+          return response.json({ message: fileVerdict.message }, 400)
+
+        attachment = {
+          bytes,
+          // From the bytes, never from `screenshot.mimeType`, which the
+          // submitter writes. The dashboard serves the file as this.
+          mimeType: fileVerdict.type,
+          extension: fileVerdict.extension,
+        }
       }
 
       const { param } = sqlHelpers(getDatabaseDialect())
@@ -175,31 +190,35 @@ export default new Action({
         return response.json({ message: refusalMessage() }, 404)
       }
 
-      const maxRow = await db.unsafe(
-        `SELECT COALESCE(MAX(position), -1) AS m FROM cards WHERE column_id = ${param(1)}`,
-        [columnId],
-      ).execute() as Array<{ m: number }>
-      const nextPosition = (Number(maxRow?.[0]?.m ?? -1) + 1) || 0
-
       const { Card } = await import('@stacksjs/orm')
-      const card = await Card.create({
-        columnId,
-        boardId: verdict.boardId,
-        title,
-        description,
-        position: nextPosition,
-        // No user. A feedback link authenticates nobody, which is the point
-        // of it, so the card is attributed by its board and its label rather
-        // than by an account that does not exist.
-        createdByUserId: null,
-        dueDate: null,
-        archived: false,
-      })
+      const card = await db.transaction(async () => {
+        const maxRow = await db.unsafe(
+          `SELECT COALESCE(MAX(position), -1) AS m FROM cards WHERE column_id = ${param(1)}`,
+          [columnId],
+        ).execute() as Array<{ m: number }>
+        const nextPosition = (Number(maxRow?.[0]?.m ?? -1) + 1) || 0
 
-      await db.unsafe(
-        `UPDATE feedback_tokens SET last_used_at = ${param(1)} WHERE id = ${param(2)}`,
-        [new Date().toISOString().slice(0, 19).replace('T', ' '), Number(token.id)],
-      ).execute()
+        const created = await Card.forceCreate({
+          columnId,
+          boardId: verdict.boardId,
+          title,
+          description,
+          position: nextPosition,
+          // No user. A feedback link authenticates nobody, which is the point
+          // of it, so the card is attributed by its board and its label rather
+          // than by an account that does not exist.
+          createdByUserId: null,
+          dueDate: null,
+          archived: false,
+        })
+
+        await db.unsafe(
+          `UPDATE feedback_tokens SET last_used_at = ${param(1)} WHERE id = ${param(2)}`,
+          [new Date().toISOString().slice(0, 19).replace('T', ' '), Number(token.id)],
+        ).execute()
+
+        return created
+      })
 
       const cardId = Number(card.get('id'))
 

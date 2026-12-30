@@ -6,8 +6,9 @@ export interface CommercePosProduct {
   description: string
   price: number
   isAvailable: boolean
-  inventoryCount: number
-  preparationTime: number
+  /** Units on hand, or null when the product's stock is not tracked. */
+  inventoryCount: number | null
+  preparationTime: number | null
   allergens: string[]
   categoryId: string
   categoryName: string
@@ -51,12 +52,27 @@ export class CommercePosAvailabilityError extends Error {
  * that can land between two units, and it rounds to the nearest one.
  */
 function money(value: number): number {
-  return Math.round(value)
+  if (!Number.isSafeInteger(value) || value < 0)
+    throw new TypeError('POS totals must be safe integer minor units.')
+  return value
 }
 
-function value(record: any, ...keys: string[]): unknown {
+// Apply the decimal rate as an exact fraction. For example, 2500 at 3.26%
+// is 81.5 minor units, but floating point multiplication gives 81.499999...
+function roundedTax(subtotal: number, rate: number): number {
+  const [decimal, exponent = '0'] = String(rate).split('e-')
+  const [whole, fraction = ''] = decimal!.split('.')
+  const numerator = BigInt(subtotal) * BigInt(whole + fraction)
+  const denominator = 10n ** BigInt(2 + fraction.length + Number(exponent))
+  return Number((numerator + denominator / 2n) / denominator)
+}
+
+function value(record: unknown, ...keys: string[]): unknown {
+  if (!record || typeof record !== 'object')
+    return undefined
+  const rec = record as Record<string, unknown> & { get?: (key: string) => unknown }
   for (const key of keys) {
-    const result = typeof record?.get === 'function' ? record.get(key) : record?.[key]
+    const result = typeof rec.get === 'function' ? rec.get(key) : rec[key]
     if (result !== null && result !== undefined)
       return result
   }
@@ -156,7 +172,7 @@ export function parseCommercePosLines(input: unknown): CommercePosLineInputResul
         : ''
     if (item.specialInstructions !== undefined && item.specialInstructions !== null && typeof item.specialInstructions !== 'string')
       return { lines: [], error: 'Line instructions must be text.' }
-    if (!Number.isInteger(productId) || productId <= 0)
+    if (!Number.isSafeInteger(productId) || productId <= 0)
       return { lines: [], error: 'Every sale line must reference a valid product.' }
     if (!Number.isInteger(quantity) || quantity <= 0 || quantity > 999)
       return { lines: [], error: 'Every sale quantity must be between 1 and 999.' }
@@ -164,6 +180,8 @@ export function parseCommercePosLines(input: unknown): CommercePosLineInputResul
       return { lines: [], error: 'Line instructions must be 500 characters or fewer.' }
 
     const existing = merged.get(productId)
+    if (existing?.specialInstructions && specialInstructions && existing.specialInstructions !== specialInstructions)
+      return { lines: [], error: 'Resolve conflicting instructions for the same product before checkout.' }
     const nextQuantity = (existing?.quantity || 0) + quantity
     if (nextQuantity > 999)
       return { lines: [], error: 'The combined quantity for a product may not exceed 999.' }
@@ -187,7 +205,7 @@ export function calculateCommercePosSale(
       throw new TypeError(`Product id "${product.id}" is invalid.`)
     if (!Number.isSafeInteger(product.price) || product.price < 0)
       throw new TypeError(`Product ${id} has an invalid price: expected integer minor units.`)
-    if (!Number.isSafeInteger(product.inventoryCount) || product.inventoryCount < 0)
+    if (product.inventoryCount !== null && (!Number.isSafeInteger(product.inventoryCount) || product.inventoryCount < 0))
       throw new TypeError(`Product ${id} has an invalid inventory count.`)
     return [id, product] as const
   }))
@@ -197,7 +215,7 @@ export function calculateCommercePosSale(
       throw new CommercePosAvailabilityError(`Product ${line.productId} is no longer available.`)
     if (!product.isAvailable)
       throw new CommercePosAvailabilityError(`${product.name} is not available for sale.`)
-    if (line.quantity > product.inventoryCount)
+    if (product.inventoryCount !== null && line.quantity > product.inventoryCount)
       throw new CommercePosAvailabilityError(`${product.name} has only ${product.inventoryCount} available.`)
     const lineTotal = money(product.price * line.quantity)
     return {
@@ -210,7 +228,7 @@ export function calculateCommercePosSale(
   const subtotal = money(lines.reduce((sum, line) => sum + line.lineTotal, 0))
   if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100)
     throw new TypeError('Tax rate must be between 0 and 100.')
-  const taxAmount = money(subtotal * taxRate / 100)
+  const taxAmount = roundedTax(subtotal, taxRate)
   return {
     lines,
     subtotal,
@@ -220,7 +238,7 @@ export function calculateCommercePosSale(
   }
 }
 
-export function selectCommercePosTaxRate(records: any[]): number {
+export function selectCommercePosTaxRate(records: readonly unknown[]): number {
   const normalized = records.map((record) => {
     const id = identifier(value(record, 'id'), 'TaxRate')
     const source = `TaxRate ${id}`

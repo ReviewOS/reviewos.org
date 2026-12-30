@@ -16,29 +16,33 @@ export interface ReleaseSummary {
   latestVersion: string | null
 }
 
-function value(record: any, key: string): unknown {
-  if (record && typeof record.get === 'function')
-    return record.get(key)
-  return record?.[key]
+function value(record: unknown, key: string): unknown {
+  if (!record || typeof record !== 'object')
+    return undefined
+  if ('get' in record && typeof (record as { get?: unknown }).get === 'function')
+    return (record as { get: (k: string) => unknown }).get(key)
+  return (record as Record<string, unknown>)[key]
 }
 
-function text(input: unknown, fallback = ''): string {
+function text(input: unknown): string {
   if (input === null || input === undefined)
-    return fallback
+    return ''
   return String(input)
 }
 
 function count(input: unknown): number {
+  if (typeof input !== 'number' && !(typeof input === 'string' && /^\d+$/.test(input.trim())))
+    return 0
   const parsed = Number(input)
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0
 }
 
-export function normalizeReleaseRecord(record: any): ReleaseRecord {
+export function normalizeReleaseRecord(record: unknown): ReleaseRecord {
   return {
     id: text(value(record, 'id') ?? value(record, 'uuid')),
-    version: text(value(record, 'version'), 'Unversioned'),
-    type: text(value(record, 'type'), 'unknown'),
-    status: text(value(record, 'status'), 'unknown'),
+    version: text(value(record, 'version')).trim() || 'Unversioned',
+    type: text(value(record, 'type')).trim() || 'unknown',
+    status: text(value(record, 'status')).trim().toLowerCase() || 'unknown',
     notes: text(value(record, 'notes')),
     downloads: count(value(record, 'downloads')),
     author: text(value(record, 'author')),

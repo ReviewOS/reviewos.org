@@ -67,8 +67,7 @@ export default new Middleware({
     const params = request._middlewareParams?.can?.split(',') || []
 
     if (params.length === 0) {
-      // No ability specified, pass through (should this be an error?)
-      return
+      throw new HttpError(500, 'Authorization middleware requires an ability parameter')
     }
 
     const ability = params[0]?.trim()
@@ -82,7 +81,7 @@ export default new Middleware({
     const user = await authenticatedUser(request)
 
     // Prepare arguments for the gate check
-    const args: any[] = []
+    const args: unknown[] = []
 
     // If a model parameter is specified, resolve it to a MODEL before handing
     // it to the gate. Passing the raw path string — which is what happened

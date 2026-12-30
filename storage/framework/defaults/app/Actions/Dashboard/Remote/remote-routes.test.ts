@@ -49,10 +49,10 @@ describe('remote-command routes', () => {
     // If `guard` and `authenticatedGuard` were the same, everything above would
     // pass for a route with no protection at all. They differ in exactly one
     // way: whether `auth` survives a local environment.
-    const guardBody = routes.slice(routes.indexOf('function guard('), routes.indexOf('function authenticatedGuard('))
-    const authenticatedBody = routes.slice(routes.indexOf('function authenticatedGuard('))
+    const guardBody = routes.slice(routes.indexOf('function guard<'), routes.indexOf('function authenticatedGuard<'))
+    const authenticatedBody = routes.slice(routes.indexOf('function authenticatedGuard<'))
 
-    expect(guardBody).toContain('if (!IS_LOCAL_ENV)\n    r.middleware(\'auth\')')
+    expect(guardBody).toMatch(/if \(!IS_LOCAL_ENV\)\s*\{?\s*r\.middleware\('auth'\)/)
     expect(authenticatedBody.slice(0, 400)).toContain('r.middleware(\'auth\')\n  if (!IS_LOCAL_ENV)')
   })
 })

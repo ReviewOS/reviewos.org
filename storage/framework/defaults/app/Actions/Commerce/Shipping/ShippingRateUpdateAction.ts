@@ -3,17 +3,22 @@ import { Action } from '@stacksjs/actions/runtime'
 import { shippings } from '@stacksjs/commerce'
 import { response } from '@stacksjs/router'
 import { commerceIdentifier, commerceNotFound } from '../commerce-action'
+import { shippingRateError } from './shipping-input'
 
 export default new Action({
   name: 'ShippingRate Update',
   description: 'ShippingRate Update ORM Action',
   method: 'PATCH',
   model: ShippingRate,
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const identifier = commerceIdentifier(request, 'Shipping rate')
     if (identifier.error)
       return identifier.error
     const { id } = identifier
+
+    const error = shippingRateError(request)
+    if (error)
+      return error
 
     await request.validate()
     const data = await request.all()

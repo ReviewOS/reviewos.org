@@ -16,9 +16,13 @@
  * unauthenticated.
  */
 
-import { feature } from '@stacksjs/config'
+import type { MiddlewareReference } from '@stacksjs/router'
+import { config, feature } from '@stacksjs/config'
+import { listModelSources } from '@stacksjs/database/model-sources'
 import { isLocalDeployment } from '@stacksjs/env'
-import { route } from '@stacksjs/router'
+import { projectPath } from '@stacksjs/path'
+import { resolveDashboardAccess, route } from '@stacksjs/router'
+import { DASHBOARD_ADMIN_ROLE_MIDDLEWARE } from '../app/Actions/Dashboard/dashboard-response'
 
 // The `/api/dashboard/*` surface is unauthenticated by design for the local
 // dev dashboard (which gates content client-side via `useRole()`). Client-side
@@ -36,25 +40,141 @@ import { route } from '@stacksjs/router'
 // roles and dump arbitrary model rows. `@stacksjs/auth`'s cookie policy hit
 // the same shape in stacksjs/stacks#2275 and moved to the URL; this follows.
 const IS_LOCAL_ENV = isLocalDeployment()
+// Read `config/dashboard.ts` by path rather than solely through `@stacksjs/config`,
+// matching `defaults/routes/dashboard.ts`: route registration runs at import time
+// before `overridesReady` merges app overrides, so reading `config.dashboard?.access`
+// synchronously silently ignored custom app RBAC policies across all `/api/dashboard/*` routes.
+const dashboardAccess = await (async () => {
+  try {
+    const configured = (await import(projectPath('config/dashboard.ts'))).default?.access
+    return resolveDashboardAccess(configured ?? config.dashboard?.access)
+  }
+  catch {
+    return resolveDashboardAccess(config.dashboard?.access)
+  }
+})()
+
+const DELEGABLE_DASHBOARD_API_GROUPS: ReadonlyArray<readonly [string, string]> = [
+  ['/api/dashboard/commerce', '/api/commerce'],
+  ['/api/dashboard/marketing', '/api/marketing'],
+  ['/api/dashboard/analytics', '/api/analytics'],
+  ['/api/dashboard/event-metrics', '/api/analytics'],
+  ['/api/dashboard/monitoring', '/api/monitoring'],
+  ['/api/dashboard/queries', '/api/queries'],
+  ['/api/dashboard/data', '/api/data'],
+  ['/api/dashboard/content', '/cms'],
+  ['/api/dashboard/posts', '/cms'],
+  ['/api/dashboard/authors', '/cms'],
+  ['/api/dashboard/categories', '/cms'],
+  ['/api/dashboard/tags', '/cms'],
+  ['/api/dashboard/pages', '/cms'],
+  ['/api/dashboard/comments', '/cms'],
+  ['/api/dashboard/files', '/cms'],
+  ['/api/dashboard/blog', '/cms'],
+  ['/api/dashboard/models', '/models'],
+  ['/api/dashboard/markdown', '/models'],
+  ['/api/dashboard/jobs', '/jobs'],
+  ['/api/dashboard/queue', '/queue'],
+  ['/api/dashboard/realtime', '/realtime'],
+  ['/api/dashboard/releases', '/releases'],
+  ['/api/dashboard/library', '/library'],
+  ['/api/dashboard/deployments', '/deployments'],
+  ['/api/dashboard/cloud', '/infrastructure'],
+  ['/api/dashboard/servers', '/infrastructure'],
+  ['/api/dashboard/serverless', '/infrastructure'],
+  ['/api/dashboard/dns', '/infrastructure'],
+  ['/api/dashboard/mailboxes', '/infrastructure'],
+  ['/api/dashboard/logs', '/infrastructure'],
+  ['/api/dashboard/requests', '/infrastructure'],
+  ['/api/dashboard/insights', '/infrastructure'],
+  ['/api/dashboard/mail-settings', '/api/settings'],
+  ['/api/dashboard/sidebar-order', '/api/settings'],
+]
+
+const DASHBOARD_API_RATE_LIMITS: Readonly<Record<string, readonly [number, 'second' | 'minute' | 'hour' | 'day']>> = {
+  '/api/dashboard/search': [60, 'minute'],
+  '/api/dashboard/operations/scheduler/{name}/run': [10, 'minute'],
+  '/api/dashboard/operations/audit/application': [30, 'minute'],
+  '/api/dashboard/models/{slug}/export': [15, 'minute'],
+  '/api/dashboard/models/{slug}/uploads': [30, 'minute'],
+  '/api/dashboard/markdown': [60, 'minute'],
+  '/api/dashboard/commerce/coupons/export': [15, 'minute'],
+  '/api/dashboard/commerce/gift-cards/export': [15, 'minute'],
+  '/api/dashboard/commerce/customers/export': [15, 'minute'],
+  '/api/dashboard/commerce/orders/export': [15, 'minute'],
+  '/api/dashboard/commerce/products/export': [15, 'minute'],
+  '/api/dashboard/commerce/payments/export': [15, 'minute'],
+  '/api/dashboard/commerce/print-logs/export': [15, 'minute'],
+}
+
+function matchesPrefix(path: string, prefix: string): boolean {
+  return path === prefix || path.startsWith(`${prefix}/`)
+}
+
+export function resolveDashboardApiAccessGroup(path: string | undefined): string | undefined {
+  if (!path)
+    return undefined
+  // Deploy script writes and rollbacks stay strictly admin-only even when deployments are delegated.
+  if (matchesPrefix(path, '/api/dashboard/deployments/script') || matchesPrefix(path, '/api/dashboard/deployments/rollback'))
+    return undefined
+
+  for (const [prefix, group] of DELEGABLE_DASHBOARD_API_GROUPS) {
+    if (matchesPrefix(path, prefix))
+      return group
+  }
+
+  return undefined
+}
+
+interface GuardableRoute {
+  rateLimit: (max: number, window: 'second' | 'minute' | 'hour' | 'day') => unknown
+  middleware: (name: MiddlewareReference | readonly MiddlewareReference[]) => unknown
+}
 
 // Apply auth + admin-role middleware to a sensitive route outside local envs.
-// Returns the route builder so calls read as `guard(route.post(...))`.
-function guard(r: any): any {
-  if (!IS_LOCAL_ENV)
-    r.middleware('auth').middleware('role:admin')
+// Honours an explicit `config/dashboard.ts` `access` group rule when one is
+// passed or inferred from the route path, falling back to the unified admin role set.
+function guard<T extends GuardableRoute>(r: T, accessGroup?: string): T {
+  const registeredPath = (route as { routes?: Array<{ path?: string }> }).routes?.at(-1)?.path
+  const rateLimitRule = registeredPath ? DASHBOARD_API_RATE_LIMITS[registeredPath] : undefined
+  if (rateLimitRule)
+    r.rateLimit(rateLimitRule[0], rateLimitRule[1])
+
+  if (!IS_LOCAL_ENV) {
+    r.middleware('auth')
+    const effectiveGroup = accessGroup ?? resolveDashboardApiAccessGroup(registeredPath)
+    const configured = effectiveGroup ? dashboardAccess.roles.get(effectiveGroup) : undefined
+
+    if (configured) {
+      if (!configured.includes('*'))
+        r.middleware(`role:${configured.join(',')}` as MiddlewareReference)
+    }
+    else {
+      r.middleware(DASHBOARD_ADMIN_ROLE_MIDDLEWARE as MiddlewareReference)
+    }
+  }
+
   return r
 }
 
 // Billing is user-scoped even on localhost. Unlike operational dashboard
 // telemetry, payment data must never fall back to anonymous local access.
-function authenticatedGuard(r: any): any {
+function authenticatedGuard<T extends Pick<GuardableRoute, 'middleware'>>(r: T): T {
   r.middleware('auth')
   if (!IS_LOCAL_ENV)
-    r.middleware('role:admin')
+    r.middleware(DASHBOARD_ADMIN_ROLE_MIDDLEWARE as MiddlewareReference)
   return r
 }
 
 route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
+  const showPreferences = route.get('/preferences', 'Actions/Dashboard/Settings/DashboardPreferencesShowAction')
+  const updatePreferences = route.patch('/preferences', 'Actions/Dashboard/Settings/DashboardPreferencesUpdateAction')
+
+  if (!IS_LOCAL_ENV) {
+    showPreferences.middleware('auth')
+    updatePreferences.middleware('auth')
+  }
+
   guard(route.get('/sidebar-order', 'Actions/Dashboard/Settings/SidebarOrderShowAction'))
   guard(route.put('/sidebar-order', 'Actions/Dashboard/Settings/SidebarOrderUpdateAction'))
   guard(route.get('/home', 'Actions/Dashboard/DashboardHomeAction'))
@@ -72,11 +192,15 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
   guard(route.get('/mailboxes', 'Actions/Dashboard/Infrastructure/MailboxIndexAction'))
   guard(route.get('/logs', 'Actions/Dashboard/Infrastructure/LogIndexAction'))
   guard(route.get('/health', 'Actions/Dashboard/DashboardHealthAction'))
+  guard(route.get('/onboarding/app', 'Actions/Dashboard/Onboarding/DashboardOnboardingAppAction'))
   guard(route.get('/insights', 'Actions/Dashboard/Infrastructure/InsightsAction'))
   guard(route.get('/source/actions', 'Actions/Dashboard/Actions/GetActions'))
   guard(route.get('/source/commands', 'Actions/Dashboard/Infrastructure/CommandIndexAction'))
+  // Runs a process: a signed-in user even locally (authenticatedGuard, not
+  // guard()), and the action refuses unless the dashboard runs locally.
+  authenticatedGuard(route.post('/source/commands/run', 'Actions/Dashboard/Infrastructure/CommandRunAction').rateLimit(15, 'minute'))
   guard(route.get('/environment', 'Actions/Dashboard/Infrastructure/EnvironmentIndexAction'))
-  guard(route.put('/environment', 'Actions/Dashboard/Infrastructure/EnvironmentUpdateAction'))
+  guard(route.put('/environment', 'Actions/Dashboard/Infrastructure/EnvironmentUpdateAction').rateLimit(15, 'minute'))
   guard(route.get('/mail-settings', 'Actions/Dashboard/Settings/MailSettingsGetAction'))
   guard(route.put('/mail-settings', 'Actions/Dashboard/Settings/MailSettingsUpdateAction'))
   guard(route.get('/email/captured', 'Actions/Dashboard/Email/CapturedMailIndexAction'))
@@ -84,14 +208,15 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
   authenticatedGuard(route.get('/billing', 'Actions/Dashboard/Settings/BillingShowAction'))
 
   guard(route.get('/analytics/web', 'Actions/Dashboard/Analytics/WebAnalyticsAction'))
-  guard(route.get('/analytics/sales', 'Actions/Dashboard/Analytics/SalesAnalyticsAction'))
+  if (feature('commerce'))
+    guard(route.get('/analytics/sales', 'Actions/Dashboard/Analytics/SalesAnalyticsAction'))
   guard(route.get('/analytics/marketing', 'Actions/Dashboard/Analytics/MarketingAnalyticsAction'))
   // Avoid tracker-shaped URLs here. Content blockers commonly reject paths
   // containing `/analytics/events` before the request reaches the dashboard.
   guard(route.get('/event-metrics', 'Actions/Dashboard/Analytics/EventAnalyticsAction'))
-  guard(route.post('/event-metrics', 'Actions/Dashboard/Analytics/EventStoreAction'))
+  guard(route.post('/event-metrics', 'Actions/Dashboard/Analytics/EventStoreAction').rateLimit(60, 'minute'))
   guard(route.get('/buddy/chat', 'Actions/Dashboard/Buddy/BuddyChatStateAction'))
-  guard(route.post('/buddy/chat', 'Actions/Dashboard/Buddy/BuddyChatAction'))
+  guard(route.post('/buddy/chat', 'Actions/Dashboard/Buddy/BuddyChatAction').rateLimit(20, 'minute'))
   guard(route.post('/buddy/chat/clear', 'Actions/Dashboard/Buddy/BuddyChatClearAction'))
   guard(route.get('/jobs', 'Actions/Dashboard/Jobs/JobIndexAction'))
   guard(route.get('/jobs/stats', 'Actions/Dashboard/Jobs/JobStatsAction'))
@@ -99,7 +224,21 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
   guard(route.post('/jobs/{id}/retry', 'Actions/Dashboard/Jobs/JobRetryAction'))
   guard(route.get('/queue/stats', 'Actions/Dashboard/Queue/QueueStatsAction'))
   guard(route.get('/queue/workers', 'Actions/Dashboard/Queue/QueueWorkersAction'))
+  guard(route.get('/queue/metrics', 'Actions/Dashboard/Queue/QueueMetricsAction'))
   guard(route.post('/queue/retry-failed', 'Actions/Dashboard/Queue/QueueRetryFailedAction'))
+  guard(route.post('/queue/pause', 'Actions/Dashboard/Queue/QueuePauseAction'))
+  guard(route.post('/queue/resume', 'Actions/Dashboard/Queue/QueueResumeAction'))
+  guard(route.delete('/queue/failed/{id}', 'Actions/Dashboard/Queue/QueueForgetFailedAction'))
+  guard(route.delete('/queue/failed', 'Actions/Dashboard/Queue/QueueFlushFailedAction'))
+  guard(route.get('/queue/dlq', 'Actions/Dashboard/Queue/QueueDlqIndexAction'))
+  guard(route.post('/queue/dlq/{id}/retry', 'Actions/Dashboard/Queue/QueueDlqRetryAction'))
+  guard(route.delete('/queue/dlq', 'Actions/Dashboard/Queue/QueueDlqPurgeAction'))
+  guard(route.get('/queue/quarantine', 'Actions/Dashboard/Queue/QueueQuarantineIndexAction'))
+  guard(route.post('/queue/quarantine', 'Actions/Dashboard/Queue/QueueQuarantineAction'))
+  guard(route.delete('/queue/quarantine/{jobName}', 'Actions/Dashboard/Queue/QueueQuarantineDestroyAction'))
+  guard(route.get('/queue/batches', 'Actions/Dashboard/Queue/BatchIndexAction'))
+  guard(route.get('/queue/batches/{id}', 'Actions/Dashboard/Queue/BatchShowAction'))
+  guard(route.post('/queue/batches/{id}/cancel', 'Actions/Dashboard/Queue/BatchCancelAction'))
   guard(route.get('/realtime', 'Actions/Dashboard/Realtime/RealtimeStatsAction'))
   guard(route.get('/releases', 'Actions/Dashboard/Releases/ReleaseIndexAction'))
   guard(route.get('/library/dependencies', 'Actions/Dashboard/Library/DependencyIndexAction'))
@@ -108,6 +247,7 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
   guard(route.post('/library/functions', 'Actions/Dashboard/Library/CreateFunction'))
   guard(route.get('/library/components', 'Actions/Dashboard/Library/GetComponents'))
   guard(route.post('/library/components', 'Actions/Dashboard/Library/CreateComponent'))
+
   if (feature('commerce')) {
     // The products and customers the waitlist dialogs offer, searched (commerce-choices.ts).
     guard(route.get('/commerce/product-choices', 'Actions/Dashboard/Commerce/CommerceProductChoicesAction'))
@@ -144,6 +284,7 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
     guard(route.get('/commerce/gift-cards/export', 'Actions/Dashboard/Commerce/CommerceGiftCardsExportAction'))
     guard(route.post('/commerce/gift-cards', 'Actions/Commerce/GiftCardStoreAction'))
     guard(route.patch('/commerce/gift-cards/{id}', 'Actions/Commerce/GiftCardUpdateAction'))
+    guard(route.patch('/commerce/gift-cards/{id}/balance', 'Actions/Commerce/GiftCardUpdateBalanceAction'))
     guard(route.delete('/commerce/gift-cards/{id}', 'Actions/Commerce/GiftCardDestroyAction'))
     guard(route.get('/commerce/categories', 'Actions/Dashboard/Commerce/CommerceCategoriesAction'))
     guard(route.post('/commerce/categories', 'Actions/Commerce/Product/ProductCategoryStoreAction'))
@@ -162,7 +303,7 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
     guard(route.delete('/commerce/orders/{id}', 'Actions/Commerce/OrderDestroyAction'))
     guard(route.get('/commerce/pos', 'Actions/Dashboard/Commerce/CommercePosAction'))
     guard(route.get('/commerce/pos/products', 'Actions/Dashboard/Commerce/CommercePosProductsAction'))
-    guard(route.post('/commerce/pos/checkout', 'Actions/Dashboard/Commerce/CommercePosCheckoutAction'))
+    guard(route.post('/commerce/pos/checkout', 'Actions/Dashboard/Commerce/CommercePosCheckoutAction').rateLimit(30, 'minute'))
     guard(route.get('/commerce/products', 'Actions/Dashboard/Commerce/CommerceProductsAction'))
     // Before `{id}`, so "export" is never read as a product id.
     guard(route.get('/commerce/products/export', 'Actions/Dashboard/Commerce/CommerceProductsExportAction'))
@@ -190,7 +331,7 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
     guard(route.delete('/commerce/variants/{id}', 'Actions/Commerce/Product/ProductVariantDestroyAction'))
     guard(route.get('/commerce/payments', 'Actions/Dashboard/Commerce/CommercePaymentsAction'))
     guard(route.get('/commerce/payments/export', 'Actions/Dashboard/Commerce/CommercePaymentsExportAction'))
-    guard(route.post('/commerce/payments/{id}/refund', 'Actions/Dashboard/Commerce/PaymentRefundAction'))
+    guard(route.post('/commerce/payments/{id}/refund', 'Actions/Dashboard/Commerce/PaymentRefundAction').rateLimit(15, 'minute'))
     guard(route.get('/commerce/print-devices', 'Actions/Dashboard/Commerce/CommercePrintDevicesAction'))
     guard(route.post('/commerce/print-devices', 'Actions/Commerce/PrintDeviceStoreAction'))
     guard(route.patch('/commerce/print-devices/{id}', 'Actions/Commerce/PrintDeviceUpdateAction'))
@@ -199,16 +340,17 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
     guard(route.get('/commerce/print-logs/export', 'Actions/Dashboard/Commerce/CommercePrintLogsExportAction'))
     guard(route.delete('/commerce/print-logs/{id}', 'Actions/Commerce/ReceiptDestroyAction'))
   }
+
   guard(route.get('/deployments', 'Actions/Dashboard/Deployments/GetDeployments'))
-  guard(route.post('/deployments', 'Actions/Dashboard/Deployments/CreateDeployment'))
-  guard(route.post('/deployments/preview', 'Actions/Dashboard/Deployments/PreviewDeployment'))
-  guard(route.post('/deployments/rollback/preview', 'Actions/Dashboard/Deployments/PreviewDeploymentRollback'))
-  guard(route.post('/deployments/rollback', 'Actions/Dashboard/Deployments/CreateDeploymentRollback'))
+  guard(route.post('/deployments', 'Actions/Dashboard/Deployments/CreateDeployment').rateLimit(10, 'minute'))
+  guard(route.post('/deployments/preview', 'Actions/Dashboard/Deployments/PreviewDeployment').rateLimit(15, 'minute'))
+  guard(route.post('/deployments/rollback/preview', 'Actions/Dashboard/Deployments/PreviewDeploymentRollback').rateLimit(15, 'minute'))
+  guard(route.post('/deployments/rollback', 'Actions/Dashboard/Deployments/CreateDeploymentRollback').rateLimit(10, 'minute'))
   guard(route.get('/deployments/count', 'Actions/Dashboard/Deployments/GetDeploymentCount'))
   guard(route.get('/deployments/recent', 'Actions/Dashboard/Deployments/GetRecentDeployments'))
   guard(route.get('/deployments/avg-time', 'Actions/Dashboard/Deployments/GetAverageDeploymentTime'))
   guard(route.get('/deployments/script', 'Actions/Dashboard/Deployments/GetDeployScript'))
-  guard(route.put('/deployments/script', 'Actions/Dashboard/Deployments/UpdateDeployScript'))
+  guard(route.put('/deployments/script', 'Actions/Dashboard/Deployments/UpdateDeployScript').rateLimit(15, 'minute'))
   guard(route.get('/deployments/terminal', 'Actions/Dashboard/Deployments/GetDeploymentLiveTerminalOutput'))
   guard(route.get('/deployments/{id}', 'Actions/Dashboard/Deployments/GetDeployment'))
   guard(route.get('/operations/scheduler', 'Actions/Dashboard/Operations/SchedulerIndexAction'))
@@ -216,31 +358,32 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
   guard(route.patch('/operations/scheduler/{name}', 'Actions/Dashboard/Operations/SchedulerToggleAction'))
   guard(route.get('/operations/recovery', 'Actions/Dashboard/Operations/RecoveryIndexAction'))
   guard(route.post('/operations/recovery/destinations', 'Actions/Dashboard/Operations/RecoveryDestinationStoreAction'))
-  guard(route.post('/operations/recovery/destinations/{id}/test', 'Actions/Dashboard/Operations/RecoveryDestinationTestAction'))
+  guard(route.post('/operations/recovery/destinations/{id}/test', 'Actions/Dashboard/Operations/RecoveryDestinationTestAction').rateLimit(15, 'minute'))
   guard(route.post('/operations/recovery/policies', 'Actions/Dashboard/Operations/RecoveryPolicyStoreAction'))
-  guard(route.post('/operations/recovery/policies/{id}/run', 'Actions/Dashboard/Operations/RecoveryRunAction'))
-  guard(route.post('/operations/recovery/points/{id}/verify', 'Actions/Dashboard/Operations/RecoveryVerifyAction'))
-  guard(route.post('/operations/recovery/points/{id}/restore', 'Actions/Dashboard/Operations/RecoveryRestoreAction'))
+  guard(route.post('/operations/recovery/policies/{id}/run', 'Actions/Dashboard/Operations/RecoveryRunAction').rateLimit(10, 'minute'))
+  guard(route.post('/operations/recovery/points/{id}/verify', 'Actions/Dashboard/Operations/RecoveryVerifyAction').rateLimit(15, 'minute'))
+  guard(route.post('/operations/recovery/points/{id}/restore', 'Actions/Dashboard/Operations/RecoveryRestoreAction').rateLimit(10, 'minute'))
   guard(route.patch('/operations/recovery/points/{id}/protection', 'Actions/Dashboard/Operations/RecoveryProtectAction'))
-  guard(route.post('/operations/recovery/retention', 'Actions/Dashboard/Operations/RecoveryRetentionAction'))
+  guard(route.post('/operations/recovery/retention', 'Actions/Dashboard/Operations/RecoveryRetentionAction').rateLimit(10, 'minute'))
   guard(route.get('/operations/migrations', 'Actions/Dashboard/Operations/MigrationIndexAction'))
-  guard(route.post('/operations/migrations/apply', 'Actions/Dashboard/Operations/MigrationApplyAction'))
+  guard(route.post('/operations/migrations/apply', 'Actions/Dashboard/Operations/MigrationApplyAction').rateLimit(10, 'minute'))
   guard(route.post('/operations/migrations/reconcile', 'Actions/Dashboard/Operations/MigrationReconcileAction'))
   guard(route.get('/operations/changes', 'Actions/Dashboard/Operations/ChangeIndexAction'))
   guard(route.post('/operations/changes/releases/{id}/decision', 'Actions/Dashboard/Operations/ChangeApprovalAction'))
   guard(route.get('/operations/incidents', 'Actions/Dashboard/Operations/IncidentIndexAction'))
   guard(route.patch('/operations/incidents/{id}', 'Actions/Dashboard/Operations/IncidentUpdateAction'))
   guard(route.get('/operations/audit', 'Actions/Dashboard/Operations/AuditIndexAction'))
+  guard(route.get('/operations/audit/application', 'Actions/Dashboard/Operations/AppAuditIndexAction'))
   guard(route.get('/data/activity', 'Actions/Dashboard/Data/ActivityIndexAction'))
   guard(route.get('/data/users', 'Actions/Dashboard/Data/UserIndexAction'))
   // Adding a user: the account is created and its holder is mailed a link to
   // choose their password, since no form can supply one.
-  guard(route.post('/users/invitations', 'Actions/Dashboard/Users/UserInviteAction'))
+  guard(route.post('/users/invitations', 'Actions/Dashboard/Users/UserInviteAction').rateLimit(20, 'minute'))
   guard(route.get('/data/teams', 'Actions/Dashboard/Data/TeamIndexAction'))
   guard(route.get('/data/subscribers', 'Actions/Dashboard/Data/SubscriberIndexAction'))
   guard(route.get('/teams/{id}/people', 'Actions/Dashboard/Teams/TeamPeopleIndexAction'))
-  guard(route.post('/teams/{id}/invitations', 'Actions/Dashboard/Teams/TeamInviteAction'))
-  guard(route.post('/teams/{id}/invitations/{invitationId}/resend', 'Actions/Dashboard/Teams/TeamInvitationResendAction'))
+  guard(route.post('/teams/{id}/invitations', 'Actions/Dashboard/Teams/TeamInviteAction').rateLimit(20, 'minute'))
+  guard(route.post('/teams/{id}/invitations/{invitationId}/resend', 'Actions/Dashboard/Teams/TeamInvitationResendAction').rateLimit(20, 'minute'))
   guard(route.delete('/teams/{id}/invitations/{invitationId}', 'Actions/Dashboard/Teams/TeamInvitationDestroyAction'))
   guard(route.patch('/teams/{id}/members/{memberId}', 'Actions/Dashboard/Teams/TeamMemberUpdateAction'))
   guard(route.delete('/teams/{id}/members/{memberId}', 'Actions/Dashboard/Teams/TeamMemberDestroyAction'))
@@ -271,10 +414,12 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
 
     guard(route.get('/categories', 'Actions/Dashboard/Content/CategoryIndexAction'))
     guard(route.post('/categories', 'Actions/Dashboard/Content/CategoryStoreAction'))
+    guard(route.patch('/categories/{id}', 'Actions/Dashboard/Content/CategoryUpdateAction'))
     guard(route.delete('/categories/{id}', 'Actions/Dashboard/Content/CategoryDestroyAction'))
 
     guard(route.get('/tags', 'Actions/Dashboard/Content/TagIndexAction'))
     guard(route.post('/tags', 'Actions/Dashboard/Content/TagStoreAction'))
+    guard(route.patch('/tags/{id}', 'Actions/Dashboard/Content/TagUpdateAction'))
     guard(route.delete('/tags/{id}', 'Actions/Dashboard/Content/TagDestroyAction'))
 
     guard(route.get('/pages', 'Actions/Dashboard/Content/PageIndexAction'))
@@ -290,7 +435,7 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
 
   guard(route.get('/files', 'Actions/Dashboard/Content/FileIndexAction'))
   guard(route.post('/files/directories', 'Actions/Dashboard/Content/FileDirectoryStoreAction'))
-  guard(route.post('/files/uploads', 'Actions/Dashboard/Content/FileUploadAction'))
+  guard(route.post('/files/uploads', 'Actions/Dashboard/Content/FileUploadAction').rateLimit(30, 'minute'))
   guard(route.patch('/files', 'Actions/Dashboard/Content/FileRenameAction'))
   guard(route.put('/files/visibility', 'Actions/Dashboard/Content/FileVisibilityAction'))
   // Favourites and tags are the metadata layer, not a storage operation: a disk
@@ -302,8 +447,10 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
   // the first version of any of these produces output somebody wants
   // regenerated - a better ladder, a model that has improved, an optimization
   // that ran before a preset changed.
-  guard(route.post('/files/reprocess', 'Actions/Dashboard/Content/FileReprocessAction'))
-  guard(route.post('/files/duplicates', 'Actions/Dashboard/Content/FileDuplicateAction'))
+  guard(route.post('/files/reprocess', 'Actions/Dashboard/Content/FileReprocessAction').rateLimit(15, 'minute'))
+  guard(route.get('/files/inspect', 'Actions/Dashboard/Content/FileInspectAction'))
+  guard(route.post('/files/transform', 'Actions/Dashboard/Content/FileTransformAction').rateLimit(20, 'minute'))
+  guard(route.post('/files/duplicates', 'Actions/Dashboard/Content/FileDuplicateAction').rateLimit(20, 'minute'))
   guard(route.delete('/files', 'Actions/Dashboard/Content/FileDestroyAction'))
 
   /*
@@ -319,16 +466,16 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
    * per command inside the action. Being authenticated is not being allowed.
    */
   authenticatedGuard(route.get('/remote/commands', 'Actions/Dashboard/Remote/RemoteCommandIndexAction'))
-  authenticatedGuard(route.post('/remote/run', 'Actions/Dashboard/Remote/RemoteCommandRunAction'))
+  authenticatedGuard(route.post('/remote/run', 'Actions/Dashboard/Remote/RemoteCommandRunAction').rateLimit(20, 'minute'))
   // Interactive terminals into hosts that opt in with `terminal: true`,
   // authorized by the `open-remote-terminal` gate. Same guard, same reason.
-  authenticatedGuard(route.post('/remote/terminals', 'Actions/Dashboard/Remote/RemoteTerminalOpenAction'))
+  authenticatedGuard(route.post('/remote/terminals', 'Actions/Dashboard/Remote/RemoteTerminalOpenAction').rateLimit(15, 'minute'))
   authenticatedGuard(route.get('/remote/terminals/{id}/stream', 'Actions/Dashboard/Remote/RemoteTerminalStreamAction'))
   authenticatedGuard(route.post('/remote/terminals/{id}/input', 'Actions/Dashboard/Remote/RemoteTerminalInputAction'))
   authenticatedGuard(route.post('/remote/terminals/{id}/resize', 'Actions/Dashboard/Remote/RemoteTerminalResizeAction'))
   authenticatedGuard(route.delete('/remote/terminals/{id}', 'Actions/Dashboard/Remote/RemoteTerminalCloseAction'))
 
-  guard(route.get('/ci/status', 'Actions/Dashboard/Ci/StatusAction'))
+  guard(route.get('/ci/status', 'Actions/Dashboard/Ci/StatusAction').rateLimit(60, 'minute'))
   // CI drilldown (stacksjs/stacks#1848): per-repo run history + per-run
   // job detail. On-demand reads so the polled snapshot stays cheap.
   // `name` is the URL-meaningful identifier here; bun-router segments
@@ -366,7 +513,7 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
   // authenticated user + their role names so the dashboard's `useRole()`
   // composable can gate dev-mode surfaces. Tolerates unauthenticated
   // requests — see the action for the soft-fallback shape.
-  route.get('/auth/me', 'Actions/Dashboard/Auth/MeAction')
+  route.get('/auth/me', 'Actions/Dashboard/Auth/MeAction').cache({ private: true, noStore: true })
 
   // Kanban reads and mutations share the guarded dashboard surface.
   // Kanban data is local-only without authentication. Outside local
@@ -494,15 +641,18 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
     guard(route.post('/marketing/campaigns', 'Actions/Dashboard/Marketing/CampaignStoreAction'))
     guard(route.patch('/marketing/campaigns/{id}', 'Actions/Dashboard/Marketing/CampaignUpdateAction'))
     guard(route.delete('/marketing/campaigns/{id}', 'Actions/Dashboard/Marketing/CampaignDestroyAction'))
-    guard(route.post('/marketing/campaigns/{id}/send', 'Actions/Dashboard/Marketing/CampaignSendAction'))
-    guard(route.post('/marketing/campaigns/{id}/schedule', 'Actions/Dashboard/Marketing/CampaignScheduleAction'))
+    guard(route.post('/marketing/campaigns/{id}/send', 'Actions/Dashboard/Marketing/CampaignSendAction').rateLimit(10, 'minute'))
+    guard(route.post('/marketing/campaigns/{id}/schedule', 'Actions/Dashboard/Marketing/CampaignScheduleAction').rateLimit(15, 'minute'))
     guard(route.post('/marketing/campaigns/{id}/cancel', 'Actions/Dashboard/Marketing/CampaignCancelAction'))
+
     // Abandoned carts: the audience a shop already has, and the campaign that
     // goes after it. The campaign it writes is an ordinary Campaign row, so it
     // shows up on /marketing/campaigns and sends through the same pipeline.
-    if (feature('commerce'))
+    if (feature('commerce')) {
       guard(route.get('/marketing/abandoned-carts', 'Actions/Dashboard/Marketing/AbandonedCartIndexAction'))
-    guard(route.post('/marketing/abandoned-carts/campaign', 'Actions/Dashboard/Marketing/AbandonedCartCampaignAction'))
+      guard(route.post('/marketing/abandoned-carts/campaign', 'Actions/Dashboard/Marketing/AbandonedCartCampaignAction').rateLimit(10, 'minute'))
+    }
+
     guard(route.get('/marketing/social-posts', 'Actions/Dashboard/Marketing/SocialPostIndexAction'))
     guard(route.post('/marketing/social-posts', 'Actions/Dashboard/Marketing/SocialPostStoreAction'))
     guard(route.patch('/marketing/social-posts/{id}', 'Actions/Dashboard/Marketing/SocialPostUpdateAction'))
@@ -512,7 +662,20 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
   guard(route.get('/notification-deliveries', 'Actions/Dashboard/Notifications/NotificationDeliveryIndexAction'))
   guard(route.get('/notification-deliveries/overview', 'Actions/Dashboard/Notifications/NotificationDeliveryOverviewAction'))
   guard(route.get('/notification-deliveries/history', 'Actions/Dashboard/Notifications/NotificationDeliveryHistoryAction'))
-  guard(route.post('/notification-deliveries/{id}/retry', 'Actions/Dashboard/Notifications/NotificationDeliveryRetryAction'))
+  guard(route.post('/notification-deliveries/{id}/retry', 'Actions/Dashboard/Notifications/NotificationDeliveryRetryAction').rateLimit(20, 'minute'))
+
+  // Outbound customer webhooks (stacksjs/stacks#3573). Operators manage any
+  // owner's endpoints here; an app's own customer-facing routes call the same
+  // `@stacksjs/notifications/webhooks` functions with the owner it resolves.
+  guard(route.get('/webhooks/events', 'Actions/Dashboard/Webhooks/WebhookEventIndexAction'))
+  guard(route.get('/webhooks/endpoints', 'Actions/Dashboard/Webhooks/WebhookEndpointIndexAction'))
+  guard(route.post('/webhooks/endpoints', 'Actions/Dashboard/Webhooks/WebhookEndpointStoreAction'))
+  guard(route.patch('/webhooks/endpoints/{id}', 'Actions/Dashboard/Webhooks/WebhookEndpointUpdateAction'))
+  guard(route.delete('/webhooks/endpoints/{id}', 'Actions/Dashboard/Webhooks/WebhookEndpointDestroyAction'))
+  guard(route.post('/webhooks/endpoints/{id}/rotate', 'Actions/Dashboard/Webhooks/WebhookEndpointRotateAction'))
+  guard(route.post('/webhooks/endpoints/{id}/test', 'Actions/Dashboard/Webhooks/WebhookEndpointTestAction').rateLimit(20, 'minute'))
+  guard(route.get('/webhooks/endpoints/{id}/deliveries', 'Actions/Dashboard/Webhooks/WebhookDeliveryIndexAction'))
+  guard(route.post('/webhooks/deliveries/{id}/redeliver', 'Actions/Dashboard/Webhooks/WebhookDeliveryRedeliverAction').rateLimit(20, 'minute'))
 
   // Models overview. Walks `app/Models/` + framework default models,
   // counts rows for each, returns grouped JSON for the
@@ -527,6 +690,7 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
   // A model's records by name, for choosing one in a form: the picker behind
   // every `belongsTo` field. Light on purpose, since it answers each keystroke.
   guard(route.get('/models/{slug}/options', 'Actions/Dashboard/Models/ModelOptionsAction'))
+  guard(route.get('/models/{slug}/export', 'Actions/Dashboard/Models/ModelExportAction'))
   // The records that point at one record: a team's members, a user's teams.
   // From the model's own `hasMany` and `hasOne`, for the panels of its page.
   guard(route.get('/models/{slug}/{id}/related', 'Actions/Dashboard/Models/ModelRelatedAction'))
@@ -552,15 +716,22 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
   // Error monitoring - the same native Error model aggregation exposed by
   // the token-authenticated `/api/monitoring` routes, projected through the
   // dashboard guard so the local dashboard session can read and manage it.
-  guard(route.get('/monitoring/errors', 'Actions/Monitoring/ErrorIndexAction'))
-  guard(route.get('/monitoring/errors/stats', 'Actions/Monitoring/ErrorStatsAction'))
-  guard(route.get('/monitoring/errors/timeline', 'Actions/Monitoring/ErrorTimelineAction'))
-  guard(route.get('/monitoring/errors/group', 'Actions/Monitoring/ErrorGroupAction'))
-  guard(route.get('/monitoring/errors/{id}', 'Actions/Monitoring/ErrorShowAction'))
-  guard(route.patch('/monitoring/errors/resolve', 'Actions/Monitoring/ErrorResolveAction'))
-  guard(route.patch('/monitoring/errors/ignore', 'Actions/Monitoring/ErrorIgnoreAction'))
-  guard(route.patch('/monitoring/errors/unresolve', 'Actions/Monitoring/ErrorUnresolveAction'))
-  guard(route.delete('/monitoring/errors', 'Actions/Monitoring/ErrorDestroyAction'))
+  const hasErrorModel = listModelSources()?.some(model => model.name === 'Error')
+
+  if (hasErrorModel || config.dashboard?.providers?.errors?.driver === 'hq') {
+    guard(route.get('/monitoring/errors', 'Actions/Monitoring/ErrorIndexAction'))
+    guard(route.get('/monitoring/errors/stats', 'Actions/Monitoring/ErrorStatsAction'))
+    guard(route.get('/monitoring/errors/timeline', 'Actions/Monitoring/ErrorTimelineAction'))
+    guard(route.get('/monitoring/errors/group', 'Actions/Monitoring/ErrorGroupAction'))
+    guard(route.get('/monitoring/errors/{id}', 'Actions/Monitoring/ErrorShowAction'))
+  }
+
+  if (hasErrorModel) {
+    guard(route.patch('/monitoring/errors/resolve', 'Actions/Monitoring/ErrorResolveAction'))
+    guard(route.patch('/monitoring/errors/ignore', 'Actions/Monitoring/ErrorIgnoreAction'))
+    guard(route.patch('/monitoring/errors/unresolve', 'Actions/Monitoring/ErrorUnresolveAction'))
+    guard(route.delete('/monitoring/errors', 'Actions/Monitoring/ErrorDestroyAction'))
+  }
 
   guard(route.get('/queries', 'Actions/Dashboard/Queries/QueryDashboardAction'))
   guard(route.get('/queries/{id}', 'Actions/Dashboard/Queries/QueryShowAction'))
@@ -590,8 +761,35 @@ route.group({ prefix: '/api/dashboard', apiResponse: true }, () => {
   guard(route.get('/email/activity', 'Actions/Dashboard/Email/InboxActivityAction'))
   guard(route.get('/email/preferences', 'Actions/Dashboard/Email/InboxPreferenceShowAction'))
   guard(route.put('/email/preferences', 'Actions/Dashboard/Email/InboxPreferenceUpdateAction'))
-  guard(route.post('/email/send', 'Actions/Dashboard/Email/InboxSendAction'))
+  guard(route.post('/email/send', 'Actions/Dashboard/Email/InboxSendAction').rateLimit(20, 'minute'))
   guard(route.post('/email/read', 'Actions/Dashboard/Email/InboxMarkReadAction'))
   guard(route.post('/email/unread', 'Actions/Dashboard/Email/InboxMarkUnreadAction'))
   guard(route.delete('/email/inbox/{id}', 'Actions/Dashboard/Email/InboxDeleteAction'))
+
+  // Malware quarantine management (Guardian P8.08, stacksjs/stacks#3330).
+  // Lists refused uploads on the private quarantine disk, re-scans before
+  // restoring, and permanently deletes confirmed threats.
+  guard(route.get('/security/quarantine', 'Actions/Dashboard/Security/QuarantineIndexAction').cache({ private: true, noStore: true }))
+  guard(route.post('/security/quarantine/{id}/restore', 'Actions/Dashboard/Security/QuarantineRestoreAction').rateLimit(15, 'minute'))
+  guard(route.delete('/security/quarantine/{id}', 'Actions/Dashboard/Security/QuarantineDestroyAction'))
+
+  // SOC 2, HIPAA, and GDPR compliance readiness & auditor evidence bundles.
+  // Reuses `buddy compliance:check` and `buddy compliance:evidence` directly so
+  // the Admin Panel and CLI evaluate identical controls.
+  guard(route.get('/security/compliance', 'Actions/Dashboard/Security/ComplianceIndexAction').cache({ private: true, noStore: true }))
+  guard(route.post('/security/compliance/evidence', 'Actions/Dashboard/Security/ComplianceEvidenceAction').rateLimit(6, 'minute'))
+
+  // Visual Page Builder + AI generation linked directly to ./resources/views
+  // and ./resources/components. Kept off DELEGABLE_DASHBOARD_API_GROUPS so
+  // reading/writing repository .stx templates remains strictly admin-only.
+  guard(route.get('/page-builder', 'Actions/Dashboard/Library/PageBuilderIndexAction').cache({ private: true, noStore: true }))
+  guard(route.post('/page-builder/generate', 'Actions/Dashboard/Library/PageBuilderGenerateAction').rateLimit(20, 'minute'))
+  guard(route.post('/page-builder/save', 'Actions/Dashboard/Library/PageBuilderSaveAction').rateLimit(30, 'minute'))
+  guard(route.delete('/page-builder', 'Actions/Dashboard/Library/PageBuilderDeleteAction').rateLimit(20, 'minute'))
+
+  // Stacks Marketplace storefront and fail-closed license authorization (#963, #3773).
+  guard(route.get('/marketplace', 'Actions/Dashboard/Marketplace/MarketplaceIndexAction').cache({ private: true, noStore: true }))
+  guard(route.post('/marketplace/checkout', 'Actions/Dashboard/Marketplace/MarketplaceCheckoutAction').rateLimit(15, 'minute'))
+  guard(route.post('/marketplace/install', 'Actions/Dashboard/Marketplace/MarketplaceInstallAction').rateLimit(15, 'minute'))
+  guard(route.post('/marketplace/verify-license', 'Actions/Dashboard/Marketplace/MarketplaceVerifyLicenseAction').rateLimit(30, 'minute'))
 })

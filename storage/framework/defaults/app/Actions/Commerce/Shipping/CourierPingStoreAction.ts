@@ -1,7 +1,9 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { shippings } from '@stacksjs/commerce'
 import { response } from '@stacksjs/router'
+import { isValidIsoTimestamp } from '@stacksjs/validation'
+import { InputValidationError, parseNumberInput } from '@stacksjs/validation/input'
+import { commerceAliasError } from '../commerce-action'
 import { courierFromSession } from './courier-session'
 
 /**
@@ -16,45 +18,57 @@ export default new Action({
   name: 'Courier Ping Store',
   description: 'Record a position fix from the authenticated courier\'s device.',
   method: 'POST',
+  model: 'CourierPing',
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const session = await courierFromSession(request)
     if (session.error)
       return session.error
 
-    const latitude = numeric(request.get('latitude'))
-    const longitude = numeric(request.get('longitude'))
+    let latitude, longitude, heading, speed, accuracy
+    try {
+      latitude = parseNumberInput(request.get('latitude'), 'latitude', -90, 90)
+      longitude = parseNumberInput(request.get('longitude'), 'longitude', -180, 180)
+      heading = parseNumberInput(request.get('heading'), 'heading', 0, 360)
+      speed = parseNumberInput(request.get('speed'), 'speed', 0, Infinity)
+      accuracy = parseNumberInput(request.get('accuracy'), 'accuracy', 0, Infinity)
+    }
+    catch (error) {
+      if (error instanceof InputValidationError)
+        return invalid(error.message)
+      throw error
+    }
+    if (latitude === null || longitude === null)
+      return invalid('latitude and longitude are required')
 
-    if (latitude == null || latitude < -90 || latitude > 90)
-      return invalid('latitude must be a number between -90 and 90')
+    const conflict = commerceAliasError(request, ['recorded_at'])
+    if (conflict)
+      return conflict
 
-    if (longitude == null || longitude < -180 || longitude > 180)
-      return invalid('longitude must be a number between -180 and 180')
+    const rawRecordedAt = request.get('recordedAt') ?? request.get('recorded_at')
+    let recordedAt: string | undefined
+    if (rawRecordedAt !== undefined && rawRecordedAt !== null && rawRecordedAt !== '') {
+      if (typeof rawRecordedAt !== 'string' || rawRecordedAt.trim().length <= 10 || !isValidIsoTimestamp(rawRecordedAt))
+        return invalid('recordedAt must be a valid ISO timestamp')
+      recordedAt = rawRecordedAt.trim()
+    }
 
     const result = await shippings.tracking.recordCourierPing({
       courierId: session.courierId,
       latitude,
       longitude,
-      heading: numeric(request.get('heading')),
-      speed: numeric(request.get('speed')),
-      accuracy: numeric(request.get('accuracy')),
+      heading,
+      speed,
+      accuracy,
       // The device's own clock. A phone that buffered fixes through a tunnel
       // sends them late, and stamping them with arrival time would draw the
       // courier teleporting.
-      recordedAt: typeof request.get('recordedAt') === 'string' ? String(request.get('recordedAt')) : undefined,
+      recordedAt,
     })
 
     return response.json(result)
   },
 })
-
-function numeric(value: unknown): number | null {
-  if (value === null || value === undefined || value === '')
-    return null
-
-  const n = Number(value)
-  return Number.isFinite(n) ? n : null
-}
 
 function invalid(message: string): Response {
   return response.json({ message }, 422)

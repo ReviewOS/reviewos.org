@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Select', '../UI/Textarea')
 <script client>
 import type {
   CouponDiscountType,
@@ -75,17 +76,23 @@ function discountValueValid(): boolean {
 }
 
 function valid(): boolean {
+  const limit = optionalNumber(usageLimit())
+  const usageLimitValid = !usageLimit().trim() || (limit !== undefined && Number.isInteger(limit) && limit >= 1)
+  const dateRangeValid = !startDate() || !endDate() || endDate() >= startDate()
   return Boolean(
     code().trim()
     && discountValueValid()
+    && usageLimitValid
+    && dateRangeValid
     && !moneyInputError(minOrderAmount(), currency(), { required: false })
     && !moneyInputError(maxDiscountAmount(), currency(), { required: false }),
   )
 }
 
 function submit(): void {
-  if (!valid())
+  if (busy() || !valid())
     return
+  const emptyValue = mode() === 'edit' ? null : undefined
   emit('submit', {
     code: code().trim().toUpperCase(),
     description: descriptionText().trim(),
@@ -95,12 +102,12 @@ function submit(): void {
     discountValue: discountType() === 'fixed_amount'
       ? parseMoneyInput(discountValue(), currency(), { min: 1 })
       : Number(discountValue()),
-    minOrderAmount: optionalMoney(minOrderAmount()),
-    maxDiscountAmount: optionalMoney(maxDiscountAmount()),
-    freeProductId: freeProductId().trim() || undefined,
-    usageLimit: optionalNumber(usageLimit()),
-    startDate: startDate() || undefined,
-    endDate: endDate() || undefined,
+    minOrderAmount: optionalMoney(minOrderAmount()) ?? emptyValue,
+    maxDiscountAmount: optionalMoney(maxDiscountAmount()) ?? emptyValue,
+    freeProductId: freeProductId().trim() || emptyValue,
+    usageLimit: optionalNumber(usageLimit()) ?? emptyValue,
+    startDate: startDate() || emptyValue,
+    endDate: endDate() || emptyValue,
   })
 }
 
@@ -114,10 +121,11 @@ function errorMessages(): string[] {
   :title="mode() === 'edit' ? 'Edit coupon' : 'Add coupon'"
   description="Store fields declared by the Coupon model."
   size="lg"
+  :closable="!busy()"
   @close="emit('close')"
 >
     <form id="coupon-form" @submit.prevent="submit">
-        <ul :if="errorMessages().length > 0" class="mb-5 p-3 space-y-1 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">
+        <ul :if="errorMessages().length > 0" role="alert" class="mb-5 p-3 space-y-1 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">
           <li :for="message in errorMessages()" :key="message">{{ message }}</li>
         </ul>
         <div class="grid gap-4 grid-cols-1 sm:grid-cols-2">

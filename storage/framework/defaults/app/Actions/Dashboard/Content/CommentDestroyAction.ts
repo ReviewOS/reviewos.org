@@ -1,6 +1,4 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
-import { db } from '@stacksjs/database/runtime'
 import { transaction } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
 import { dashboardOperationalError } from '../dashboard-response'
@@ -20,7 +18,7 @@ export default new Action({
   name: 'CommentDestroyAction',
   description: 'Deletes a CMS comment from the dashboard.',
   method: 'DELETE',
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const id = rowId(request)
 
     if (!id)
@@ -32,8 +30,7 @@ export default new Action({
       return response.json({ message: `Source must be one of: ${COMMENT_SOURCES.join(', ')}.` }, 422)
 
     try {
-      const deleted = await transaction(async (rawTrx) => {
-        const trx = rawTrx as unknown as typeof db
+      const deleted = await transaction(async (trx) => {
         if (!await rowExists(source, id, trx))
           return false
         await trx.deleteFrom(source).where('id', '=', id).execute()

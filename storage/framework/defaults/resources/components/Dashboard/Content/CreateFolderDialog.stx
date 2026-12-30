@@ -1,3 +1,4 @@
+@import('../UI/Button')
 <script client>
 const open = useReactiveProp('open', false)
 const location = useReactiveProp('location', 'Storage root')
@@ -20,6 +21,8 @@ function close(): void {
 }
 
 function submit(): void {
+  if (busy())
+    return
   const name = folderName().trim()
   if (name)
     emit('submit', name)

@@ -1,4 +1,10 @@
-@import('../UI/Table')
+@import('../UI/Table', '../UI/ErrorBanner')
+
+<script server>
+import { dashboardPageVisibility } from '@stacksjs/defaults/resources/functions/dashboard/page-availability'
+
+export const dashboardLinkAvailable = dashboardPageVisibility()
+</script>
 
 <script client>
 import type { AnalyticsRange, CampaignAnalyticsResponse } from '../../../../functions/analytics'
@@ -9,8 +15,9 @@ import { pushToast } from '../../../../functions/toasts'
 const analytics = state<CampaignAnalyticsResponse | null>(null)
 const analyticsRange = state<AnalyticsRange>('month')
 const dateRangeDisplay = state('Last 30 days')
-const isLoading = state(false)
+const isLoading = state(true)
 const loadError = state('')
+let loadSeq = 0
 
 function formatNumber(value: number | null | undefined): string {
   return value === null || value === undefined
@@ -27,9 +34,15 @@ function formatRate(value: number | null | undefined): string {
   return value === null || value === undefined ? 'Not recorded' : `${value}%`
 }
 
-function formatDateRange(start: string, end: string): string {
+function formatDateRange(start?: string | null, end?: string | null): string {
+  if (!start || !end)
+    return 'Selected period'
+  const startDate = new Date(start)
+  const endDate = new Date(end)
+  if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()))
+    return 'Selected period'
   const formatter = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
-  return `${formatter.format(new Date(start))} to ${formatter.format(new Date(end))}`
+  return `${formatter.format(startDate)} to ${formatter.format(endDate)}`
 }
 
 function campaigns(): CampaignAnalyticsResponse['campaigns'] {
@@ -72,19 +85,25 @@ function setAnalyticsRange(value: string | CustomEvent<string>): void {
 }
 
 async function loadAnalytics(): Promise<void> {
+  const req = ++loadSeq
   isLoading.set(true)
   loadError.set('')
   try {
     const data = await fetchCampaignAnalytics(analyticsRange())
+    if (req !== loadSeq)
+      return
     analytics.set(data)
     dateRangeDisplay.set(formatDateRange(data.dateRange.start, data.dateRange.end))
   }
   catch (error) {
+    if (req !== loadSeq)
+      return
     loadError.set('Campaign analytics could not be loaded.')
     pushToast('error', 'Could not load campaign analytics', { detail: String(error) })
   }
   finally {
-    isLoading.set(false)
+    if (req === loadSeq)
+      isLoading.set(false)
   }
 }
 
@@ -104,58 +123,58 @@ onMount(() => {
     @refresh="loadAnalytics"
   />
 
-  <div :if="loadError()" class="p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">
-    {{ loadError() }}
-  </div>
+  <ErrorBanner :message="loadError()" :loading="isLoading()" @retry="loadAnalytics" />
 
   <section class="grid gap-3 grid-cols-2 xl:grid-cols-4">
-    <div class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+    <div data-dashboard-card="default" class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
       <p class="text-gray-500 text-xs tracking-wide uppercase dark:text-neutral-400">Campaigns</p>
       <p class="mt-2 font-semibold text-2xl text-gray-900 dark:text-white">{{ formatNumber(analytics()?.overview.campaigns) }}</p>
     </div>
-    <div class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+    <div data-dashboard-card="default" class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
       <p class="text-gray-500 text-xs tracking-wide uppercase dark:text-neutral-400">Audience</p>
       <p class="mt-2 font-semibold text-2xl text-gray-900 dark:text-white">{{ formatNumber(analytics()?.overview.audience) }}</p>
     </div>
-    <div class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+    <div data-dashboard-card="default" class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
       <p class="text-gray-500 text-xs tracking-wide uppercase dark:text-neutral-400">Sent</p>
       <p class="mt-2 font-semibold text-2xl text-gray-900 dark:text-white">{{ formatNumber(analytics()?.overview.sent) }}</p>
     </div>
-    <div class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+    <div data-dashboard-card="default" class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
       <p class="text-gray-500 text-xs tracking-wide uppercase dark:text-neutral-400">Conversions</p>
       <p class="mt-2 font-semibold text-2xl text-gray-900 dark:text-white">{{ formatNumber(analytics()?.overview.conversions) }}</p>
     </div>
   </section>
 
   <section class="grid gap-3 grid-cols-1 sm:grid-cols-3">
-    <div class="px-4 py-3 bg-neutral-900 rounded-lg">
-      <p class="text-neutral-400 text-xs uppercase">Open rate</p>
-      <p class="mt-1 font-semibold text-white text-xl">{{ formatRate(analytics()?.overview.openRate) }}</p>
+    <div data-dashboard-card="default" class="px-4 py-3 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+      <p class="text-gray-500 text-xs uppercase dark:text-neutral-400">Open rate</p>
+      <p class="mt-1 font-semibold text-gray-900 text-xl dark:text-white">{{ formatRate(analytics()?.overview.openRate) }}</p>
     </div>
-    <div class="px-4 py-3 bg-neutral-900 rounded-lg">
-      <p class="text-neutral-400 text-xs uppercase">Click rate</p>
-      <p class="mt-1 font-semibold text-white text-xl">{{ formatRate(analytics()?.overview.clickRate) }}</p>
+    <div data-dashboard-card="default" class="px-4 py-3 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+      <p class="text-gray-500 text-xs uppercase dark:text-neutral-400">Click rate</p>
+      <p class="mt-1 font-semibold text-gray-900 text-xl dark:text-white">{{ formatRate(analytics()?.overview.clickRate) }}</p>
     </div>
-    <div class="px-4 py-3 bg-neutral-900 rounded-lg">
-      <p class="text-neutral-400 text-xs uppercase">Conversion rate</p>
-      <p class="mt-1 font-semibold text-white text-xl">{{ formatRate(analytics()?.overview.conversionRate) }}</p>
+    <div data-dashboard-card="default" class="px-4 py-3 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+      <p class="text-gray-500 text-xs uppercase dark:text-neutral-400">Conversion rate</p>
+      <p class="mt-1 font-semibold text-gray-900 text-xl dark:text-white">{{ formatRate(analytics()?.overview.conversionRate) }}</p>
     </div>
   </section>
 
-  <div :if="!isLoading() && campaigns().length === 0" class="px-6 py-14 text-center bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
-    <div class="mb-3 mx-auto h-9 w-9 text-gray-400 i-hugeicons-marketing"></div>
+  <div :if="!isLoading() && !loadError() && campaigns().length === 0" data-dashboard-card="default" class="px-6 py-14 text-center bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+    <div aria-hidden="true" class="mb-3 mx-auto h-9 w-9 text-gray-400 i-hugeicons-marketing"></div>
     <h2 class="font-semibold text-gray-900 dark:text-white">No campaigns in this period</h2>
     <p class="mt-2 mx-auto max-w-xl text-gray-500 text-sm dark:text-neutral-400">
       Create and send campaigns from Marketing to populate delivery, engagement, channel, and spend analytics.
     </p>
+    @if(dashboardLinkAvailable('/marketing/campaigns'))
     <StxLink to="/marketing/campaigns" class="inline-flex items-center mt-4 font-medium text-blue-600 text-sm dark:text-blue-400">
       Open campaigns
-      <span class="ml-1 h-4 w-4 i-hugeicons-arrow-right-02"></span>
+      <span aria-hidden="true" class="ml-1 h-4 w-4 i-hugeicons-arrow-right-02"></span>
     </StxLink>
+    @endif
   </div>
 
   <template :if="campaigns().length > 0">
-    <section class="overflow-hidden bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+    <section data-dashboard-card="default" class="overflow-hidden bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
       <div class="px-4 py-3 border-b border-gray-200 dark:border-neutral-700">
         <h2 class="font-semibold text-gray-900 dark:text-white">Campaign performance</h2>
         <p class="mt-1 text-gray-500 text-sm dark:text-neutral-400">Engagement counts are derived from each campaign's recorded sent count and rates.</p>
@@ -172,12 +191,12 @@ onMount(() => {
     </section>
 
     <section class="grid gap-6 grid-cols-1 xl:grid-cols-2">
-      <div class="overflow-hidden bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+      <div data-dashboard-card="default" class="overflow-hidden bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
         <div class="px-4 py-3 border-b border-gray-200 dark:border-neutral-700">
           <h2 class="font-semibold text-gray-900 dark:text-white">Spend by currency</h2>
         </div>
         <div class="divide-gray-200 divide-y dark:divide-neutral-700">
-          <div :for="spend in spendByCurrency()" class="flex gap-4 items-center justify-between px-4 py-3">
+          <div :for="spend in spendByCurrency()" :key="spend.currency" class="flex gap-4 items-center justify-between px-4 py-3">
             <div>
               <p class="font-medium text-gray-900 text-sm dark:text-white">{{ spend.currency }}</p>
               <p class="text-gray-500 text-xs dark:text-neutral-400">{{ spend.campaigns }} campaigns</p>
@@ -190,12 +209,12 @@ onMount(() => {
         </div>
       </div>
 
-      <div class="overflow-hidden bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+      <div data-dashboard-card="default" class="overflow-hidden bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
         <div class="px-4 py-3 border-b border-gray-200 dark:border-neutral-700">
           <h2 class="font-semibold text-gray-900 dark:text-white">Campaign statuses</h2>
         </div>
         <div class="divide-gray-200 divide-y dark:divide-neutral-700">
-          <div :for="status in statuses()" class="flex items-center justify-between px-4 py-3">
+          <div :for="status in statuses()" :key="status.status" class="flex items-center justify-between px-4 py-3">
             <p class="font-medium text-gray-900 text-sm dark:text-white">{{ status.label }}</p>
             <p class="text-gray-500 text-sm dark:text-neutral-300">{{ status.count }}</p>
           </div>
@@ -203,7 +222,7 @@ onMount(() => {
       </div>
     </section>
 
-    <section class="overflow-hidden bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+    <section data-dashboard-card="default" class="overflow-hidden bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
       <div class="px-4 py-3 border-b border-gray-200 dark:border-neutral-700">
         <h2 class="font-semibold text-gray-900 dark:text-white">Channel performance</h2>
       </div>
@@ -221,7 +240,7 @@ onMount(() => {
             </tr>
           </thead>
           <tbody class="divide-gray-200 divide-y dark:divide-neutral-700">
-            <tr :for="channel in channels()">
+            <tr :for="channel in channels()" :key="channel.type + ':' + channel.currency">
               <td class="px-4 py-3 font-medium text-gray-900 text-sm dark:text-white">{{ channel.name }}</td>
               <td class="px-4 py-3 text-gray-500 text-sm dark:text-neutral-300">{{ channel.currency }}</td>
               <td class="px-4 py-3 text-gray-500 text-right text-sm dark:text-neutral-300">{{ channel.campaigns }}</td>

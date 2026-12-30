@@ -1,6 +1,8 @@
-import { createLocaleSwitchResponse } from '@stacksjs/i18n'
 import { existsSync } from 'node:fs'
+import { Action } from '@stacksjs/actions/runtime'
+import { createLocaleSwitchResponse } from '@stacksjs/i18n'
 import { siteConfigPath } from '@stacksjs/path'
+import { response } from '@stacksjs/router'
 
 async function loadSiteI18n(): Promise<{ locales: string[], defaultLocale: string } | null> {
   const sitePath = siteConfigPath()
@@ -29,7 +31,7 @@ export default new Action({
   description: 'Switch locale via cookie and STX-style path redirect',
   method: 'GET',
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const fromSite = await loadSiteI18n()
     if (fromSite) {
       return createLocaleSwitchResponse(request as unknown as Request, String(request.param('locale') ?? ''), fromSite)

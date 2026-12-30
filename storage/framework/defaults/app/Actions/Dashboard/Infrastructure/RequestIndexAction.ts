@@ -1,14 +1,17 @@
 import { Action } from '@stacksjs/actions/runtime'
-import { Request } from '@stacksjs/orm'
+import { sqlDateTime } from '@stacksjs/database/runtime'
+import { loadModel } from '../../../../resources/functions/dashboard/data'
 import { dashboardOperationalError } from '../dashboard-response'
 
 export default new Action({
   name: 'RequestIndexAction',
   description: 'Returns request history data for the dashboard.',
   method: 'GET',
+  apiResponse: true,
   async handle() {
     try {
-      const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString()
+      const Request = await loadModel('Request')
+      const oneHourAgo = sqlDateTime(new Date(Date.now() - 60 * 60 * 1000))
       const [allRequests, total, errorCount, averageDurationMs, requestsLastHour] = await Promise.all([
         Request.orderByDesc('id').limit(100).get(),
         Request.count(),
@@ -17,7 +20,7 @@ export default new Action({
         Request.where('created_at', '>=', oneHourAgo).count(),
       ])
 
-    const requests = allRequests.map(request => ({
+    const requests = allRequests.map((request: { get: (column: string) => unknown }) => ({
       id: Number(request.get('id') || 0),
       method: String(request.get('method') || 'GET'),
       path: String(request.get('path') || ''),

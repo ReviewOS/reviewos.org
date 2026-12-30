@@ -23,18 +23,20 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Pantry
-        uses: pantry-pm/pantry/packages/action@cdb82193cb344c2b881a88ea79f88243f5522e0f # v0.11.75
+        uses: pantry-pm/pantry/packages/action@ef9d492ee366febb53b100ae6b69af84a805c7a0 # v0.11.239
         with:
+          version: '0.11.239'
           install: 'false'
 
       - name: Use cached node_modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: node_modules
           key: node-modules-${{ hashFiles('**/bun.lock') }}
@@ -46,24 +48,33 @@ jobs:
         # not in the deploy that installs from it.
         run: bun install --frozen-lockfile
 
+      - name: Check Pantry Lockfile
+        if: hashFiles('pantry.lock') != ''
+        # Frozen: when the app opts into a committed pantry.lock, verify it
+        # still describes its declared system dependencies without mutating it.
+        # Apps without a committed pantry.lock skip this step.
+        run: pantry install --frozen-lockfile --ignore-scripts
+
       - name: Lint
         run: bun buddy lint
 
   typecheck:
     name: Typecheck
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Pantry
-        uses: pantry-pm/pantry/packages/action@cdb82193cb344c2b881a88ea79f88243f5522e0f # v0.11.75
+        uses: pantry-pm/pantry/packages/action@ef9d492ee366febb53b100ae6b69af84a805c7a0 # v0.11.239
         with:
+          version: '0.11.239'
           install: 'false'
 
       - name: Use cached node_modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: node_modules
           key: node-modules-${{ hashFiles('**/bun.lock') }}
@@ -81,22 +92,58 @@ jobs:
       - name: Typecheck
         run: bun buddy test:types
 
+  security:
+    name: Security scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Setup Pantry
+        uses: pantry-pm/pantry/packages/action@ef9d492ee366febb53b100ae6b69af84a805c7a0 # v0.11.239
+        with:
+          version: '0.11.239'
+          install: 'false'
+
+      - name: Use cached node_modules
+        uses: actions/cache@v6
+        with:
+          path: node_modules
+          key: node-modules-${{ hashFiles('**/bun.lock') }}
+          restore-keys: |
+            node-modules-
+
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile
+
+      # Leaked credentials, vulnerable dependencies (bun audit against the
+      # lockfile), dangerous calls, unsafe workflow steps and committed key
+      # material. A high or critical finding fails the build; record a reviewed
+      # exception in .security-ignore.json with its reason instead of lowering
+      # the threshold.
+      - name: Security Scan
+        run: bun buddy security:scan --fail-on high
+
   test:
     name: Test
     needs: [lint, typecheck]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Pantry
-        uses: pantry-pm/pantry/packages/action@cdb82193cb344c2b881a88ea79f88243f5522e0f # v0.11.75
+        uses: pantry-pm/pantry/packages/action@ef9d492ee366febb53b100ae6b69af84a805c7a0 # v0.11.239
         with:
+          version: '0.11.239'
           install: 'false'
 
       - name: Use cached node_modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: node_modules
           key: node-modules-${{ hashFiles('**/bun.lock') }}
@@ -130,7 +177,7 @@ jobs:
       # This upload is reached only after lint, types and the actual tests pass.
       - name: Retain Tested Library Candidate
         if: steps.library.outputs.prepared == 'true' && steps.library.outputs.source_eligible == 'true' && github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: stacks-library-candidate
           path: storage/framework/runtime/library-release/

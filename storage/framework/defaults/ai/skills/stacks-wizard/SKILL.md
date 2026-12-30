@@ -1,9 +1,10 @@
 ---
 name: stacks-wizard
-description: Use when a procedure needs a human in the loop and the agent has hit a wall it cannot pass alone - provisioning cloud credentials, verifying a sending domain, setting CI secrets, clicking through a registrar or third-party dashboard, or running a one-off cutover. Generates an interactive bash wizard that opens each URL, captures each value, and writes it into .env and GitHub secrets.
+description: Use when human-in-the-loop setup is needed (cloud creds, DNS, CI secrets, cutovers) - emits an interactive wizard.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript, bash
 allowed-tools: Read Edit Write Bash Grep Glob
+argument-hint: "[service or setup goal]"
 ---
 
 # Wizard

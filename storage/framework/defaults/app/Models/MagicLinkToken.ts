@@ -1,3 +1,5 @@
+import type { Faker, StacksModelStatic } from '@stacksjs/orm'
+import type { NumberValidatorType, StringValidatorType, TimestampValidatorType } from '@stacksjs/validation/runtime'
 import { defineModel } from '@stacksjs/orm'
 import { schema } from '@stacksjs/validation/runtime'
 
@@ -9,7 +11,7 @@ import { schema } from '@stacksjs/validation/runtime'
  *
  * No `useApi`: these rows are written and consumed by the auth flow only.
  */
-export default defineModel({
+const definition = {
   name: 'MagicLinkToken',
   table: 'magic_link_tokens',
   primaryKey: 'id',
@@ -30,21 +32,22 @@ export default defineModel({
       order: 1,
       fillable: true,
       validation: {
-        rule: schema.string().email().max(255),
+        rule: schema.string().email().max(255) as StringValidatorType,
       },
-      factory: faker => faker.internet.email(),
+      factory: (faker: Faker): string => faker.internet.email(),
     },
 
     /** SHA-256 hex of the raw token. Never the raw value. */
     token: {
       required: true,
       order: 2,
-      fillable: true,
+      hidden: true,
+      guarded: true,
       unique: true,
       validation: {
-        rule: schema.string().min(64).max(64),
+        rule: schema.string().min(64).max(64) as StringValidatorType,
       },
-      factory: faker => faker.string.hexadecimal({ length: 64, prefix: '' }).toLowerCase(),
+      factory: (faker: Faker): string => faker.string.hexadecimal({ length: 64, prefix: '' }).toLowerCase(),
     },
 
     expiresAt: {
@@ -52,9 +55,9 @@ export default defineModel({
       order: 3,
       fillable: true,
       validation: {
-        rule: schema.timestamp(),
+        rule: schema.timestamp() as TimestampValidatorType,
       },
-      factory: () => new Date(Date.now() + 15 * 60_000).toISOString().slice(0, 19).replace('T', ' '),
+      factory: (): string => new Date(Date.now() + 15 * 60_000).toISOString().slice(0, 19).replace('T', ' '),
     },
 
     consumedAt: {
@@ -62,9 +65,9 @@ export default defineModel({
       order: 4,
       fillable: true,
       validation: {
-        rule: schema.timestamp(),
+        rule: schema.timestamp() as TimestampValidatorType,
       },
-      factory: () => null,
+      factory: (): null => null,
     },
 
     /** Relative path the consumed link lands on. Validated relative-only. */
@@ -73,9 +76,9 @@ export default defineModel({
       order: 5,
       fillable: true,
       validation: {
-        rule: schema.string().max(2048),
+        rule: schema.string().max(2048) as StringValidatorType,
       },
-      factory: () => null,
+      factory: (): null => null,
     },
 
     /** The site whose primary host the link targets, on multi-site apps. */
@@ -84,13 +87,17 @@ export default defineModel({
       order: 6,
       fillable: true,
       validation: {
-        rule: schema.number().min(1),
+        rule: schema.number().min(1) as NumberValidatorType,
       },
-      factory: () => null,
+      factory: (): null => null,
     },
   },
 
   dashboard: {
     columns: ['email', 'user', 'expiresAt', 'consumedAt', 'createdAt'],
   },
-} as const)
+} as const
+
+const MagicLinkTokenModel: StacksModelStatic<typeof definition> = defineModel(definition)
+
+export default MagicLinkTokenModel

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Stacks Marketing Ad Creative"
+  short_description: "Generate, iterate, or scale ad creative."
+policy:
+  allow_implicit_invocation: false

@@ -1,7 +1,7 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { deletePermission } from '@stacksjs/auth'
 import { response } from '@stacksjs/router'
+import { requireDashboardAdmin } from '../dashboard-response'
 import { rbacActionError } from './rbac-response'
 
 /**
@@ -16,7 +16,11 @@ export default new Action({
   description: 'Hard-delete a permission + its pivot rows.',
   method: 'DELETE',
   apiResponse: true,
-  async handle(request: RequestInstance) {
+  async handle(request) {
+    const denied = await requireDashboardAdmin(request)
+    if (denied)
+      return denied
+
     const name = request.getParam('name').trim()
     if (!name) {
       return response.json({ error: '`name` route param is required.' }, 400)

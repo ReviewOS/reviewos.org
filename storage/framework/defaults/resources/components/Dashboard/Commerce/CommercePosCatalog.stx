@@ -1,9 +1,10 @@
-@import('../UI/Pagination')
+@import('../UI/Pagination', '../UI/Button', '../UI/Select')
 
 <script client>
 import type { CommercePosProduct } from '../../../../app/Actions/Dashboard/Commerce/commerce-pos'
 import type { ProductOption } from '../../../../app/Actions/Dashboard/Commerce/commerce-product-records'
 import { formatCurrency } from '@stacksjs/commerce/money'
+import { inStock } from '../../../../app/Actions/Dashboard/Commerce/commerce-product-records'
 
 const products = useReactiveProp('products', [] as CommercePosProduct[])
 const categories = useReactiveProp('categories', [] as ProductOption[])
@@ -34,7 +35,7 @@ function formatMoney(value: number): string {
 }
 
 function sellable(product: CommercePosProduct): boolean {
-  return product.isAvailable && product.inventoryCount > 0
+  return product.isAvailable && inStock(product)
 }
 </script>
 
@@ -45,11 +46,13 @@ function sellable(product: CommercePosProduct): boolean {
     <Select v-model:value="availability" ariaLabel="Product availability" placeholder="" :options="[{ value: 'sellable', label: 'Sellable products' }, { value: 'all', label: 'All products' }, { value: 'unavailable', label: 'Unavailable or sold out' }]" @change="emit('availability', $event)" />
   </div>
 
-  <div :if="loading()" class="flex items-center justify-center mt-4 py-24 text-gray-500 text-sm dark:text-neutral-400 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700"><span class="mr-2 h-4 w-4 animate-spin i-hugeicons-loading-03"></span>Loading persisted products</div>
-  <div :if="!loading() && products().length === 0" class="mt-4 py-24 text-center bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
-    <div class="mb-3 mx-auto h-8 w-8 text-gray-400 i-hugeicons-package-out-of-stock"></div>
+  <div :if="loading()" class="mt-4">
+    <SkeletonCards label="Loading products" :count="6" :columns="3" :lines="2" />
+  </div>
+  <div :if="!loading() && products().length === 0" data-dashboard-card="default" class="mt-4 py-24 text-center bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+    <div aria-hidden="true" class="mb-3 mx-auto h-8 w-8 text-gray-400 i-hugeicons-package-out-of-stock"></div>
     <p class="font-medium text-gray-900 text-sm dark:text-white">No products match this catalog view</p>
-    <p class="mt-1 text-gray-500 text-xs dark:text-neutral-400">Adjust the filters or manage native Product records.</p>
+    <p class="mt-1 text-gray-500 text-xs dark:text-neutral-400">Try other filters, or add products first.</p>
   </div>
 
   <div :if="!loading() && products().length > 0" class="grid gap-3 grid-cols-1 sm:grid-cols-2 2xl:grid-cols-3 mt-4">
@@ -66,9 +69,9 @@ function sellable(product: CommercePosProduct): boolean {
       <div class="flex items-end justify-between mt-auto pt-4">
         <div>
           <p class="font-semibold text-gray-900 dark:text-white">{{ formatMoney(product.price) }}</p>
-          <p :class="'mt-1 text-xs ' + (product.inventoryCount > 0 ? 'text-gray-500 dark:text-neutral-500' : 'text-red-600 dark:text-red-400')">{{ product.inventoryCount.toLocaleString() }} in stock<span :if="product.preparationTime > 0"> · {{ product.preparationTime }} min</span></p>
+          <p :class="'mt-1 text-xs ' + (inStock(product) ? 'text-gray-500 dark:text-neutral-500' : 'text-red-600 dark:text-red-400')">{{ product.inventoryCount === null ? 'Stock not tracked' : product.inventoryCount.toLocaleString() + ' in stock' }}<span :if="(product.preparationTime ?? 0) > 0"> · {{ product.preparationTime }} min</span></p>
         </div>
-        <Button size="sm" :disabled="!sellable(product)" :ariaLabel="'Add ' + product.name + ' to cart'" @click="emit('add', product)"><span class="h-4 w-4 i-hugeicons-add-01"></span>Add</Button>
+        <Button size="sm" :disabled="!sellable(product)" :ariaLabel="'Add ' + product.name + ' to cart'" @click="emit('add', product)"><span aria-hidden="true" class="h-4 w-4 i-hugeicons-add-01"></span>Add</Button>
       </div>
     </article>
   </div>

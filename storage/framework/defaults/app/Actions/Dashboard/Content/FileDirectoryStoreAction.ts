@@ -1,17 +1,20 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { response } from '@stacksjs/router'
-import { createDashboardDirectory } from './file-manager'
+import { createDashboardDirectory, requireDashboardFileDiskAccess } from './file-manager'
 import { dashboardFileFailure } from './file-response'
 
 export default new Action({
   name: 'FileDirectoryStoreAction',
   description: 'Creates a directory on a configured storage disk.',
   method: 'POST',
-  async handle(request: RequestInstance) {
+  async handle(request) {
     try {
+      const disk = String(request.get('disk', 'public'))
+      const denied = await requireDashboardFileDiskAccess(request, disk)
+      if (denied)
+        return denied
       const directory = await createDashboardDirectory({
-        disk: String(request.get('disk', 'public')),
+        disk,
         path: String(request.get('path', '')),
         name: request.get('name'),
       })

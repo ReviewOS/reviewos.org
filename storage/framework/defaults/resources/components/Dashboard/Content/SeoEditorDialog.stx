@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Textarea')
 <script client>
 interface SeoEntry {
   title: string
@@ -39,6 +40,8 @@ function close(): void {
 }
 
 function submit(): void {
+  if (busy())
+    return
   const draft: SeoDraft = {
     focusKeyword: focusKeyword().trim() || null,
     metaDescription: metaDescription().trim() || null,

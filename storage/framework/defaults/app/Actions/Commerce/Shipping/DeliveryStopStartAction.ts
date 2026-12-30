@@ -1,9 +1,9 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { shippings } from '@stacksjs/commerce'
 import { response } from '@stacksjs/router'
-import { commerceIdentifier, commerceNotFound } from '../commerce-action'
+import { commerceIdentifier } from '../commerce-action'
 import { assertStopBelongsToCourier, courierFromSession } from './courier-session'
+import { stopTransitionError } from './delivery-transition'
 
 /**
  * The courier is driving to this stop.
@@ -16,7 +16,7 @@ export default new Action({
   description: 'Mark a stop as en route for the authenticated courier.',
   method: 'POST',
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const session = await courierFromSession(request)
     if (session.error)
       return session.error
@@ -30,9 +30,13 @@ export default new Action({
     if (denied)
       return denied
 
+    const conflict = await stopTransitionError(id, 'start')
+    if (conflict)
+      return conflict
+
     const stop = await shippings.tracking.startStop(id)
     if (!stop)
-      return commerceNotFound('DeliveryStop', id)
+      return response.json({ message: 'This delivery stop can no longer be updated.' }, 409)
 
     return response.json(stop)
   },

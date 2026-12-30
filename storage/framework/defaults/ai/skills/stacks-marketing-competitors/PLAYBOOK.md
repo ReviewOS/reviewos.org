@@ -110,7 +110,7 @@ Comparison pages are public claims about another company. Every one should survi
 
 **Important**: Include 4-7 real alternatives. Being genuinely helpful builds trust and ranks better.
 
-**AI-answer expectations by stage**: these pages often earn *citations* in AI answers, but whether AI *recommends* your brand from them depends on offsite consensus (reviews, forums, analysts) - for emerging brands, a self-ranked list can surface the competitors in the AI answer while you get only the citation. Still publish for search intent and category framing, but set expectations accordingly - see stacks-marketing-ai-seo's citations-vs-recommendations reference for the data.
+**AI-answer expectations by stage**: these pages often earn *citations* in AI answers, but whether AI *recommends* your brand from them depends on offsite consensus (reviews, forums, analysts) - for emerging brands, a self-ranked list can surface the competitors in the AI answer while you get only the citation. Still publish for search intent and category framing, but set expectations accordingly - see ai-seo's citations-vs-recommendations reference for the data.
 
 ---
 
@@ -245,7 +245,7 @@ Apply the Evidence Discipline rules above to every claim, including those in int
 - Create hub page linking to all competitor content
 
 ### Schema Markup
-Consider FAQ schema for common questions like "What is the best alternative to [Competitor]?"
+Check the **stacks-marketing-schema** skill's Google feature-support guidance before adding structured data. Google stopped showing FAQ rich results on May 7, 2026 (see Google's [documentation updates](https://developers.google.com/search/updates)) and states that ["Structured data isn't required for generative AI search"](https://developers.google.com/search/docs/appearance/ai-features). Keep visible Q&A sections for readers, and focus structured data on supported types that match visible page content (such as `Product`, `SoftwareApplication`, `BreadcrumbList`, or `Organization`).
 
 ---
 
@@ -279,5 +279,5 @@ Claims checked per asset, status counts (current / changed / unverifiable / over
 - **stacks-marketing-programmatic-seo**: For building competitor pages at scale
 - **stacks-marketing-copywriting**: For writing compelling comparison copy
 - **stacks-marketing-seo-audit**: For optimizing competitor pages
-- **stacks-marketing-schema**: For FAQ and comparison schema
+- **stacks-marketing-schema**: For supported structured data and Google feature-support guidance
 - **stacks-marketing-sales-enablement**: For battle cards and internal sales collateral, decks, and objection docs

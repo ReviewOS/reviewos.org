@@ -1,25 +1,74 @@
+@import('./AuthCard', './Login')
+<script server>
+import { dashboardNeedsFirstAccount } from '@stacksjs/auth/dashboard-setup'
+import { config, feature } from '@stacksjs/config'
+import { resolveAuthI18n } from '../../../../functions/auth-i18n-server'
+// The branding the page passed, rendered into the first paint (see Login).
+const text = (value: unknown, fallback: string): string => typeof value === 'string' && value !== '' ? value : fallback
+export const ssrIcon = text($props.icon, 'i-hugeicons-cube')
+export const ssrEyebrow = text($props.eyebrow, '')
+export const ssrDefaultRedirect = text($props.defaultRedirect, '/')
+// The dedicated dashboard can run without a dashboard config in the host app.
+const dashboard = $props.dashboard === true || $props.dashboard === 'true' || feature('dashboard')
+const registrationDisabled = $props.registrationDisabled ?? (dashboard ? config.dashboard?.selfRegistration !== true : false)
+export const ssrRegistrationDisabled = registrationDisabled === true || registrationDisabled === 'true'
+export const ssrNeedsFirstAccount = await dashboardNeedsFirstAccount(dashboard).catch(() => false)
+// The passkey button is in the first paint when the page passed `passkeys="true"`
+// or when the app turned `config.auth.passkeys.enabled` on (and the caller did
+// not explicitly disable it via `passkeys="false"`).
+const rawPasskeys = $props.passkeys === undefined ? (config.auth?.passkeys?.enabled === true ? 'true' : '') : String($props.passkeys).trim()
+export const ssrPasskeys = ['true', '1'].includes(rawPasskeys)
+const authI18n = await resolveAuthI18n($props.locale)
+export const ssrLocale = authI18n.locale
+export const ssrAuth = authI18n.messages
+defineClientPayload({ ssrAuth, ssrDefaultRedirect, ssrEyebrow, ssrIcon, ssrPasskeys })
+</script>
 <script client>
+import type { AuthMessageKey } from '../../../../functions/auth-i18n'
 import type { AuthUser } from '../../../../types/dashboard'
-import { describeAuthError, isLoginResponse, isTwoFactorChallenge, safeAuthRedirect, useAuth } from '../../../../functions/auth'
+import { browserSupportsWebAuthn } from '@stacksjs/auth/passkeys-browser'
+import { afterSignIn, describeAuthError, isLoginResponse, isTwoFactorChallenge, safeAuthRedirect, useAuth } from '../../../../functions/auth'
+import { authMessage } from '../../../../functions/auth-i18n'
 // Branding passes through to the card: an Iconify class for the mark and a short line above the title (stacksjs/stacks#3086).
-const icon = useReactiveProp<string>('icon', 'i-hugeicons-cube')
-const eyebrow = useReactiveProp<string>('eyebrow', '')
+const icon = useReactiveProp<string>('icon', ssrIcon)
+const eyebrow = useReactiveProp<string>('eyebrow', ssrEyebrow)
+const defaultRedirect = useReactiveProp<string>('defaultRedirect', ssrDefaultRedirect)
+// `passkeys="true"` from the page that mounts this, or defaulted from `config.auth.passkeys.enabled`.
+// The button shows only where the browser can also use one.
+const passkeys = useReactiveProp<string>('passkeys', typeof ssrPasskeys === 'boolean' && ssrPasskeys ? 'true' : '')
+const showPasskey = () => ['true', '1'].includes(String(passkeys()).trim()) && browserSupportsWebAuthn()
+const msg = (key: AuthMessageKey): string => authMessage(ssrAuth, key)
 
-const { login, verifyTwoFactorLogin } = useAuth()
+const { completeSocialLogin, login, loginWithPasskey, verifyTwoFactorLogin } = useAuth()
 const route = useRoute()
 
 const isLoading = state(false)
 const error = state('')
+const notice = state('')
 const challengeToken = state('')
+
+/**
+ * Why automatic logoff sent the visitor here, from `?signed_out=`
+ * (stacksjs/stacks#3602), so being signed out does not look like a fault.
+ */
+function signedOutNotice(reason: unknown): string {
+  if (reason === 'idle')
+    return msg('signedOut.idle')
+  if (reason === 'lifetime')
+    return msg('signedOut.lifetime')
+  return ''
+}
 
 function safeRedirect(): string {
   // The stx page gate sends visitors here with `?next=`; links written by hand use `?redirect=`.
-  return safeAuthRedirect(route.query.redirect ?? route.query.next)
+  return safeAuthRedirect(route.query.redirect ?? route.query.next ?? defaultRedirect())
 }
 
 async function handleLogin(credentials: AuthUser): Promise<void> {
+  if (isLoading()) return
   isLoading.set(true)
   error.set('')
+  let handedOff = false
 
   try {
     const result = await login(credentials)
@@ -30,67 +79,186 @@ async function handleLogin(credentials: AuthUser): Promise<void> {
     }
 
     if (!isLoginResponse(result)) {
-      error.set(describeAuthError(result, 'Invalid credentials'))
+      error.set(describeAuthError(result, msg('errors.invalidCredentials'), ssrAuth))
       return
     }
 
-    navigate(safeRedirect())
+    // An account that must set up a second factor goes there first (stacksjs/stacks#3601).
+    navigate(afterSignIn(result, safeRedirect()), { replace: true, reload: true })
+    handedOff = true
   }
   catch (err) {
-    error.set(err instanceof Error ? err.message : 'An error occurred during login')
+    error.set(err instanceof Error ? err.message : msg('errors.loginError'))
   }
   finally {
-    isLoading.set(false)
+    if (!handedOff) isLoading.set(false)
   }
 }
 
 async function handleTwoFactor(code: string): Promise<void> {
+  if (isLoading() || !challengeToken()) return
   isLoading.set(true)
   error.set('')
+  let handedOff = false
 
   try {
     const result = await verifyTwoFactorLogin(challengeToken(), code)
     if (!isLoginResponse(result)) {
-      challengeToken.set('')
-      error.set(describeAuthError(result, 'Invalid or expired login attempt. Please sign in again.'))
+      const rawMessage = describeAuthError(result, 'Invalid or expired login attempt. Please sign in again.')
+      const message = describeAuthError(result, msg('errors.twoFactorInvalidOrExpired'), ssrAuth)
+      // Keep the challenge active on a mistyped OTP so the user can retry without re-entering
+      // their password; reset when the server signals the challenge expired/invalidated or
+      // returned an unusable payload.
+      if (/expired|challenge|sign in again|restart|too many/i.test(rawMessage))
+        challengeToken.set('')
+      error.set(message)
       return
     }
 
-    navigate(safeRedirect())
+    navigate(afterSignIn(result, safeRedirect()), { replace: true, reload: true })
+    handedOff = true
   }
   catch (err) {
-    error.set(err instanceof Error ? err.message : 'Unable to verify the authentication code')
+    error.set(err instanceof Error ? err.message : msg('errors.twoFactorVerifyError'))
   }
   finally {
-    isLoading.set(false)
+    if (!handedOff) isLoading.set(false)
   }
 }
 
+async function handlePasskey(options: { remember?: boolean } = {}): Promise<void> {
+  if (isLoading()) return
+  isLoading.set(true)
+  error.set('')
+  let handedOff = false
+
+  try {
+    const result = await loginWithPasskey(Boolean(options.remember))
+    if (!isLoginResponse(result)) {
+      error.set(describeAuthError(result, msg('errors.passkeyUnrecognised'), ssrAuth))
+      return
+    }
+
+    navigate(afterSignIn(result, safeRedirect()), { replace: true, reload: true })
+    handedOff = true
+  }
+  catch (err) {
+    // Dismissing the browser's prompt is a choice, not a failure worth a message.
+    if (!(err instanceof Error && (err.name === 'NotAllowedError' || err.name === 'AbortError')))
+      error.set(err instanceof Error ? err.message : msg('errors.passkeyFailed'))
+  }
+  finally {
+    if (!handedOff) isLoading.set(false)
+  }
+}
+
+// A social sign-in lands here with a one-use code in the fragment
+// (`#stx_handoff=`), and a refused one with `?social_error=`. Redeem the code
+// once on load: an account with 2FA continues in the code prompt below, any
+// other goes on to where it was headed.
+const SOCIAL_ERROR_MESSAGES: Record<string, string> = {
+  access_denied: msg('socialError.access_denied'),
+  state_mismatch: msg('socialError.state_mismatch'),
+  invalid_provider: msg('socialError.invalid_provider'),
+  already_linked: msg('socialError.already_linked'),
+  unverified_email: msg('socialError.unverified_email'),
+  expired: msg('socialError.expired'),
+  failed: msg('socialError.failed'),
+}
+
+function socialErrorMessage(raw: string): string {
+  const key = raw.trim().toLowerCase()
+  return SOCIAL_ERROR_MESSAGES[key] ?? msg('socialError.failed')
+}
+
+async function redeemSocialSignIn(): Promise<void> {
+  const refused = route.query.social_error
+  if (typeof refused === 'string' && refused)
+    error.set(socialErrorMessage(refused))
+
+  const hash = route.hash
+  if (!hash.includes('stx_handoff='))
+    return
+
+  isLoading.set(true)
+  let handedOff = false
+  try {
+    const result = await completeSocialLogin()
+    if (result === null)
+      return
+    if (isTwoFactorChallenge(result)) {
+      challengeToken.set(result.challenge_token)
+      return
+    }
+    if (!isLoginResponse(result)) {
+      error.set(describeAuthError(result, msg('errors.signInExpired'), ssrAuth))
+      return
+    }
+    navigate(afterSignIn(result, safeRedirect()), { replace: true, reload: true })
+    handedOff = true
+  }
+  catch (err) {
+    error.set(err instanceof Error ? err.message : msg('errors.signInFailed'))
+  }
+  finally {
+    if (!handedOff) isLoading.set(false)
+  }
+}
+
+onMount(() => {
+  void redeemSocialSignIn()
+  notice.set(signedOutNotice(route.query.signed_out))
+  if (route.query.error === 'reset_expired' && !error())
+    error.set(msg('errors.resetLinkExpired'))
+})
+
 function restartLogin(): void {
+  if (isLoading()) return
   challengeToken.set('')
   error.set('')
 }
 </script>
 
 <template>
-  <Login
-    :icon="icon()"
-    :eyebrow="eyebrow()"
-    :if="!challengeToken()"
-    @submit="handleLogin"
-    :isLoading="isLoading()"
-    :error="error()"
-    :data-auth-status="isLoading() ? 'loading' : 'ready'"
-  >
-    <!-- Forwarded so the page mounting this container can put social
-         sign-in inside the card. -->
-    <template #social><slot name="social" /></template>
-  </Login>
+  @if(ssrNeedsFirstAccount)
+  <AuthCard title="Set up your admin panel" icon="i-hugeicons-cube">
+    <p class="text-sm">This admin panel has no accounts yet. Run <code>buddy admin:setup</code> on the server to create the first one.</p>
+  </AuthCard>
+  @else
+  <!-- Shown, not conditional: the form is what every visit starts on, so it
+       is in the page the server sends. A conditional wrapped it in a
+       template the browser does not render, and the page painted empty until
+       the client mounted it, with the footer jumping down the screen. Hidden
+       while the second factor is asked for, it keeps what was typed. -->
+  <div :show="!challengeToken()" x-no-cloak>
+    <Login
+      icon="{{ ssrIcon }}"
+      :icon="icon()"
+      eyebrow="{{ ssrEyebrow }}"
+      :eyebrow="eyebrow()"
+      locale="{{ ssrLocale }}"
+      registration-disabled="{{ ssrRegistrationDisabled }}"
+      @submit="handleLogin"
+      @passkey="handlePasskey"
+      show-passkey="{{ ssrPasskeys ? 'true' : '' }}"
+      :showPasskey="showPasskey()"
+      :isLoading="isLoading()"
+      :error="error()"
+      :notice="notice()"
+      :data-auth-status="isLoading() ? 'loading' : 'ready'"
+    >
+      <!-- Forwarded so the page mounting this container can put social
+           sign-in inside the card. -->
+      <template #social><slot name="social" /></template>
+    </Login>
+  </div>
   <TwoFactorLogin
     :if="challengeToken()"
+    locale="{{ ssrLocale }}"
     @submit="handleTwoFactor"
     @restart="restartLogin"
     :isLoading="isLoading()"
     :error="error()"
   />
+  @endif
 </template>

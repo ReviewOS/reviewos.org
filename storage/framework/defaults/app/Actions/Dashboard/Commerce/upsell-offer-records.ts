@@ -1,4 +1,5 @@
 import { commerceIdentifier, commerceTimestamp, commerceValue } from './commerce-record'
+import { dateColumn, optionalWhole, promotionFlag, promotionIds, promotionInteger, promotionText, promotionTimestamp } from './promotion-fields'
 
 /**
  * Post-purchase offers as the dashboard shows and writes them (the
@@ -105,11 +106,6 @@ export function parseIdList(raw: unknown): number[] {
   }
 }
 
-function day(value: unknown): string {
-  const text = value == null ? '' : String(value).trim()
-  return /^\d{4}-\d{2}-\d{2}/.test(text) ? text.slice(0, 10) : ''
-}
-
 function whole(value: unknown, fallback: number): number {
   const n = Number(value)
   return Number.isFinite(n) ? Math.round(n) : fallback
@@ -122,9 +118,9 @@ function truthy(value: unknown): boolean {
 export function upsellState(row: Record<string, unknown>, now: string): UpsellState {
   if (!truthy(row.is_active))
     return 'disabled'
-  if (row.starts_at && String(row.starts_at) > now)
+  if (row.starts_at && promotionTimestamp(row.starts_at, 'starts_at') > now)
     return 'scheduled'
-  if (row.ends_at && String(row.ends_at) < now)
+  if (row.ends_at && promotionTimestamp(row.ends_at, 'ends_at') < now)
     return 'ended'
   return 'running'
 }
@@ -157,8 +153,8 @@ export function normalizeUpsellOfferRecord(
     windowMinutes: Math.max(1, whole(row.window_minutes, 30)),
     priority: whole(row.priority, 0),
     isActive: truthy(row.is_active),
-    startsAt: day(row.starts_at),
-    endsAt: day(row.ends_at),
+    startsAt: promotionTimestamp(row.starts_at, 'starts_at').slice(0, 10),
+    endsAt: promotionTimestamp(row.ends_at, 'ends_at').slice(0, 10),
     state: upsellState(row, now),
     stats,
     createdAt: commerceTimestamp(commerceValue(row, 'created_at', 'createdAt'), `PostPurchaseOffer ${id}`),
@@ -214,49 +210,27 @@ export type UpsellWriteResult =
 /** One week: longer than any post-purchase page stays open. */
 const MAX_WINDOW_MINUTES = 7 * 24 * 60
 
-function optionalWhole(value: unknown, field: string, errors: Record<string, string>, min: number, max = Number.MAX_SAFE_INTEGER): number | null {
-  if (value === undefined || value === null || value === '')
-    return null
-  const n = Number(value)
-  if (!Number.isSafeInteger(n) || n < min || n > max) {
-    errors[field] = max === Number.MAX_SAFE_INTEGER ? `must be a whole number of at least ${min}` : `must be a whole number from ${min} to ${max}`
-    return null
-  }
-  return n
-}
-
-function dateColumn(value: unknown, field: string, endOfDay: boolean, errors: Record<string, string>): string | null {
-  const text = value == null ? '' : String(value).trim()
-  if (!text)
-    return null
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(text) || Number.isNaN(Date.parse(text))) {
-    errors[field] = 'must be a date'
-    return null
-  }
-  return `${text} ${endOfDay ? '23:59:59' : '00:00:00'}`
-}
-
 /**
  * A dialog payload as the columns to write, or the field errors. The product
  * ids are returned too, for the caller to check they exist.
  */
 export function upsellWriteData(payload: UpsellWritePayload): UpsellWriteResult {
   const errors: Record<string, string> = {}
-  const name = String(payload.name ?? '').trim()
+  const name = promotionText(payload.name, 'name', errors)
   if (!name)
-    errors.name = 'is required'
+    errors.name ??= 'is required'
   else if (name.length > 255)
     errors.name = 'must be 255 characters or fewer'
 
-  const headline = String(payload.headline ?? '').trim()
+  const headline = promotionText(payload.headline, 'headline', errors)
   if (headline.length > 255)
     errors.headline = 'must be 255 characters or fewer'
-  const message = String(payload.message ?? '').trim()
+  const message = promotionText(payload.message, 'message', errors)
   if (message.length > 2000)
     errors.message = 'must be 2000 characters or fewer'
 
-  const productIds = parseIdList(payload.productIds)
-  if (productIds.length === 0)
+  const productIds = promotionIds(payload.productIds, 'productIds', errors)
+  if (!errors.productIds && productIds.length === 0)
     errors.productIds = 'choose at least one product to offer'
   else if (productIds.length > 12)
     errors.productIds = 'offer at most 12 products'
@@ -273,7 +247,7 @@ export function upsellWriteData(payload: UpsellWritePayload): UpsellWriteResult 
     errors.defaultQuantity = 'must be at most the maximum quantity'
 
   const windowMinutes = optionalWhole(payload.windowMinutes, 'windowMinutes', errors, 1, MAX_WINDOW_MINUTES) ?? 30
-  const priority = payload.priority === undefined || payload.priority === null || payload.priority === '' ? 0 : Number(payload.priority)
+  const priority = payload.priority === undefined || payload.priority === null || payload.priority === '' ? 0 : promotionInteger(payload.priority)
   if (!Number.isSafeInteger(priority))
     errors.priority = 'must be a whole number'
 
@@ -282,7 +256,7 @@ export function upsellWriteData(payload: UpsellWritePayload): UpsellWriteResult 
   if (startsAt && endsAt && endsAt < startsAt)
     errors.endsAt = 'must be on or after the start date'
 
-  const triggers = parseIdList(payload.triggerProductIds)
+  const triggers = promotionIds(payload.triggerProductIds, 'triggerProductIds', errors)
   const data = {
     name,
     headline: headline || null,
@@ -296,7 +270,7 @@ export function upsellWriteData(payload: UpsellWritePayload): UpsellWriteResult 
     min_order_total: optionalWhole(payload.minOrderTotal, 'minOrderTotal', errors, 0),
     window_minutes: windowMinutes,
     priority: Number.isSafeInteger(priority) ? priority : 0,
-    is_active: payload.isActive !== false,
+    is_active: promotionFlag(payload.isActive, 'isActive', errors, true),
     starts_at: startsAt,
     ends_at: endsAt,
   }

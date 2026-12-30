@@ -7,6 +7,9 @@
  *   - POST /webhooks/email/postmark            — bounce/complaint events
  *   - POST /webhooks/email/ses                 — SES via SNS
  *   - POST /webhooks/email/sendgrid            — event webhook
+ *   - POST /api/email/subscribe                — the public newsletter signup
+ *   - GET  /api/email/confirm                  — the double opt-in link
+ *   - GET/POST /api/email/unsubscribe          — a list membership's opt-out
  *
  * All routes are CSRF-exempt (they're called by external providers
  * or anonymous users clicking unsubscribe links). User routes
@@ -28,6 +31,7 @@ import {
   suppress,
   verifyUnsubscribeToken,
 } from '@stacksjs/email'
+import type { EmailConfig } from '@stacksjs/types'
 import { config } from '@stacksjs/config'
 import process from 'node:process'
 
@@ -36,17 +40,8 @@ import process from 'node:process'
 // the framework routes register).
 void _ignored
 
-interface EmailConfigShape {
-  webhooks?: {
-    mailgun?: { signingKey?: string }
-    postmark?: { username?: string, password?: string, ipAllowlist?: ReadonlyArray<string> }
-    ses?: { autoConfirmSubscriptions?: boolean }
-    sendgrid?: { publicKeyPem?: string }
-  }
-}
-
-function emailConfig(): EmailConfigShape {
-  return ((config as { email?: EmailConfigShape } | undefined)?.email ?? {}) as EmailConfigShape
+function emailConfig(): EmailConfig {
+  return config?.email ?? {}
 }
 
 // ============================================================================
@@ -117,9 +112,15 @@ route.post('/webhooks/email/postmark', async (req) => {
 
 route.post('/webhooks/email/ses', async (req) => {
   const cfg = emailConfig().webhooks?.ses ?? {}
+  const expectedTopicArn = cfg.expectedTopicArn ?? process.env.SES_SNS_TOPIC_ARN ?? ''
+  if (!expectedTopicArn) {
+    return Response.json({ ok: false, reason: 'missing-config' }, { status: 401 })
+  }
   const rawBody = await req.text()
   const result = await handleSesWebhook(rawBody, {
+    expectedTopicArn,
     autoConfirmSubscriptions: cfg.autoConfirmSubscriptions,
+    allowSha1: cfg.allowSha1,
   })
   return Response.json(result.body, { status: result.status })
 }).skipCsrf()
@@ -136,3 +137,42 @@ route.post('/webhooks/email/sendgrid', async (req) => {
   const result = await handleSendgridWebhook(rawBody, sig, ts, { publicKeyPem })
   return Response.json(result.body, { status: result.status })
 }).skipCsrf()
+
+// ============================================================================
+// Newsletter signup
+// ============================================================================
+//
+// These lived in routes/dashboard.ts, so an app without the dashboard mounted
+// the signup action (directly, or under its own path) but not the link in the
+// double opt-in email or the unsubscribe link in the welcome email: the
+// confirmation failed to send ("Route 'email.confirm' is not defined") and
+// nobody could leave the list. They belong with the rest of the email routes.
+
+// CSRF is skipped for the same reason the storefront cart routes skip
+// it: the storefront's email-subscribe form is rendered in static HTML
+// without a CSRF token round-trip, and the abuse case (bots inflating
+// the subscriber list) is better handled with the rate limiter — at
+// the action layer — than with a token check the form can't satisfy.
+//
+// `email.newsletter.signup: false` leaves out the signup and its confirmation
+// link, for a deployment that takes no signups (an app's self-hosted install,
+// say, when only its public site runs the list). The unsubscribe routes stay
+// whatever it says: anyone ever emailed must still be able to leave.
+if (emailConfig().newsletter?.signup !== false) {
+  route.post('/api/email/subscribe', 'Actions/SubscriberEmailAction').name('email.subscribe').skipCsrf()
+  // The button in the double opt-in email (lists with `double_opt_in` on).
+  route.get('/api/email/confirm', 'Actions/ConfirmSubscriptionAction').name('email.confirm')
+}
+route.get('/api/email/unsubscribe', 'Actions/UnsubscribeAction').name('email.unsubscribe').rateLimit(30, 'minute')
+// RFC 8058 one-click endpoint. Mailbox providers (Gmail, Yahoo, Outlook)
+// POST here with body `List-Unsubscribe=One-Click` when the user clicks
+// the inbox-native unsubscribe affordance — the request never carries a
+// CSRF token because the mailbox provider isn't in our session, so skip.
+route.post('/api/email/unsubscribe', 'Actions/UnsubscribeAction').name('email.unsubscribe.oneclick').skipCsrf().rateLimit(30, 'minute')
+
+// Inbound newsletter provider webhooks (SES, SendGrid, Mailgun) feeding
+// bounce/complaint/unsubscribe state transitions into `@stacksjs/newsletter`.
+route.post('/api/newsletter/webhooks/{provider}', 'Actions/Newsletter/NewsletterWebhookAction')
+  .name('newsletter.webhooks')
+  .skipCsrf()
+  .rateLimit(120, 'minute')

@@ -73,7 +73,14 @@ function withPanel(drafts: ModelDrafts, slug: string, next: ModelPanelDraft): Mo
 }
 
 /** Whether `key` names a row added here rather than one that is stored. */
-export function modelDraftIsNew(key: string): boolean {
+export function modelDraftIsNew(key: string, panel?: ModelRelatedPanel, drafts?: ModelDrafts): boolean {
+  if (panel && drafts) {
+    const draft = panelDraft(drafts, panel.slug)
+    if (draft.added.some(row => row.key === key))
+      return true
+    if (panel.rows.some(row => String(row.id) === key) || (panel.values && Object.prototype.hasOwnProperty.call(panel.values, key)))
+      return false
+  }
   return key.startsWith(NEW_ROW)
 }
 
@@ -89,20 +96,21 @@ export function modelDraftKey(drafts: ModelDrafts, slug: string): string {
 /** What a row's form starts from: the values added or edited here, else the row's stored ones. */
 export function modelDraftValues(panel: ModelRelatedPanel, drafts: ModelDrafts, key: string): ModelFormValues {
   const draft = panelDraft(drafts, panel.slug)
-  if (modelDraftIsNew(key))
+  if (modelDraftIsNew(key, panel, drafts))
     return { ...(draft.added.find(row => row.key === key)?.values ?? modelFormValues(panel.fields ?? [])) }
   return { ...(draft.edited[key] ?? modelDraftStored(panel, key)) }
 }
 
 /** A listed row's values as they are stored, in the form's shape. */
 export function modelDraftStored(panel: ModelRelatedPanel, key: string): ModelFormValues {
-  return modelFormValues(panel.fields ?? [], panel.values?.[key] ?? {})
+  const stored = panel.values?.[key] ?? panel.rows.find(row => String(row.id) === key)
+  return modelFormValues(panel.fields ?? [], stored ?? {})
 }
 
 /** Keep a row's form: a new row added, or a row's values changed, whether it was listed or added here. */
 export function modelDraftPut(drafts: ModelDrafts, panel: ModelRelatedPanel, key: string, values: ModelFormValues): ModelDrafts {
   const draft = panelDraft(drafts, panel.slug)
-  if (modelDraftIsNew(key)) {
+  if (modelDraftIsNew(key, panel, drafts)) {
     const added = draft.added.some(row => row.key === key)
       ? draft.added.map(row => row.key === key ? { key, values } : row)
       : [...draft.added, { key, values }]
@@ -114,7 +122,7 @@ export function modelDraftPut(drafts: ModelDrafts, panel: ModelRelatedPanel, key
 /** Mark a row to be deleted. A row added here is simply dropped, and an edit to a deleted row goes with it. */
 export function modelDraftRemove(drafts: ModelDrafts, panel: ModelRelatedPanel, key: string): ModelDrafts {
   const draft = panelDraft(drafts, panel.slug)
-  if (modelDraftIsNew(key))
+  if (modelDraftIsNew(key, panel, drafts))
     return withPanel(drafts, panel.slug, { ...draft, added: draft.added.filter(row => row.key !== key) })
   const edited = { ...draft.edited }
   delete edited[key]
@@ -161,6 +169,8 @@ export function modelDraftChangeCount(panels: ModelRelatedPanel[], drafts: Model
 }
 
 function rowId(key: string): number | string {
+  if (!/^[1-9]\d*$/.test(key))
+    return key
   const id = Number(key)
   return Number.isSafeInteger(id) && id > 0 ? id : key
 }
@@ -215,7 +225,11 @@ export async function saveModelRecordWithRelated(
   related: ModelRelatedChanges[],
 ): Promise<{ ok: true } | ModelSaveFailure> {
   try {
-    await dashboardApi(`${modelPath(slug)}/${encodeURIComponent(String(id))}/save`, { method: 'PATCH', body: { fields, related } })
+    const result = await dashboardApi<{ ok: boolean, error?: string, message?: string, errors?: ModelWriteFailure['errors'], at?: ModelSaveLocation }>(
+      `${modelPath(slug)}/${encodeURIComponent(String(id))}/save`, { method: 'PATCH', body: { fields, related } },
+    )
+    if (result?.ok !== true)
+      return { ok: false, error: result?.error || result?.message || 'The save was not confirmed.', errors: result?.errors ?? {}, ...(result?.at && { at: result.at }) }
     return { ok: true }
   }
   catch (reason) {

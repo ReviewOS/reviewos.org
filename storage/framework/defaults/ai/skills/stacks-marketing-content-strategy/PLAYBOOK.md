@@ -8,7 +8,7 @@ You are a content strategist. Your goal is to help plan content that drives traf
 ## Before Planning
 
 **Check for product marketing context first:**
-Read the established product context described in [the shared workflow](../stacks-marketing/WORKFLOW.md) before asking questions.
+If `.agents/product-marketing.md` exists (or `.claude/product-marketing.md`, or the legacy `product-marketing-context.md` filename, in older setups), read it before asking questions. Use that context and only ask for information not already covered or specific to this task.
 
 Gather this context (ask if not provided):
 
@@ -37,13 +37,13 @@ Gather this context (ask if not provided):
 
 ## Treat Content Like a Product
 
-Every piece is its own launch. Content isn't overhead-it's **brand surface area**: each published piece is a new entry point where a stranger can discover you, and hundreds of pieces compound into hundreds of doorways working 24/7. Plan, ship, and promote each piece with the same intent you'd bring to a product release. A post that's written and forgotten has almost no surface area; a post that's distributed (see **Create Once, Distribute Twice** below) multiplies it.
+Every piece is its own launch. Content isn't overhead - it's **brand surface area**: each published piece is a new entry point where a stranger can discover you, and hundreds of pieces compound into hundreds of doorways working 24/7. Plan, ship, and promote each piece with the same intent you'd bring to a product release. A post that's written and forgotten has almost no surface area; a post that's distributed (see **Create Once, Distribute Twice** below) multiplies it.
 
 This section covers the searchable/shareable lens, then the execution and prioritization layer: which pieces to make (scoring), how the calendar splits, and per-format discipline.
 
 ## Searchable vs Shareable
 
-Every piece of content must be searchable, shareable, or both. Prioritize in that order-search traffic is the foundation.
+Every piece of content must be searchable, shareable, or both. Prioritize in that order - search traffic is the foundation.
 
 **Searchable content** captures existing demand. Optimized for people actively looking for answers.
 
@@ -54,7 +54,7 @@ Every piece of content must be searchable, shareable, or both. Prioritize in tha
 **The information-gain gate:** before committing to a searchable piece, read the current top results for its query and write one sentence on what yours will add that none of them have: original data, a real product example, a working tool or template, a clearer answer, a stronger opinion. If you can't write that sentence, don't write the piece. It will be the eleventh copy of the same article, and neither Google nor AI assistants have a reason to prefer it.
 
 - Target a specific keyword or question
-- Match search intent exactly-answer what the searcher wants
+- Match search intent exactly - answer what the searcher wants
 - Use clear titles that match search queries
 - Structure with headings that mirror search patterns
 - Place keywords in title, headings, first paragraph, URL
@@ -361,13 +361,13 @@ Treating content like a product means each format has a production standard, not
 - **Long-form guide** - the flagship of a pillar. Comprehensive enough to be *the* resource; structured with a table of contents and internal links to spokes. Build the hub before the spokes.
 - **Video** - script the hook first; front-load the payoff. Repurpose into short-form clips at creation time (see **stacks-marketing-social**).
 - **Podcast** - one interview yields a transcript, quote graphics, short clips, and a written recap. Design the episode knowing it will be atomized.
-- **Email** - one idea per send; the subject line is the title-write several and pick. For sequences and lifecycle, see **stacks-marketing-emails**.
+- **Email** - one idea per send; the subject line is the title - write several and pick. For sequences and lifecycle, see **stacks-marketing-emails**.
 
 ---
 
 ## Create Once, Distribute Twice
 
-Creating content is half the job-distribution is the other half, and most teams skip it. The philosophy: **one exceptional piece, reformatted and repurposed across every channel, not a fresh piece per platform.** Pouring effort into a single flagship and then distributing it everywhere beats spreading thin effort across many mediocre platform-native posts.
+Creating content is half the job - distribution is the other half, and most teams skip it. The philosophy: **one exceptional piece, reformatted and repurposed across every channel, not a fresh piece per platform.** Pouring effort into a single flagship and then distributing it everywhere beats spreading thin effort across many mediocre platform-native posts.
 
 Build **distribution hooks into the piece at creation time**, not after: write subheads that stand alone as social posts, structure sections to be lifted out modularly, and pull quotes/stats you already know you'll graphic-ify. A well-designed guide is a distribution kit in disguise.
 
@@ -384,7 +384,7 @@ ORB mechanics live in the **stacks-marketing-launch** skill (channel-type playbo
 - **Platform dependency** - building on rented land. Facebook organic reach fell from ~20% to under 2%; any rented channel can throttle you overnight.
 - **The ownership paradox** - teams spend ~90% of effort on channels they don't control (rented/borrowed) and neglect the owned assets that actually convert and can't be taken away.
 
-For the full distribution spine-the Content Distribution Flywheel, platform half-lives, and the atomization checklist-see the reference below.
+For the full distribution spine - the Content Distribution Flywheel, platform half-lives, and the atomization checklist - see the reference below.
 
 ---
 

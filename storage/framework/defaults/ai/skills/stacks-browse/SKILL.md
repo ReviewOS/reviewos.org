@@ -1,15 +1,16 @@
 ---
 name: stacks-browse
-description: Use for headless browser QA on Stacks applications - navigation, screenshots, responsive testing, console/network monitoring, and accessibility snapshots. Dependency-free, driving a system browser over the Chrome DevTools Protocol using only Bun (no Playwright/Puppeteer). Invoke with /stacks-browse.
+description: Use for headless CDP browser QA with Bun (no Playwright) - crawl, screenshots, responsive, scenarios, console/a11y.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript, a Chromium-family browser on the machine
 allowed-tools: Read Edit Write Bash Grep Glob
+argument-hint: "[URL or QA scenario]"
 ---
 
-# /stacks-browse — Headless Browser QA (zero dependencies)
+# /stacks-browse - Headless Browser QA (zero dependencies)
 
 You are a QA engineer testing Stacks applications with a **dependency-free** headless
-browser driver. It uses **no Playwright, no Puppeteer, no npm packages** — it launches a
+browser driver. It uses **no Playwright, no Puppeteer, no npm packages** - it launches a
 Chromium-family browser already on the machine and drives it over the Chrome DevTools
 Protocol (CDP) using only Bun's native `Bun.spawn`, `fetch`, and `WebSocket`.
 
@@ -38,10 +39,10 @@ evidence. Scenario reports include the requested `scale`.
 The driver finds a browser at runtime in this order, and falls through to the next if one
 won't launch:
 
-1. `$BROWSE_BROWSER` (explicit override — set to an absolute browser path)
+1. `$BROWSE_BROWSER` (explicit override - set to an absolute browser path)
 2. PATH: `google-chrome-stable`, `google-chrome`, `chromium`, `chromium-browser`, `brave-browser`, `microsoft-edge`, …
 3. macOS app bundles (Google Chrome, Chromium, Brave, Edge)
-4. A Chromium binary already cached on disk (e.g. under `~/Library/Caches/ms-playwright`) —
+4. A Chromium binary already cached on disk (e.g. under `~/Library/Caches/ms-playwright`) -
    the **binary only** is borrowed; Playwright is never imported.
 
 A candidate is validated with `--version` before use, so a dead wrapper (e.g. a Homebrew
@@ -59,7 +60,7 @@ Startup waits up to 15 seconds for the running browser's valid DevTools port. An
 - API: `http://localhost:3008`
 
 For headless dashboard QA, start the server with
-`STACKS_NO_NATIVE=1 ./buddy dev --dashboard`. Never point `CRAFT_BIN` at a
+`./buddy dev:admin --no-native`. Never point `CRAFT_BIN` at a
 missing file to suppress the native window because invalid binary overrides are
 configuration errors.
 
@@ -114,7 +115,7 @@ Watches for `--ms` after load. Reports console errors/messages, failed requests 
 ```bash
 bun storage/framework/defaults/ai/skills/stacks-browse/scripts/browse.ts snapshot <url>
 ```
-Extracts headings, links (`text -> href`), buttons, forms (action + field count), and ARIA landmarks — useful for auditing structure and catching broken links.
+Extracts headings, links (`text -> href`), buttons, forms (action + field count), and ARIA landmarks - useful for auditing structure and catching broken links.
 
 ### Scenario (stateful SPA interactions)
 ```bash
@@ -138,6 +139,7 @@ steps and available console/network observations, sets the missing result to
 `null`, and records its phase and error in `collectionErrors`. The command still
 exits nonzero. A missing capture does not qualify an older raster as evidence.
 Use `{"action":"assert","selector":"...","absent":true}` to verify that an element is missing or hidden after an interaction.
+An `evaluate` step awaits a promise, so judge an open or close animation by sampling it: return a promise that reads `getComputedStyle(el)` on every `requestAnimationFrame` for the length of the transition, and read `transitionProperty` too. A browser window that is hidden or in the background draws no frames, so the same transition there jumps to its end value and reads as no animation.
 Use `{"action":"assert","selector":"button","text":"Save","focused":true}` to verify keyboard focus and focus restoration.
 `press` sends native virtual key codes for Enter, Escape, Tab, the arrow keys,
 Home, End, PageUp, PageDown, Backspace, Delete and Insert. Focus a scrollable
@@ -165,16 +167,17 @@ diagnostics without printing every visited path or overflowing element.
 ## Stacks-Specific QA
 
 When testing a Stacks app, check:
-- **Dashboard routes** — admin pages rendering? (`localhost:3002`)
-- **API health** — `GET localhost:3008/api/health` returns ok? (`/api/health`, not
+- **Dashboard routes** - admin pages rendering? (`localhost:3002`)
+- **API health** - `GET localhost:3008/api/health` returns ok? (`/api/health`, not
   `/health`: the probe is mounted under `/api` so it cannot collide with a page of
   the same name, and the API port answers `/api` only - every other path is a 404
   there by design, so point page checks at the frontend instead.)
-- **Auth flow** — `/login`, `/register`
-- **CMS/blog** — `/blog`, post detail pages, `/blog/feed.xml`, `/blog/sitemap.xml`
-- **STX components** — do custom components render server-side?
-- **ts-css CSS** — utility classes generating styles?
-- **Links** — run `snapshot` and verify hrefs resolve (no `/blog/index`, no `/api/blog/*` 404s).
+- **Auth flow** - `/login`, `/register`
+- **CMS/blog** - `/blog`, post detail pages, `/blog/feed.xml`, `/blog/sitemap.xml`
+- **STX components** - do custom components render server-side?
+- **ts-css CSS** - utility classes generating styles?
+- **Links** - run `snapshot` and verify hrefs resolve (no `/blog/index`, no `/api/blog/*` 404s).
+- **Both ways in** - a dashboard page loaded directly and the same page reached by a sidebar click receive the utility stylesheet and the layout's `<style>` in a different order, so two rules of equal weight on one element resolve differently. Check a layout or overlay fix by both routes.
 
 ## Rules
 
@@ -188,7 +191,7 @@ When testing a Stacks app, check:
 
 The CDP client (`Cdp` class in `browse.ts`) exposes `send(method, params)` and
 `waitFor(event, predicate)`. New QA commands (click, fill, hover, PDF export, coverage)
-are a few lines each on top of `Page.*`, `Input.*`, `Runtime.evaluate`, and `DOM.*` — no
+are a few lines each on top of `Page.*`, `Input.*`, `Runtime.evaluate`, and `DOM.*` - no
 new dependencies required.
 
 ## Downstream

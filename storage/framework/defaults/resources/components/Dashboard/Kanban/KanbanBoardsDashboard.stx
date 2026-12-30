@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/ErrorBanner')
 <script client>
   // Lists every non-archived board with a card-count badge. Clicking a
   // board navigates to its complete drag-and-drop view.
@@ -43,19 +44,19 @@
     draftDescription.set('')
     draftColor.set('violet')
     submitError.set('')
+    kanban.createError.set(null)
   }
-  function closeCreate() {
+  function closeCreate(force = false) {
+    if (submitting() && !force)
+      return
     isCreating.set(false)
     submitError.set('')
+    kanban.createError.set(null)
   }
 
-  function handleKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape' && isCreating())
-      closeCreate()
-  }
-
-  useEventListener('keydown', handleKeydown)
   async function submitCreate() {
+    if (submitting())
+      return
     const name = draftName().trim()
     if (!name) {
       submitError.set('Name is required.')
@@ -63,16 +64,23 @@
     }
     submitting.set(true)
     submitError.set('')
-    const result = await kanban.createBoard({
-      name,
-      description: draftDescription().trim() || undefined,
-      color: draftColor(),
-    })
-    submitting.set(false)
-    if (result)
-      closeCreate()
-    else
-      submitError.set(kanban.error() || 'Failed to create board.')
+    try {
+      const result = await kanban.createBoard({
+        name,
+        description: draftDescription().trim() || undefined,
+        color: draftColor(),
+      })
+      if (result)
+        closeCreate(true)
+      else
+        submitError.set(kanban.createError() || 'Failed to create board.')
+    }
+    catch (e) {
+      submitError.set(e instanceof Error ? e.message : 'Failed to create board.')
+    }
+    finally {
+      submitting.set(false)
+    }
   }
 
   const boardDeleteDescription = derived(() => {
@@ -89,6 +97,8 @@
   const boardDeleteError = derived(() => kanban.deleteError() || '')
 
   function closeBoardDelete(): void {
+    if (deletingBoard())
+      return
     pendingBoardDelete.set(null)
     kanban.deleteError.set(null)
   }
@@ -122,7 +132,7 @@
   function colorButtonClass(c: string) {
     const base = `w-6 h-6 rounded-full ${colorSwatchClass(c)} cursor-pointer transition-all `
     return draftColor() === c
-      ? base + 'ring-2 ring-offset-2 ring-violet-500 dark:ring-offset-zinc-950'
+      ? base + 'ring-2 ring-offset-2 ring-blue-500 dark:ring-offset-zinc-950'
       : base + 'opacity-60 hover:opacity-100'
   }
 
@@ -147,7 +157,9 @@
     return n + ' cards'
   }
 
-  kanban.loadBoards()
+  onMount(() => {
+    void kanban.loadBoards()
+  })
 </script>
 
 <template>
@@ -160,10 +172,10 @@
   </div>
 
   <div :if="canView">
-    <header class="flex items-center justify-between mb-6">
+    <header data-dashboard-page-heading class="flex items-center justify-between mb-6">
       <div>
         <h1 class="font-bold text-2xl text-zinc-900 dark:text-zinc-100">Boards</h1>
-        <p class="mt-1 text-sm text-zinc-500">Internal project-management boards with native card and column reordering.</p>
+        <p class="mt-1 text-sm text-zinc-500">Project boards for your team. Drag cards and columns to reorder them.</p>
       </div>
       <Button @click="openCreate()">
         New board
@@ -171,29 +183,37 @@
     </header>
 
     <!-- Loading -->
-    <div :if="loading" class="flex items-center justify-center min-h-[40vh]">
-      <span class="h-7 w-7 text-violet-500 animate-spin i-hugeicons-loading-03"></span>
+    <div :if="loading" role="status" class="grid gap-4 grid-cols-[repeat(auto-fill,minmax(280px,1fr))]">
+      <span class="sr-only">Loading boards</span>
+      <div :for="board in [0, 1, 2, 3]" :key="board" aria-hidden="true" data-dashboard-skeleton data-dashboard-card="default" class="overflow-hidden bg-white dark:bg-zinc-900 border border-zinc-200 rounded-lg dark:border-zinc-800">
+        <span data-dashboard-bone class="h-2 w-full" style="border-radius: 0"></span>
+        <div class="px-4 py-3">
+          <span data-dashboard-bone class="h-3.5" :style="'width: ' + (40 + (board % 3) * 15) + '%'"></span>
+          <span data-dashboard-bone class="mt-2 h-3 w-4/5"></span>
+          <span data-dashboard-bone class="mt-4 h-3 w-16"></span>
+        </div>
+      </div>
     </div>
 
     <!-- Error -->
-    <div :if="error && !loading" class="px-5 py-4 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900/40">
-      <p class="font-medium text-red-700 text-sm dark:text-red-300">Couldn't load boards</p>
-      <p class="mt-1 text-red-600 text-xs dark:text-red-400" :text="error"></p>
-      <p class="mt-2 text-xs text-zinc-500">Most common: migrations haven't run yet. Try <code>./buddy migrate</code>.</p>
+    <div :if="error && !loading" class="flex flex-col gap-2">
+      <ErrorBanner :message="error() || ''" :loading="loading()" @retry="kanban.loadBoards()" />
+      <p class="text-xs text-zinc-500 dark:text-zinc-400">Most common: migrations haven't run yet. Try <code>./buddy migrate</code>.</p>
     </div>
 
     <!-- Empty state - DB reachable but no boards yet -->
     <div :if="!loading && !error && !hasBoards" class="px-6 py-12 text-center border border-dashed border-zinc-300 rounded-lg dark:border-zinc-700">
-      <span class="block mb-3 mx-auto h-10 w-10 text-zinc-400 i-hugeicons-layout-3-column"></span>
+      <span aria-hidden="true" class="block mb-3 mx-auto h-10 w-10 text-zinc-400 i-hugeicons-layout-3-column"></span>
       <p class="font-medium text-sm text-zinc-700 dark:text-zinc-300">No boards yet</p>
       <p class="mt-1 text-xs text-zinc-500">Click "New board" to create one.</p>
     </div>
 
     <!-- Boards grid -->
     <div :if="!loading && !error && hasBoards" class="grid gap-4 grid-cols-[repeat(auto-fill,minmax(280px,1fr))]">
-      <article
+      <article 
         :for="board in boards"
-        class="overflow-hidden relative bg-white dark:bg-zinc-900 border border-zinc-200 rounded-lg dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors group"
+        :key="board.id"
+        data-dashboard-card="default" class="overflow-hidden relative bg-white dark:bg-zinc-900 border border-zinc-200 rounded-lg dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors group"
       >
         <StxLink
           :to="`/kanban/${board.id}`"
@@ -202,7 +222,7 @@
         >
           <div :class="`h-2 ${accentClass(board.color)}`"></div>
           <div class="pr-11 px-4 py-3">
-            <h2 class="font-medium text-sm text-zinc-900 truncate dark:text-zinc-100 group-hover:text-violet-600 dark:group-hover:text-violet-400" :text="board.name"></h2>
+            <h2 class="font-medium text-sm text-zinc-900 truncate dark:text-zinc-100 group-hover:text-blue-600 dark:group-hover:text-blue-400" :text="board.name"></h2>
             <p
               :if="board.description"
               class="mt-1 line-clamp-2 text-xs text-zinc-500"
@@ -213,7 +233,7 @@
         </StxLink>
         <span class="absolute right-3 top-4 opacity-0 focus-within:opacity-100 group-hover:opacity-100 transition-opacity">
           <Button variant="ghost" size="sm" iconOnly :ariaLabel="'Delete ' + board.name" @click="pendingBoardDelete.set(board)">
-            <span class="block h-4 w-4 text-red-500 i-hugeicons-delete-02"></span>
+            <span aria-hidden="true" class="block h-4 w-4 text-red-600 dark:text-red-400 i-hugeicons-delete-02"></span>
           </Button>
         </span>
       </article>
@@ -224,6 +244,7 @@
     :isOpen="isCreating()"
     title="New board"
     size="md"
+    :closable="!submitting()"
     @close="closeCreate()"
   >
     <form @submit.prevent="submitCreate">
@@ -234,7 +255,7 @@
             id="kanban-board-name"
             x-model="draftName"
             placeholder="e.g. Q3 Roadmap"
-            class="px-3 py-2 w-full text-sm text-zinc-900 dark:text-zinc-100 bg-white dark:bg-zinc-950 border border-zinc-300 rounded dark:border-zinc-700 focus:border-violet-500 focus:outline-none"
+            class="px-3 py-2 w-full text-sm text-zinc-900 dark:text-zinc-100 bg-white dark:bg-zinc-950 border border-zinc-300 rounded dark:border-zinc-700 focus:border-blue-500 focus:outline-none"
             required
           />
         </div>
@@ -246,7 +267,7 @@
             x-model="draftDescription"
             rows="3"
             placeholder="A short description of what this board tracks."
-            class="px-3 py-2 w-full text-sm text-zinc-900 dark:text-zinc-100 bg-white dark:bg-zinc-950 border border-zinc-300 rounded dark:border-zinc-700 focus:border-violet-500 focus:outline-none resize-none"
+            class="px-3 py-2 w-full text-sm text-zinc-900 dark:text-zinc-100 bg-white dark:bg-zinc-950 border border-zinc-300 rounded dark:border-zinc-700 focus:border-blue-500 focus:outline-none resize-none"
           ></textarea>
         </div>
 
@@ -255,6 +276,7 @@
           <div class="flex gap-2 items-center" role="group" aria-label="Board accent color">
             <button
               :for="c in colorChoices"
+              :key="c"
               @click="draftColor.set(c)"
               :class="colorButtonClass(c)"
               :aria-label="'Use ' + c + ' accent'"
@@ -264,7 +286,7 @@
           </div>
         </div>
 
-        <p :if="submitError()" class="text-red-600 text-xs dark:text-red-400" :text="submitError()"></p>
+        <p :if="submitError()" role="alert" class="text-red-600 text-xs dark:text-red-400" :text="submitError()"></p>
       </div>
 
       <div class="flex gap-2 justify-end mt-5 pt-4 border-t border-zinc-200 dark:border-zinc-800">

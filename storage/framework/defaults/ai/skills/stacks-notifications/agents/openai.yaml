@@ -1,0 +1,3 @@
+interface:
+  display_name: "Stacks Notifications"
+  short_description: "Multi-channel notifications (email, SMS, push, chat, database inbox) with retry-safe delivery."

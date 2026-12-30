@@ -1,5 +1,5 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
+import { sqlDateTime } from '@stacksjs/database/runtime'
 import { Category, Order, OrderItem, Payment, Product } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
 import { dashboardOperationalError } from '../dashboard-response'
@@ -8,12 +8,24 @@ import {
   analyticsIdentifier,
   analyticsNumber,
   analyticsOptionalNumber,
-  analyticsOptionalString,
   analyticsString,
   analyticsTimestamp,
 } from './analytics-record'
 import { normalizeAnalyticsRange } from './request-analytics'
-import { buildSalesAnalytics } from './sales-analytics'
+import { buildSalesAnalytics, salesProductRow } from './sales-analytics'
+
+const RANGE_DAYS = {
+  day: 1,
+  week: 7,
+  month: 30,
+  year: 365,
+} as const
+
+function rangeCutoffSql(range: keyof typeof RANGE_DAYS, multiplier = 2): string {
+  // Include 2x window + 1 day buffer for period-over-period comparisons and TZ skew.
+  const ms = (RANGE_DAYS[range] * multiplier + 1) * 24 * 60 * 60 * 1000
+  return sqlDateTime(new Date(Date.now() - ms))
+}
 
 export default new Action({
   name: 'SalesAnalyticsAction',
@@ -21,7 +33,7 @@ export default new Action({
   method: 'GET',
   apiResponse: true,
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     let range
     try {
       range = normalizeAnalyticsRange(request.get('range'))
@@ -32,13 +44,60 @@ export default new Action({
       }, 422)
     }
     try {
-      const [orders, payments, orderItems, products, categories] = await Promise.all([
-        Order.orderByDesc('id').limit(10_000).get(),
-        Payment.orderByDesc('id').limit(10_000).get(),
-        OrderItem.orderByDesc('id').limit(20_000).get(),
-        Product.orderByDesc('id').limit(10_000).get(),
-        Category.orderByDesc('id').limit(10_000).get(),
+      const cutoff = rangeCutoffSql(range, 2)
+      const [orders, payments] = await Promise.all([
+        Order.select('id', 'status', 'total_amount', 'currency', 'created_at')
+          .where('created_at', '>=', cutoff)
+          .orderByDesc('id')
+          .limit(10_000)
+          .get(),
+        Payment.select('id', 'method', 'status', 'amount', 'refund_amount', 'currency', 'created_at')
+          .where('created_at', '>=', cutoff)
+          .orderByDesc('id')
+          .limit(10_000)
+          .get(),
       ])
+
+      const orderIds = orders
+        .map(order => Number(order.get('id')))
+        .filter(id => Number.isFinite(id))
+
+      const MAX_ORDER_ITEMS = 50_000
+      const orderItems: Array<{ get: (key: 'id' | 'order_id' | 'product_id' | 'quantity' | 'price') => unknown }> = []
+      for (let i = 0; i < orderIds.length && orderItems.length < MAX_ORDER_ITEMS; i += 500) {
+        const remaining = MAX_ORDER_ITEMS - orderItems.length
+        const chunk = await OrderItem.select('id', 'order_id', 'product_id', 'quantity', 'price')
+          .whereIn('order_id', orderIds.slice(i, i + 500))
+          .limit(Math.min(10_000, remaining))
+          .get()
+        orderItems.push(...chunk)
+      }
+
+      const productIds = Array.from(new Set(
+        orderItems
+          .map(item => Number(item.get('product_id')))
+          .filter(id => Number.isFinite(id)),
+      ))
+      const products: Array<Parameters<typeof salesProductRow>[0]> = []
+      for (let i = 0; i < productIds.length; i += 500) {
+        const chunk = await Product.select('id', 'name', 'category_id')
+          .whereIn('id', productIds.slice(i, i + 500))
+          .get()
+        products.push(...chunk)
+      }
+
+      const categoryIds = Array.from(new Set(
+        products
+          .map(product => Number(product.get('category_id')))
+          .filter(id => Number.isFinite(id)),
+      ))
+      const categories: Array<{ get: (key: 'id' | 'name') => unknown }> = []
+      for (let i = 0; i < categoryIds.length; i += 500) {
+        const chunk = await Category.select('id', 'name')
+          .whereIn('id', categoryIds.slice(i, i + 500))
+          .get()
+        categories.push(...chunk)
+      }
 
       return buildSalesAnalytics(
         orders.map((order) => {
@@ -74,15 +133,7 @@ export default new Action({
             price: analyticsNumber(item.get('price'), source, 'price', { min: 0 }),
           }
         }),
-        products.map((product) => {
-          const id = analyticsIdentifier(product.get('id'), 'Product')
-          const source = `Product ${id}`
-          return {
-            id,
-            name: analyticsString(product.get('name'), source, 'name'),
-            categoryId: analyticsOptionalString(product.get('category_id'), source, 'category_id'),
-          }
-        }),
+        products.map(salesProductRow),
         categories.map((category) => {
           const id = analyticsIdentifier(category.get('id'), 'Category')
           return {

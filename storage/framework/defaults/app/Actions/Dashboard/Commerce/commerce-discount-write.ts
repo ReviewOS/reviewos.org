@@ -14,7 +14,7 @@ export type DiscountSaveResult =
   | { ok: true, record: DiscountRecord }
   | { ok: false, status: 404 | 422, message: string, errors?: Record<string, string> }
 
-export async function saveDiscount(id: number | null, payload: DiscountWritePayload, currency = 'USD', run: any = db): Promise<DiscountSaveResult> {
+export async function saveDiscount(id: number | null, payload: DiscountWritePayload, currency = 'USD', run: typeof db = db): Promise<DiscountSaveResult> {
   const checked = discountWriteData(payload)
   if (!checked.ok)
     return { ok: false, status: 422, message: 'The discount could not be saved.', errors: checked.errors }
@@ -25,13 +25,17 @@ export async function saveDiscount(id: number | null, payload: DiscountWritePayl
       const uuid = randomUUIDv7()
       await run.insertInto('discounts').values({ ...checked.data, uuid, usage_count: 0, created_at: now, updated_at: now }).execute()
       const row = await run.selectFrom('discounts').where('uuid', '=', uuid).selectAll().executeTakeFirst()
+      if (!row)
+        return { ok: false, status: 404, message: 'The saved discount could not be loaded.' }
       return { ok: true, record: normalizeDiscountRecord(row, now, currency) }
     }
 
     const result = await run.updateTable('discounts').set({ ...checked.data, updated_at: now }).where('id', '=', id).executeTakeFirst()
-    if (mutationCount(result) === 0)
-      return { ok: false, status: 404, message: `Discount ${id} does not exist.` }
     const row = await run.selectFrom('discounts').where('id', '=', id).selectAll().executeTakeFirst()
+    if (mutationCount(result) === 0 && !row)
+      return { ok: false, status: 404, message: `Discount ${id} does not exist.` }
+    if (!row)
+      return { ok: false, status: 404, message: `Discount ${id} does not exist.` }
     return { ok: true, record: normalizeDiscountRecord(row, now, currency) }
   }
   catch (error) {
@@ -42,7 +46,7 @@ export async function saveDiscount(id: number | null, payload: DiscountWritePayl
 }
 
 /** Remove a discount. Orders keep the amount it took off; nothing points at the row. */
-export async function deleteDiscount(id: number, run: any = db): Promise<boolean> {
+export async function deleteDiscount(id: number, run: typeof db = db): Promise<boolean> {
   const result = await run.deleteFrom('discounts').where('id', '=', id).executeTakeFirst()
   return mutationCount(result) > 0
 }

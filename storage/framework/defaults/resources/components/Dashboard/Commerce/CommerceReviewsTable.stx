@@ -55,28 +55,34 @@ const COLUMNS = [
 ]
 
 const ROW_ACTIONS = [
-  { action: 'approve', label: 'Approve review', icon: 'i-hugeicons-checkmark-circle-02', class: 'text-green-500', when: { key: 'approved', equals: false } },
-  { action: 'approve', label: 'Return review to pending', icon: 'i-hugeicons-cancel-circle', class: 'text-green-500', when: { key: 'approved', equals: true } },
-  { action: 'feature', label: 'Feature review', icon: 'i-hugeicons-star', class: 'text-amber-500', when: { key: 'featured', equals: false } },
-  { action: 'feature', label: 'Remove review from featured', icon: 'i-hugeicons-star-off', class: 'text-amber-500', when: { key: 'featured', equals: true } },
+  { action: 'approve', label: 'Approve review', icon: 'i-hugeicons-checkmark-circle-02', class: 'text-green-700 dark:text-green-400', when: { key: 'approved', equals: false } },
+  { action: 'approve', label: 'Return review to pending', icon: 'i-hugeicons-cancel-circle', class: 'text-green-700 dark:text-green-400', when: { key: 'approved', equals: true } },
+  { action: 'feature', label: 'Feature review', icon: 'i-hugeicons-star', class: 'text-amber-700 dark:text-amber-400', when: { key: 'featured', equals: false } },
+  { action: 'feature', label: 'Remove review from featured', icon: 'i-hugeicons-star-off', class: 'text-amber-700 dark:text-amber-400', when: { key: 'featured', equals: true } },
   { action: 'edit', label: 'Edit review' },
   { action: 'delete', label: 'Delete review' },
 ]
 
-const rows = derived(() => reviews().map(review => ({
-  ...review,
-  customerLabel: review.customerName || 'Guest customer',
-  productLabel: review.productName || 'Unlinked product',
-  titleLabel: review.title || 'Untitled review',
-  contentLabel: review.content || 'No review content recorded.',
-  stars: review.rating === null ? 'No rating' : `${'★'.repeat(review.rating)}${'☆'.repeat(5 - review.rating)}`,
-  starsLabel: review.rating === null ? 'No star rating' : `${review.rating} out of 5 stars`,
-  helpfulLabel: `${review.helpfulVotes} helpful`,
-  unhelpfulLabel: `${review.unhelpfulVotes} not helpful`,
-  dateLabel: formatDate(review.createdAt),
-  moderation: review.approved ? 'approved' : 'pending',
-  featuredLabel: review.featured ? 'Featured' : '',
-})))
+const rows = derived(() => reviews().map((review) => {
+  const numericRating = review.rating === null || review.rating === undefined ? null : Number(review.rating)
+  const clampedRating = numericRating !== null && Number.isFinite(numericRating)
+    ? Math.min(5, Math.max(0, Math.round(numericRating)))
+    : null
+  return {
+    ...review,
+    customerLabel: review.customerName || 'Guest customer',
+    productLabel: review.productName || 'Unlinked product',
+    titleLabel: review.title || 'Untitled review',
+    contentLabel: review.content || 'No review content recorded.',
+    stars: clampedRating === null ? 'No rating' : `${'★'.repeat(clampedRating)}${'☆'.repeat(5 - clampedRating)}`,
+    starsLabel: clampedRating === null ? 'No star rating' : `${clampedRating} out of 5 stars`,
+    helpfulLabel: `${review.helpfulVotes} helpful`,
+    unhelpfulLabel: `${review.unhelpfulVotes} not helpful`,
+    dateLabel: formatDate(review.createdAt),
+    moderation: review.approved ? 'approved' : 'pending',
+    featuredLabel: review.featured ? 'Featured' : '',
+  }
+}))
 
 function handleRowAction(payload: { action: string, row: ReviewRecord }): void {
   emit(payload.action, payload.row)
@@ -126,7 +132,7 @@ function changeSort(sort: { key: string, direction: string }): void {
       <p class="font-medium text-gray-900 text-sm dark:text-white" x-text="row.customerLabel"></p>
       <p :if="row.customerEmail" class="mt-1 text-gray-500 text-xs dark:text-neutral-400" x-text="row.customerEmail"></p>
       <span :if="row.verifiedPurchase" class="inline-flex items-center mt-2 font-medium text-green-700 text-xs dark:text-green-300">
-        <span class="mr-1 h-3.5 w-3.5 i-hugeicons-checkmark-badge-01"></span>
+        <span aria-hidden="true" class="mr-1 h-3.5 w-3.5 i-hugeicons-checkmark-badge-01"></span>
         Verified purchase
       </span>
     </template>
@@ -135,7 +141,7 @@ function changeSort(sort: { key: string, direction: string }): void {
         <p class="font-medium text-gray-900 text-sm dark:text-white" x-text="row.titleLabel"></p>
         <p class="mt-1 line-clamp-2 text-gray-500 text-sm dark:text-neutral-400" x-text="row.contentLabel"></p>
         <div class="flex flex-wrap gap-x-3 gap-y-1 items-center mt-2 text-gray-500 text-xs dark:text-neutral-500">
-          <span :aria-label="row.starsLabel" class="text-amber-500 text-sm" x-text="row.stars"></span>
+          <span :aria-label="row.starsLabel" class="text-amber-700 dark:text-amber-400 text-sm" x-text="row.stars"></span>
           <span x-text="row.helpfulLabel"></span>
           <span x-text="row.unhelpfulLabel"></span>
           <span x-text="row.dateLabel"></span>

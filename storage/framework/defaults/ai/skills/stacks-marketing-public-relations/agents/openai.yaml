@@ -1,0 +1,5 @@
+interface:
+  display_name: "Stacks Marketing Public Relations"
+  short_description: "Wants help with public relations, earned media, press coverage, journalist outreach."
+policy:
+  allow_implicit_invocation: false

@@ -1,0 +1,3 @@
+interface:
+  display_name: "Stacks Composables"
+  short_description: "Reactive composables in stx."

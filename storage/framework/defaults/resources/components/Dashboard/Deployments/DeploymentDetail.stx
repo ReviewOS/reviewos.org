@@ -3,9 +3,12 @@ import type { DeploymentRecord } from '../../../../functions/deployments'
 import { fetchDeployment } from '../../../../functions/deployments'
 import { pushToast } from '../../../../functions/toasts'
 
+const route = useRoute()
+const deploymentId = derived(() => String(route.params.id || ''))
 const deployment = state<DeploymentRecord | null>(null)
 const isLoading = state(true)
 const loadError = state('')
+let loadSeq = 0
 
 function record(): DeploymentRecord | null {
   return deployment()
@@ -58,32 +61,40 @@ function deploymentUrl(): string {
   }
 }
 
-async function loadDeployment(): Promise<void> {
-  const route = useRoute()
-  const id = String(route.params.id || '')
+async function loadDeployment(id = deploymentId()): Promise<void> {
+  const req = ++loadSeq
   isLoading.set(true)
   loadError.set('')
   try {
-    deployment.set(id ? await fetchDeployment(id) : null)
+    const next = id ? await fetchDeployment(id) : null
+    if (req !== loadSeq)
+      return
+    deployment.set(next)
   }
   catch (error) {
+    if (req !== loadSeq)
+      return
+    deployment.set(null)
     loadError.set('Deployment could not be loaded.')
     pushToast('error', 'Could not load deployment', { detail: String(error) })
   }
   finally {
-    isLoading.set(false)
+    if (req === loadSeq)
+      isLoading.set(false)
   }
 }
 
-onMount(() => {
-  void loadDeployment()
+effect(() => {
+  const nextId = deploymentId()
+  deployment.set(null)
+  void loadDeployment(nextId)
 })
 </script>
 
-<div class="space-y-6">
-  <header>
+<div class="flex flex-col gap-6">
+  <header data-dashboard-page-heading>
     <StxLink to="/deployments" class="inline-flex items-center mb-3 font-medium text-blue-600 text-sm dark:text-blue-400">
-      <span class="mr-1 h-4 w-4 i-hugeicons-arrow-left-02"></span>
+      <span aria-hidden="true" class="mr-1 h-4 w-4 i-hugeicons-arrow-left-02"></span>
       Deployments
     </StxLink>
     <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -95,21 +106,24 @@ onMount(() => {
     </div>
   </header>
 
-  <div :if="isLoading()" class="px-5 py-12 text-center text-gray-500 text-sm bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">Loading deployment</div>
-  <div :if="loadError()" class="p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ loadError() }}</div>
-  <div :if="!isLoading() && !loadError() && !record()" class="px-5 py-12 text-center bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+  <div :if="isLoading()"><SkeletonDetail label="Loading deployment" :sections="2" /></div>
+  <ErrorBanner :message="loadError()" :loading="isLoading()" @retry="loadDeployment" />
+  <div :if="!isLoading() && !loadError() && !record()" data-dashboard-card="default" class="px-5 py-12 text-center bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
     <p class="font-semibold text-gray-900 dark:text-white">Deployment not found</p>
     <p class="mt-1 text-gray-500 text-sm dark:text-neutral-400">The requested Deployment model record does not exist.</p>
   </div>
 
   <template :if="record()">
     <section class="grid gap-4 grid-cols-1 lg:grid-cols-2">
-      <div class="p-5 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+      <div data-dashboard-card="default" class="p-5 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
         <h2 class="font-semibold text-gray-900 dark:text-white">Source</h2>
         <dl class="grid gap-4 mt-4 text-sm">
           <div>
             <dt class="text-gray-500 dark:text-neutral-400">Commit</dt>
-            <dd class="mt-1 font-mono text-gray-900 dark:text-white">{{ record()?.commitHash || 'Not recorded' }}</dd>
+            <dd class="flex flex-wrap gap-2 items-center mt-1">
+              <span class="font-mono text-gray-900 dark:text-white">{{ record()?.commitHash || 'Not recorded' }}</span>
+              <CopyButton :if="record()?.commitHash" :value="record()?.commitHash || ''" iconOnly ariaLabel="Copy commit SHA" />
+            </dd>
           </div>
           <div>
             <dt class="text-gray-500 dark:text-neutral-400">Message</dt>
@@ -128,7 +142,7 @@ onMount(() => {
         </dl>
       </div>
 
-      <div class="p-5 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+      <div data-dashboard-card="default" class="p-5 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
         <h2 class="font-semibold text-gray-900 dark:text-white">Execution</h2>
         <dl class="grid gap-4 mt-4 text-sm">
           <div class="grid gap-4 grid-cols-2">
@@ -147,13 +161,16 @@ onMount(() => {
           </div>
           <div :if="deploymentUrl()">
             <dt class="text-gray-500 dark:text-neutral-400">Deployment URL</dt>
-            <dd class="mt-1"><a :href="deploymentUrl()" target="_blank" rel="noopener noreferrer" class="font-medium text-blue-600 dark:text-blue-400 hover:text-blue-500">{{ deploymentUrl() }}</a></dd>
+            <dd class="flex flex-wrap gap-2 items-center mt-1">
+              <a :href="deploymentUrl()" target="_blank" rel="noopener noreferrer" class="font-medium text-blue-600 dark:text-blue-400 hover:text-blue-500">{{ deploymentUrl() }}</a>
+              <CopyButton :value="deploymentUrl()" iconOnly ariaLabel="Copy deployment URL" />
+            </dd>
           </div>
         </dl>
       </div>
     </section>
 
-    <section :if="record()?.errorLog" class="overflow-hidden bg-white dark:bg-neutral-800 border border-red-200 rounded-lg dark:border-red-900">
+    <section :if="record()?.errorLog" data-dashboard-card="default" class="overflow-hidden bg-white dark:bg-neutral-800 border border-red-200 rounded-lg dark:border-red-900">
       <div class="px-4 py-3 border-b border-red-200 dark:border-red-900">
         <h2 class="font-semibold text-red-800 dark:text-red-200">Error log</h2>
       </div>

@@ -1,5 +1,5 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
+import { sqlDateTime } from '@stacksjs/database/runtime'
 import { Campaign } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
 import { dashboardOperationalError } from '../dashboard-response'
@@ -19,7 +19,7 @@ export default new Action({
   method: 'GET',
   apiResponse: true,
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     let range
     try {
       range = normalizeAnalyticsRange(request.get('range'))
@@ -30,7 +30,28 @@ export default new Action({
       }, 422)
     }
     try {
-      const campaigns = await Campaign.orderByDesc('id').limit(10_000).get()
+      const rangeDays = range === 'day' ? 1 : range === 'week' ? 7 : range === 'month' ? 30 : 365
+      const cutoff = sqlDateTime(new Date(Date.now() - (rangeDays * 2 + 1) * 24 * 60 * 60 * 1000))
+      const campaigns = await Campaign
+        .select(
+          'id',
+          'name',
+          'type',
+          'status',
+          'audience_size',
+          'sent_count',
+          'open_rate',
+          'click_rate',
+          'conversion_rate',
+          'budget',
+          'spent',
+          'currency',
+          'created_at',
+        )
+        .where('created_at', '>=', cutoff)
+        .orderByDesc('id')
+        .limit(5_000)
+        .get()
 
       return buildCampaignAnalytics(
         campaigns.map((campaign) => {

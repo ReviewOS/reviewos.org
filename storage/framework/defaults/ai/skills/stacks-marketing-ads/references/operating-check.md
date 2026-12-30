@@ -6,7 +6,7 @@ Run this check weekly on every account, and daily on accounts with active tests,
 
 ## Inputs
 
-Pull the same inputs every time, for the same comparison window (this period vs the prior comparable period, or today vs the trailing 7 days on a daily check):
+Pull the same inputs every time, for the same comparison window (this period vs the prior comparable period, or today vs the trailing 7 days on a daily check). Also pull the same metrics for the **trailing 6-8 periods** (weeks on a weekly check, days-of-week on a daily check). That range is the account's normal variance, and the HOLD call below depends on it:
 
 - Spend, budget, and pacing by campaign
 - Impressions, clicks, CPC, CTR, CPM, and impression share lost to budget and to rank
@@ -33,7 +33,11 @@ Work top to bottom. The order matters: a problem higher in the list explains sym
 
 Check the change history against every movement. A metric that moved the day after a budget edit, a bid strategy switch, or a new ad launch probably moved because of it.
 
+Platform changes don't show in your change history. **Audit every new default the week it ships**, because the platform may have changed your ads without anyone on the team touching them. Current Meta examples (product browsing on existing ads, promo codes from your website, Product showcase on API-built ads, Threads placements) are in [the Meta change checks](meta-andromeda-playbook.md#december-2026-meta-change-checks); Google's are in [the December 2026 change checks](google-ads-audit-checklist.md#december-2026-change-checks).
+
 Recent days undercount conversions on any account with conversion lag. Read the last few days as incomplete, and never call a trend from them alone.
+
+**One period against one period is not a trend.** A week that looks bad against last week is often just last week having been unusually good. Before calling anything other than HOLD on a performance metric, check where this period sits against the trailing 6-8 periods: inside that range is normal variance; outside it, or three or more periods moving the same way, is a movement worth a FIX, TEST or INVESTIGATE. Spend, tracking, and broken-page problems are exceptions: those are facts, not trends, and don't need a baseline. So are explicit stop thresholds measured against a target, such as cost per qualified lead above 1.5× TCPL in the [Meta decision system](meta-decision-system.md): they fire against the target even when the metric sits inside its own 6-8 period range, because a persistently bad ad is normal for itself. The Meta decision system's creative-fatigue bands (frequency, cost, and CTR against their own windows) and its rolling-reach guardrail are exempt for the same reason: they already measure over weeks, not one period.
 
 ## The decision
 
@@ -41,7 +45,7 @@ Every check ends in **exactly one** call for the account (and optionally one per
 
 | Call | Meaning | When to use it |
 |---|---|---|
-| **HOLD** | Change nothing; check again in 24 hours or at the next scheduled check | Movement is within normal variance, the sample is too small, the campaign is in learning, or the cause is lag |
+| **HOLD** | Change nothing; check again in 24 hours or at the next scheduled check | Movement is inside the trailing 6-8 period range (normal variance) and not a three-period run or an exempt threshold, the sample is too small, the campaign is in learning, or the cause is lag |
 | **FIX** | A known, named problem with a known fix | A broken form, a capped budget on a winning campaign, a disapproved ad, a tracking tag that stopped firing |
 | **TEST** | A hypothesis worth spending money to answer | Creative fatigue with a new concept to try, a bid strategy change with enough volume, a landing page variant |
 | **INVESTIGATE** | The data can't be trusted yet, so no decision on performance is possible | Conversions disagree across platform, analytics, and CRM; counts jumped with no business explanation; a source is MISSING |
@@ -58,7 +62,7 @@ Every call ends with three short lists: **facts** (in the data), **hypotheses** 
 
 ## The Friday readout
 
-Close the week with a readout a stakeholder can read in a minute. Keep it under 200 words.
+Close the week with a readout a stakeholder can read in a minute.
 
 1. **Results vs target.** One line per account or program, marked green, amber, or red against the target CPA, ROAS, or pipeline goal.
 2. **What moved and why.** The top two or three movers, each with a likely cause and a confidence level (high, medium, low).
@@ -68,7 +72,7 @@ Leave out metrics nobody will act on. If a number appears in the readout, it sho
 
 ## Making it a habit
 
-Run the check by hand for two weeks before automating any part of it. Manual runs show which inputs are hard to get and which calls you keep making, and that's what the automation needs to handle. When you do schedule it, the **stacks-marketing-loops** skill covers running recurring checks with state between runs.
+Run the check by hand for two weeks before automating any part of it. Manual runs show which inputs are hard to get and which calls you keep making, and that's what the automation needs to handle. When you do schedule it, the **marketing-loops** skill covers running recurring checks with state between runs.
 
 ---
 

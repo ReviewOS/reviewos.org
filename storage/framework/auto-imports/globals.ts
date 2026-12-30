@@ -57,6 +57,7 @@ declare global {
   const countLabel: typeof autoImports.countLabel
   const filterHref: typeof autoImports.filterHref
   const pageHref: typeof autoImports.pageHref
+  const resolveIssueNarrowing: typeof autoImports.resolveIssueNarrowing
   const PAGE_SIZE: typeof autoImports.PAGE_SIZE
   const splitRefAndPath: typeof autoImports.splitRefAndPath
   const joinRefAndPath: typeof autoImports.joinRefAndPath
@@ -94,6 +95,7 @@ declare global {
   const mountDiffFiles: typeof autoImports.mountDiffFiles
   const DEFAULT_HEIGHT_METRICS: typeof autoImports.DEFAULT_HEIGHT_METRICS
   const readDocsPage: typeof autoImports.readDocsPage
+  const formatDuration: typeof autoImports.formatDuration
   const matchesQuery: typeof autoImports.matchesQuery
   const filterFiles: typeof autoImports.filterFiles
   const viewedKey: typeof autoImports.viewedKey
@@ -110,6 +112,7 @@ declare global {
   const organizationRoleOf: typeof autoImports.organizationRoleOf
   const organizationsFor: typeof autoImports.organizationsFor
   const peopleIn: typeof autoImports.peopleIn
+  const MIN_PASSWORD: typeof autoImports.MIN_PASSWORD
   const insightFor: typeof autoImports.insightFor
   const issueStateLabel: typeof autoImports.issueStateLabel
   const issueStatePill: typeof autoImports.issueStatePill
@@ -132,6 +135,7 @@ declare global {
   const FEATURE_GROUPS: typeof autoImports.FEATURE_GROUPS
   const USE_CASES: typeof autoImports.USE_CASES
   const COMPARISONS: typeof autoImports.COMPARISONS
+  const siteUrlFrom: typeof autoImports.siteUrlFrom
   const socialCard: typeof autoImports.socialCard
   const runtimeCard: typeof autoImports.runtimeCard
   const attr: typeof autoImports.attr
@@ -148,6 +152,7 @@ declare global {
   const CARD_WIDTH: typeof autoImports.CARD_WIDTH
   const CARD_HEIGHT: typeof autoImports.CARD_HEIGHT
   const CARD_MIME: typeof autoImports.CARD_MIME
+  const muteLabels: typeof autoImports.muteLabels
   const parseDiffPath: typeof autoImports.parseDiffPath
   const parseDiffUrl: typeof autoImports.parseDiffUrl
   const renderTargetDiff: typeof autoImports.renderTargetDiff
@@ -217,8 +222,12 @@ declare global {
   const commitDiff: typeof autoImports.commitDiff
   const mergeBlockers: typeof autoImports.mergeBlockers
   const isMergeStrategy: typeof autoImports.isMergeStrategy
+  const allowedStrategies: typeof autoImports.allowedStrategies
+  const defaultStrategy: typeof autoImports.defaultStrategy
   const isBehindBase: typeof autoImports.isBehindBase
   const pushActorFor: typeof autoImports.pushActorFor
+  const protectionFor: typeof autoImports.protectionFor
+  const reviewersWithAuthority: typeof autoImports.reviewersWithAuthority
   const requirementsSatisfied: typeof autoImports.requirementsSatisfied
   const checksPanel: typeof autoImports.checksPanel
   const annotationsByLine: typeof autoImports.annotationsByLine
@@ -228,6 +237,8 @@ declare global {
   const combinedState: typeof autoImports.combinedState
   const refreshMergeability: typeof autoImports.refreshMergeability
   const renderDiffFile: typeof autoImports.renderDiffFile
+  const filesPastRowLimit: typeof autoImports.filesPastRowLimit
+  const renderUndrawnFile: typeof autoImports.renderUndrawnFile
   const highlightDiffFile: typeof autoImports.highlightDiffFile
   const loadReviewThreads: typeof autoImports.loadReviewThreads
   const anchorThreads: typeof autoImports.anchorThreads
@@ -240,11 +251,14 @@ declare global {
   const draftFromServer: typeof autoImports.draftFromServer
   const viewedFromServer: typeof autoImports.viewedFromServer
   const createReviewStore: typeof autoImports.createReviewStore
+  const DRAFT_SAVE_DELAY: typeof autoImports.DRAFT_SAVE_DELAY
   const buildRunChart: typeof autoImports.buildRunChart
   const previousSuccessfulRun: typeof autoImports.previousSuccessfulRun
   const failureSummaries: typeof autoImports.failureSummaries
   const compareRunJobs: typeof autoImports.compareRunJobs
   const graphRelations: typeof autoImports.graphRelations
+  const readLogTail: typeof autoImports.readLogTail
+  const LOG_TAIL_LINES: typeof autoImports.LOG_TAIL_LINES
   const intervalFor: typeof autoImports.intervalFor
   const watchRun: typeof autoImports.watchRun
   const watchJobLog: typeof autoImports.watchJobLog

@@ -5,7 +5,7 @@
  */
 
 import { ref } from '@stacksjs/stx'
-import { get } from './api'
+import { fetchCapturedMail, fetchCapturedMailMessage } from './captured-mail'
 import { dashboardApi, dashboardDownload } from './dashboard-api'
 import { pushToast } from './toasts'
 
@@ -80,6 +80,8 @@ export interface DashboardInboxAttachment {
   name: string
   size: number
   lastModified?: string
+  /** Refused by the malware scanner or SES; it cannot be downloaded. */
+  blocked?: boolean
 }
 
 interface DashboardInboxEntry {
@@ -120,20 +122,22 @@ export interface LoadedDashboardInbox {
 }
 
 export function parseInboxSender(from: string, fromName = ''): { name: string; email: string } {
-  const match = from.match(/^"?([^"<]+)"?\s*<([^>]+)>$/)
-  const matchedName = match?.[1]
-  const matchedEmail = match?.[2]
-  if (matchedName && matchedEmail)
-    return { name: fromName.trim() || matchedName.trim(), email: matchedEmail.trim() }
-  return { name: fromName.trim() || from, email: from }
+  const sender = from.trim()
+  const match = sender.match(/^"?([^"<]*)"?\s*<([^>]+)>$/)
+  const email = match?.[2]?.trim() || sender
+  return { name: fromName.trim() || match?.[1]?.trim() || email, email }
 }
 
 export function normalizeInboxPreview(preview: string, maxLength = 200): string {
   let result = preview.trim().replace(/^[-=_]{2,}[^\s]*\s+/, '')
 
+  let declared = false
   for (let pass = 0; pass < 6; pass++) {
     const next = result
-      .replace(/^content-transfer-encoding:\s*[^\s]+\s*/i, '')
+      .replace(/^content-transfer-encoding:\s*\S+\s*/i, (header) => {
+        declared = /quoted-printable\s*$/i.test(header)
+        return ''
+      })
       .replace(/^mime-version:\s*[^\s]+\s*/i, '')
       .replace(/^content-description:\s*[^\s]+\s*/i, '')
       .replace(/^content-type:\s*[^\s;]+(?:;\s*(?:charset|boundary|name)\s*=\s*(?:"[^"]*"|[^\s]+))*\s*/i, '')
@@ -142,25 +146,26 @@ export function normalizeInboxPreview(preview: string, maxLength = 200): string 
     result = next
   }
 
-  const encoded = result.replace(/^[-=_]{4,}[^\s]*\s*/, '').replace(/=\r?\n/g, '')
-  const bytes: number[] = []
-  const encoder = new TextEncoder()
-  for (let index = 0; index < encoded.length; index++) {
-    const token = encoded.slice(index, index + 3)
-    if (/^=[0-9a-f]{2}$/i.test(token)) {
-      bytes.push(Number.parseInt(token.slice(1), 16))
-      index += 2
-    }
-    else {
-      bytes.push(...encoder.encode(encoded[index]!))
-    }
-  }
-
-  return new TextDecoder().decode(Uint8Array.from(bytes))
-    .replace(/<[^>]+>/g, ' ')
+  // Only a MIME preamble establishes that an ordinary "=42" is encoded.
+  // Legacy previews without headers may still contain escaped UTF-8 runs.
+  const encoded = result.replace(/^[-=_]{4,}[^\s]*\s*/, '')
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  const decoded = (declared ? encoded.replace(/=\r?\n/g, '') : encoded)
+    .replace(/(?:=[0-9a-f]{2})+/gi, (run) => {
+      if (!declared && !/=[89a-f]/i.test(run))
+        return run
+      const bytes = run.slice(1).split('=').map(hex => Number.parseInt(hex, 16))
+      try {
+        return decoder.decode(Uint8Array.from(bytes))
+      }
+      catch {
+        return run
+      }
+    })
+    .replace(/<\/?[a-z][\w-]*(?:\s[^>]*)?\/?>/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, maxLength)
+  return Array.from(decoded).slice(0, Math.max(0, maxLength)).join('')
 }
 
 export function mapDashboardInboxEntry(item: DashboardInboxEntry): DashboardInboxEmail {
@@ -217,7 +222,7 @@ export async function downloadDashboardInboxAttachment(
 
 export async function fetchInboxActivity(range: InboxActivityRange): Promise<InboxActivity | null> {
   try {
-    return await dashboardApi<InboxActivity>(`/api/dashboard/email/activity?range=${range}`)
+    return await dashboardApi<InboxActivity>(`/api/dashboard/email/activity?range=${encodeURIComponent(String(range))}`)
   }
   catch (error) {
     pushToast('error', 'Could not load mail activity', { detail: String(error) })
@@ -303,42 +308,75 @@ export function useInbox() {
   const error = ref<string | null>(null)
   const selected = ref<InboxBody | null>(null)
 
+  let refreshVersion = 0
+  let selectionVersion = 0
+
   async function fetchEmails() {
+    const version = ++refreshVersion
     isLoading.value = true
     error.value = null
     try {
-      const data = await get<{ data: InboxEntry[], total: number, driver: string }>('/inbox')
-      emails.value = data.data || []
+      const data = await fetchCapturedMail()
+      if (version !== refreshVersion)
+        return
+      emails.value = (data.messages || []).map(message => ({
+        id: message.id,
+        source: message.source,
+        from: message.from,
+        to: message.to,
+        subject: message.subject,
+        preview: message.preview,
+        sent_at: message.sentAt,
+        has_html: message.hasHtml,
+        has_text: message.hasText,
+        size: message.size,
+      }))
       total.value = data.total || 0
-      driver.value = data.driver || 'log'
+      driver.value = data.activeDriver || data.captureDriver || 'log'
     }
     catch (e) {
+      if (version !== refreshVersion)
+        return
       error.value = 'Failed to load inbox.'
       console.error('Failed to fetch inbox:', e)
     }
     finally {
-      isLoading.value = false
+      if (version === refreshVersion)
+        isLoading.value = false
     }
   }
 
   async function openEmail(id: string) {
+    const version = ++selectionVersion
+    selected.value = null
     error.value = null
     try {
-      const data = await get<InboxBody>(`/inbox/${encodeURIComponent(id)}`)
-      if (data.error) {
-        error.value = data.error
-        selected.value = null
+      const message = await fetchCapturedMailMessage(id)
+      if (version !== selectionVersion)
         return
+      selected.value = {
+        id: message.id,
+        from: message.from,
+        to: message.to,
+        cc: message.cc,
+        bcc: message.bcc,
+        subject: message.subject,
+        sent_at: message.sentAt,
+        html: message.html,
+        text: message.text,
       }
-      selected.value = data
     }
     catch (e) {
+      if (version !== selectionVersion)
+        return
       error.value = 'Failed to open email.'
+      selected.value = null
       console.error('Failed to fetch email:', e)
     }
   }
 
   function closeEmail() {
+    selectionVersion++
     selected.value = null
   }
 

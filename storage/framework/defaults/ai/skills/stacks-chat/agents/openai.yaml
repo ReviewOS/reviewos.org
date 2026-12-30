@@ -1,0 +1,3 @@
+interface:
+  display_name: "Stacks Chat"
+  short_description: "Chat messaging and inbox drivers."

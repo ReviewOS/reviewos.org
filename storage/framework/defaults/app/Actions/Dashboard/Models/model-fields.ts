@@ -9,6 +9,7 @@
  * stays derived. This file only reads the declaration; `./model-write` is
  * what applies it, since that is where a field's kind and columns are known.
  */
+import type { DashboardModelLike } from './model-types'
 import { belongsToRelations } from './model-relations'
 
 /** How a stored value is shown. */
@@ -33,6 +34,14 @@ export interface ModelFieldDisplay {
   currencyColumn?: string
   /** For `duration`: what the stored number counts. Milliseconds unless said. */
   unit?: 'ms' | 's'
+  /** What the model calls each stored value (`dashboard.fields.<name>.values`). */
+  labels?: Record<string, string>
+  /**
+   * For `badge`: the colour of each of a column's words, shown as written.
+   * Set by the list action for a column it derives (the two-factor status
+   * of an account), not by a model's `dashboard.fields`.
+   */
+  tones?: Record<string, 'positive' | 'negative' | 'pending' | 'neutral'>
 }
 
 export interface ModelFieldOverride {
@@ -124,7 +133,7 @@ function list(values: readonly string[]): string {
  * that cannot be read is dropped on its own and said so: a misspelled format
  * does not cost the field its heading.
  */
-export function modelFieldOverrides(Model: any): { fields: Record<string, ModelFieldOverride>, problems: string[] } {
+export function modelFieldOverrides(Model: DashboardModelLike | null | undefined): { fields: Record<string, ModelFieldOverride>, problems: string[] } {
   const cached = Model && (typeof Model === 'object' || typeof Model === 'function') ? parsed.get(Model) : undefined
   if (cached)
     return cached
@@ -156,6 +165,16 @@ export function modelFieldOverrides(Model: any): { fields: Record<string, ModelF
         override.display = { format: settings.format }
       else
         problems.push(`${called} asks for a format the dashboard does not have: '${String(settings.format)}' (it has ${list(MODEL_FIELD_FORMATS)})`)
+    }
+
+    if (settings.values !== undefined) {
+      const named = settings.values && typeof settings.values === 'object' && !Array.isArray(settings.values) ? Object.entries(settings.values) : []
+      if (!named.length || named.some(([, words]) => typeof words !== 'string' || !words.trim()))
+        problems.push(`${called} has values that are not an object of words by stored value`)
+      else if (override.display && !['badge', 'text'].includes(override.display.format))
+        problems.push(`${called} names its values, which only \`format: 'badge'\` and \`format: 'text'\` read`)
+      else
+        override.display = { ...(override.display ?? { format: 'badge' }), labels: settings.values }
     }
 
     const display = override.display

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Stacks Marketing Offers"
+  short_description: "Design, construct, or improve an offer."
+policy:
+  allow_implicit_invocation: false

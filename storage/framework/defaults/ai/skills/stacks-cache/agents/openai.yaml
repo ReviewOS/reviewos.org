@@ -1,0 +1,3 @@
+interface:
+  display_name: "Stacks Cache"
+  short_description: "Caching - memory/Redis drivers, cache-aside (getOrSet), TTLs, and cache stats."

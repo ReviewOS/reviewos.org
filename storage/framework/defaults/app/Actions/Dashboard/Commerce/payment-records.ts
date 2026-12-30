@@ -1,3 +1,4 @@
+import { escapeCsvCell } from '../dashboard-csv'
 import {
   commerceCurrency,
   commerceEnum,
@@ -47,9 +48,12 @@ export interface PaymentRelationshipContext {
   customerIds?: Set<string>
 }
 
-function rawValue(record: any, ...keys: string[]): unknown {
+function rawValue(record: unknown, ...keys: string[]): unknown {
+  if (!record || typeof record !== 'object')
+    return undefined
+  const rec = record as Record<string, unknown> & { get?: (key: string) => unknown }
   for (const key of keys) {
-    const result = typeof record?.get === 'function' ? record.get(key) : record?.[key]
+    const result = typeof rec.get === 'function' ? rec.get(key) : rec[key]
     if (result !== undefined)
       return result
   }
@@ -69,7 +73,7 @@ export function normalizeCardLastFour(input: unknown): string {
 }
 
 export function normalizePaymentRecord(
-  record: any,
+  record: unknown,
   relationships: PaymentRelationshipContext = {},
 ): PaymentRecord {
   const id = commerceIdentifier(commerceValue(record, 'id', 'uuid'), 'Payment')
@@ -190,8 +194,7 @@ export function summarizePayments(records: PaymentRecord[]): PaymentSummary {
 }
 
 function csvCell(value: unknown): string {
-  const textValue = String(value ?? '')
-  return /[",\n]/.test(textValue) ? `"${textValue.replaceAll('"', '""')}"` : textValue
+  return escapeCsvCell(value)
 }
 
 export function paymentsToCsv(records: PaymentRecord[]): string {

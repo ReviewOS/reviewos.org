@@ -1,0 +1,5 @@
+interface:
+  display_name: "Stacks Design Minimalist"
+  short_description: "Editorial and minimalist UI preset (warm monochrome, flat bento, clean typography) in stx and ts-css."
+policy:
+  allow_implicit_invocation: false

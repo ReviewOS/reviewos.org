@@ -1,6 +1,8 @@
 import type { HqClient } from '@stacksjs/hq/client'
 import type { DashboardProviderUnavailable } from '../dashboard-provider'
 import type { DashboardLogRecord, DashboardLogSummary } from './log-dashboard'
+import { containsPattern } from '../Content/content-list'
+import { raw } from 'bun-query-builder'
 import { db } from '@stacksjs/database/runtime'
 import { dashboardHqClient, hqUnavailableReason, readThroughProvider, resolveDashboardDriver } from '../dashboard-provider'
 import { DASHBOARD_LOG_TYPES, normalizeDashboardLog, summarizeDashboardLogTypes } from './log-dashboard'
@@ -40,6 +42,8 @@ export interface DashboardLogPagination {
   perPage: number
   total: number
   totalPages: number
+  /** The provider offers cursors and can only count records on the current page. */
+  kind?: 'cursor'
 }
 
 export interface DashboardLogOptions {
@@ -103,40 +107,39 @@ function isLogPayload(payload: unknown): boolean {
 export const localLogsProvider: DashboardLogsProvider = {
   async logs(query: DashboardLogQuery): Promise<DashboardLogPayload> {
     const cutoff = query.range === 'all' ? 0 : Date.now() - Number(query.range) * 86400000
-    const searchPattern = `%${query.search}%`
+    const searchPattern = query.search ? containsPattern(query.search) : ''
 
-    const applyFilters = <T extends {
-      where: (...args: any[]) => T
-      whereAny: (columns: string[], operator: string, value: unknown) => T
-    }>(builder: T): T => {
-      let filtered = builder
+    const filteredLogs = () => {
+      let filtered = db.selectFrom('logs')
       if (cutoff)
         filtered = filtered.where('timestamp', '>=', cutoff)
       if (query.type)
-        filtered = filtered.where('type', '=', query.type)
+        filtered = filtered.where('type', '=', query.type as 'warning' | 'error' | 'info' | 'success')
       if (query.source)
-        filtered = filtered.where('source', '=', query.source)
+        filtered = filtered.where('source', '=', query.source as 'file' | 'cli' | 'system')
       if (query.project)
         filtered = filtered.where('project', '=', query.project)
-      if (query.search)
-        filtered = filtered.whereAny(['message', 'project', 'file', 'stacktrace'], 'like', searchPattern)
+      if (searchPattern) {
+        filtered = filtered.whereGroup(group => group
+          .whereRaw(raw`LOWER(message) LIKE ${searchPattern} ESCAPE '!'`)
+          .orWhereRaw(raw`LOWER(project) LIKE ${searchPattern} ESCAPE '!'`)
+          .orWhereRaw(raw`LOWER(file) LIKE ${searchPattern} ESCAPE '!'`)
+          .orWhereRaw(raw`LOWER(stacktrace) LIKE ${searchPattern} ESCAPE '!'`))
+      }
       return filtered
     }
 
     const [countRow, typeRows, sourceRows, projectRows] = await Promise.all([
-      applyFilters(db.selectFrom('logs').select(db.fn.count('id').as('count')))
-        .executeTakeFirst() as unknown as { count: number | string } | undefined,
-      applyFilters(db.selectFrom('logs').select(['type', db.fn.count('id').as('count')]))
-        .groupBy('type')
-        .execute() as unknown as Array<{ type: string, count: number | string }>,
-      db.selectFrom('logs').select('source').distinct().orderBy('source', 'asc').limit(100).execute() as unknown as Array<{ source: string }>,
-      db.selectFrom('logs').select('project').distinct().orderBy('project', 'asc').limit(500).execute() as unknown as Array<{ project: string }>,
+      filteredLogs().select(db.fn.count('id').as('count')).executeTakeFirst(),
+      filteredLogs().select(['type', db.fn.count('id').as('count')]).groupBy('type').execute(),
+      db.selectFrom('logs').select('source').distinct().orderBy('source', 'asc').limit(100).execute(),
+      db.selectFrom('logs').select('project').distinct().orderBy('project', 'asc').limit(500).execute(),
     ])
 
     const total = Number(countRow?.count || 0)
     const totalPages = Math.max(1, Math.ceil(total / query.perPage))
     const page = Math.min(query.page, totalPages)
-    const rows = await applyFilters(db.selectFrom('logs').select([
+    const rows = await filteredLogs().select([
       'id',
       'timestamp',
       'type',
@@ -147,7 +150,7 @@ export const localLogsProvider: DashboardLogsProvider = {
       'file',
       'created_at',
       'updated_at',
-    ]))
+    ])
       .orderBy('timestamp', 'desc')
       .orderBy('id', 'desc')
       .limit(query.perPage)
@@ -208,8 +211,10 @@ export function hqLogsProvider(client: Pick<HqClient, 'logs'>, now: () => number
   return {
     async logs(query: DashboardLogQuery): Promise<DashboardLogPayload> {
       const levels = query.type ? HQ_LEVELS_BY_TYPE[query.type] ?? [query.type] : undefined
-      if (levels && !levels.length)
-        return { ...emptyLogPayload('', query), unavailable: undefined }
+      if (levels && !levels.length) {
+        const empty = emptyLogPayload('', query)
+        return { ...empty, pagination: { ...empty.pagination, kind: 'cursor' }, unavailable: undefined }
+      }
 
       const cutoff = query.range === 'all' ? 0 : now() - Number(query.range) * 86400000
       let page = 1
@@ -235,7 +240,7 @@ export function hqLogsProvider(client: Pick<HqClient, 'logs'>, now: () => number
       const all = entries?.data.logs ?? []
       // Newest first, so everything after the first entry older than the range is older too.
       const inRange = cutoff ? all.filter(log => !(Date.parse(log.timestamp) < cutoff)) : all
-      const hasMore = Boolean(entries?.data.nextCursor) && inRange.length === all.length
+      const hasMore = page < HQ_MAX_PAGE_WALK && Boolean(entries?.data.nextCursor) && inRange.length === all.length
       const offset = (page - 1) * query.perPage
 
       const logs = inRange.map((log, index) => normalizeDashboardLog({
@@ -256,8 +261,8 @@ export function hqLogsProvider(client: Pick<HqClient, 'logs'>, now: () => number
 
       return {
         logs,
-        summary: summarizeDashboardLogTypes([...typeCounts].map(([type, count]) => ({ type, count })), total),
-        pagination: { page, perPage: query.perPage, total, totalPages: page + (hasMore ? 1 : 0) },
+        summary: summarizeDashboardLogTypes([...typeCounts].map(([type, count]) => ({ type, count })), logs.length),
+        pagination: { page, perPage: query.perPage, total, totalPages: page + (hasMore ? 1 : 0), kind: 'cursor' },
         options: {
           sources: [...new Set(logs.map(log => log.source).filter(Boolean))].sort(),
           projects: [],

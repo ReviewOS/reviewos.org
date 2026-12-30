@@ -1,10 +1,10 @@
 import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
-import { db } from '@stacksjs/database/runtime'
+import { db, sqlDateTime, tableExists } from '@stacksjs/database/runtime'
 import { emailSDK } from '@stacksjs/email'
 import { response } from '@stacksjs/router'
 import { dashboardRequestValue } from '../dashboard-request'
-import { dashboardMailbox, inboxActionError } from './inbox-request'
+import { dashboardMailbox, inboxActionError, isUnprovisionedInboxError } from './inbox-request'
 
 const RANGES = ['day', 'week', 'month', 'year'] as const
 type ActivityRange = typeof RANGES[number]
@@ -39,35 +39,27 @@ function queryValue(request: RequestInstance, key: string): string {
 }
 
 function startOfHour(date: Date): Date {
-  const result = new Date(date)
-  result.setMinutes(0, 0, 0)
-  return result
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), date.getUTCHours(), 0, 0, 0))
 }
 
 function startOfDay(date: Date): Date {
-  const result = new Date(date)
-  result.setHours(0, 0, 0, 0)
-  return result
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 0, 0, 0, 0))
 }
 
 function startOfMonth(date: Date): Date {
-  return new Date(date.getFullYear(), date.getMonth(), 1)
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1, 0, 0, 0, 0))
 }
 
 function addHours(date: Date, amount: number): Date {
-  const result = new Date(date)
-  result.setHours(result.getHours() + amount)
-  return result
+  return new Date(date.getTime() + amount * 60 * 60 * 1000)
 }
 
 function addDays(date: Date, amount: number): Date {
-  const result = new Date(date)
-  result.setDate(result.getDate() + amount)
-  return result
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + amount, 0, 0, 0, 0))
 }
 
 function addMonths(date: Date, amount: number): Date {
-  return new Date(date.getFullYear(), date.getMonth() + amount, 1)
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + amount, 1, 0, 0, 0, 0))
 }
 
 function buildBuckets(range: ActivityRange, now: Date): Bucket[] {
@@ -118,7 +110,10 @@ function buildBuckets(range: ActivityRange, now: Date): Bucket[] {
 function timestamp(value: string | null | undefined): number {
   if (!value)
     return Number.NaN
-  return new Date(value).getTime()
+  const text = String(value).trim()
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(text))
+    return Date.parse(`${text.replace(' ', 'T')}Z`)
+  return new Date(text).getTime()
 }
 
 function inPeriod(value: string | null | undefined, start: Date, end: Date): boolean {
@@ -138,7 +133,7 @@ export default new Action({
   method: 'GET',
   apiResponse: true,
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const requestedRange = queryValue(request, 'range').toLowerCase()
     const range = RANGES.includes(requestedRange as ActivityRange)
       ? requestedRange as ActivityRange
@@ -159,16 +154,24 @@ export default new Action({
     let inbox
     let deliveryRows: DeliveryRow[]
     try {
-      [inbox, deliveryRows] = await Promise.all([
-        emailSDK.getInbox(mailbox, { limit: 1000 }),
-        db
+      const readInbox = emailSDK.getInbox(mailbox, { limit: 1000 }).catch((error) => {
+        if (isUnprovisionedInboxError(error))
+          return []
+        throw error
+      })
+      const readDeliveries = (async (): Promise<DeliveryRow[]> => {
+        if (!(await tableExists('notification_deliveries')))
+          return []
+        return await db
           .selectFrom('notification_deliveries')
           .select(['id', 'recipient', 'subject', 'status', 'sent_at', 'created_at'])
           .where('channel', '=', 'email')
-          .where('created_at', '>=', previousStart.toISOString())
+          .where('created_at', '>=', sqlDateTime(previousStart))
           .orderBy('created_at', 'desc')
-          .execute() as unknown as Promise<DeliveryRow[]>,
-      ])
+          .limit(10_000)
+          .execute() as unknown as DeliveryRow[]
+      })()
+      ;[inbox, deliveryRows] = await Promise.all([readInbox, readDeliveries])
     }
     catch (error) {
       return inboxActionError(error, 'Inbox activity could not be loaded.')
@@ -182,13 +185,32 @@ export default new Action({
     const series = buckets.map(bucket => ({
       key: bucket.key,
       label: bucket.label,
-      received: currentInbound.filter(email => inPeriod(email.date, bucket.start, bucket.end)).length,
-      sent: currentOutbound.filter(delivery => inPeriod(delivery.sent_at || delivery.created_at, bucket.start, bucket.end)).length,
-      failed: currentOutbound.filter(delivery =>
-        delivery.status === 'failed'
-        && inPeriod(delivery.sent_at || delivery.created_at, bucket.start, bucket.end),
-      ).length,
+      received: 0,
+      sent: 0,
+      failed: 0,
     }))
+    const bucketIndexFor = (time: number): number => {
+      if (!Number.isFinite(time) || time < periodStart.getTime() || time >= periodEnd.getTime())
+        return -1
+      for (let i = 0; i < buckets.length; i++) {
+        if (time >= buckets[i]!.start.getTime() && time < buckets[i]!.end.getTime())
+          return i
+      }
+      return -1
+    }
+    for (const email of currentInbound) {
+      const idx = bucketIndexFor(timestamp(email.date))
+      if (idx >= 0)
+        series[idx]!.received++
+    }
+    for (const delivery of currentOutbound) {
+      const idx = bucketIndexFor(timestamp(delivery.sent_at || delivery.created_at))
+      if (idx >= 0) {
+        series[idx]!.sent++
+        if (delivery.status === 'failed')
+          series[idx]!.failed++
+      }
+    }
 
     const currentMessages = currentInbound.length + currentOutbound.length
     const previousMessages = previousInbound.length + previousOutbound.length

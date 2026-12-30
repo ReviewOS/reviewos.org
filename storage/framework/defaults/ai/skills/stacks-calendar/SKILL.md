@@ -1,6 +1,7 @@
 ---
 name: stacks-calendar
-description: Use when exporting calendar links or ICS bodies, building subscribable event feeds, or expanding supported recurrence rules. Covers @stacksjs/calendar-api.
+description: Use for calendar links, ICS export, subscribable event feeds, and recurrence expansion. Covers @stacksjs/calendar-api.
+disable-model-invocation: true
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -74,6 +75,13 @@ or `-1FR` an ordinal) and BYMONTHDAY for DAILY or MONTHLY (`-1` is the last
 day). Weeks start on WKST, Monday by default, as clients expand them. YEARLY
 repeats dtstart's date, skipping years without it (Feb 29). Callers own
 timezone interpretation and DST policy.
+
+## Gotchas
+
+- `exportCalendarIcs` returns a base64 `data:` URL for an anchor tag; use `exportCalendarIcsBody` when returning raw `text/calendar` from an HTTP route or email attachment.
+- `parseRRule` returns `null` for unsupported RFC 5545 parts (`BYMONTH`, `BYSETPOS`, `BYWEEKNO`, `BYYEARDAY`, `BYHOUR`); treat `null` as "cannot expand", never as partial expansion.
+- `expandRecurrence` caps output at 1,000 UTC instants and leaves DST/timezone interpretation to the caller.
+- Single-event links derive their UID from title and timestamps; use `buildCalendarFeed` with stable `uid` and incrementing `sequence` for updatable subscriptions.
 
 ## Sources and evidence
 

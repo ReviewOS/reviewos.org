@@ -1,0 +1,5 @@
+interface:
+  display_name: "Stacks Brandkit"
+  short_description: "Generating brand identity REFERENCE IMAGES only (never code)."
+policy:
+  allow_implicit_invocation: false

@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Select')
 <script client>
 interface PageRecord {
   id: string
@@ -41,6 +42,8 @@ function close(): void {
 }
 
 function submit(): void {
+  if (busy())
+    return
   const draft: PageDraft = {
     title: pageTitle().trim(),
     template: template(),

@@ -1,6 +1,6 @@
 @extends('layouts/storefront')
 
-@section('title', 'Checkout — Contact')
+@section('title', 'Checkout - Contact')
 
 <script server>
 // The columns the line query selects.
@@ -21,26 +21,35 @@ interface CartRow {
 interface StorefrontLineItem { lineTotal: number }
 
 const { verifyCartCookie } = require('../../../app/Storefront/CartCookie')
-const { readStorefront } = require('../../../app/Storefront/StorefrontDatabase')
+const { readStorefrontAsync } = require('../../../app/Storefront/StorefrontDatabase')
 const { storefrontCurrency, storefrontMoney, storefrontSummary } = require('../../../app/Storefront/StorefrontMoney')
-const { storefrontCartSummary } = require('../../../app/Storefront/StorefrontPricing')
+const { storefrontCartSummaryAsync } = require('../../../app/Storefront/StorefrontPricing')
 
 // Signed by the storefront actions as the token, a dot and its HMAC. An
 // unsigned or tampered cookie is no cart, and is never looked up.
 const token = verifyCartCookie(requestContext.cookie('stacks_cart'))
 
 const found = token
-  ? readStorefront('views/checkout/contact.stx', { cart: null, items: [], summary: null }, (db: import('bun:sqlite').Database) => {
-      const row = db.query<CartRow, [string]>(`SELECT * FROM carts WHERE session_token = ?1 AND status = 'active' LIMIT 1`).get(token)
+  ? await readStorefrontAsync('views/checkout/contact.stx', { cart: null, items: [], summary: null }, async (db: any) => {
+      const row: CartRow | undefined = await db
+        .selectFrom('carts')
+        .selectAll()
+        .where('session_token', '=', token)
+        .where('status', '=', 'active')
+        .limit(1)
+        .executeTakeFirst()
       if (!row)
         return { cart: null, items: [], summary: null }
 
       // Every amount below is integer minor units of the cart's currency.
       const currency = storefrontCurrency(row.currency)
-      const lines = db.query<CartSummaryRow, [number]>(`
-        SELECT product_name, quantity, total_price
-        FROM cart_items WHERE cart_id = ?1 ORDER BY id ASC
-      `).all(row.id).map((line: CartSummaryRow) => {
+      const lineRows: CartSummaryRow[] = await db
+        .selectFrom('cart_items')
+        .select(['product_name', 'quantity', 'total_price'])
+        .where('cart_id', '=', row.id)
+        .orderBy('id', 'asc')
+        .execute()
+      const lines = lineRows.map((line: CartSummaryRow) => {
         const qty = Number(line.quantity)
         const lineTotal = Number(line.total_price)
         return {
@@ -52,7 +61,7 @@ const found = token
       })
 
       // Priced with the store's automatic discounts, exactly as PlaceOrderAction charges.
-      return { cart: row, items: lines, summary: storefrontCartSummary(db, row.id, currency) }
+      return { cart: row, items: lines, summary: await storefrontCartSummaryAsync(db, row.id, currency) }
     })
   : { cart: null, items: [], summary: null }
 
@@ -63,9 +72,10 @@ const items = found.items
 // (app/Actions/Storefront/_shipping.ts), in minor units, so the running
 // totals on every checkout step match what gets charged.
 const subtotal = items.reduce((s: number, i: StorefrontLineItem) => s + i.lineTotal, 0)
-const summary = found.summary ?? { ...storefrontSummary(subtotal, storefrontCurrency(cart?.currency)), discountLabel: '', discountTitle: '' }
+const summary = found.summary ?? { ...storefrontSummary(subtotal, storefrontCurrency(cart?.currency)), discountLabel: '', discountTitle: '', taxLabel: '' }
 const discountLabel = summary.discountLabel
 const discountTitle = summary.discountTitle
+const taxLabel = summary.taxLabel
 const subtotalLabel = summary.subtotalLabel
 const shippingLabel = summary.shippingLabel
 const totalLabel = summary.totalLabel
@@ -101,18 +111,20 @@ const formError = requestContext.formError()
 
           <form action="/api/checkout/contact" method="POST" class="mt-8 space-y-5">
             <div>
-              <label class="font-semibold text-stone-500 text-xs tracking-wider uppercase">Email</label>
+              <label for="checkout-email" class="font-semibold text-stone-500 text-xs tracking-wider uppercase">Email</label>
               <input
+                id="checkout-email"
                 type="email"
                 name="email"
                 required
                 autocomplete="email"
                 value="{{ emailValue }}"
                 aria-invalid="{{ emailError ? 'true' : 'false' }}"
+                aria-describedby="{{ emailError ? 'checkout-email-error' : '' }}"
                 class="mt-1 px-4 py-3 w-full text-sm border border-stone-300 rounded-2xl focus:border-stone-900 focus:outline-none"
               >
               @if (emailError)
-                <p role="alert" class="mt-2 text-red-700 text-sm">{{ emailError }}</p>
+                <p id="checkout-email-error" role="alert" class="mt-2 text-red-700 text-sm">{{ emailError }}</p>
               @endif
             </div>
             <div class="flex gap-4 items-center justify-between">
@@ -128,6 +140,7 @@ const formError = requestContext.formError()
           :items="items"
           subtotalLabel="{{ subtotalLabel }}"
           shippingLabel="{{ shippingLabel }}"
+          taxLabel="{{ taxLabel }}"
           totalLabel="{{ totalLabel }}"
           freeShippingNote="{{ freeShippingNote }}"
           discountLabel="{{ discountLabel }}"

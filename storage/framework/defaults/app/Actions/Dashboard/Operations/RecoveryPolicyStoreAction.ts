@@ -1,10 +1,9 @@
 import type { BackupResourceKind } from '@stacksjs/ts-cloud'
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { response } from '@stacksjs/router'
-import { dashboardOperationalError } from '../dashboard-response'
+import { dashboardOperationalError, requireDashboardAdmin } from '../dashboard-response'
 import { appendOperatorEvent } from './control-plane'
-import { positiveNumber, RECOVERY_KINDS, stringList, stringValue } from './recovery-input'
+import { positiveNumber, RECOVERY_KINDS, recoveryRetention, stringList, stringValue } from './recovery-input'
 import { recoveryEnvironment, recoveryRuntime } from './recovery-runtime'
 
 export default new Action({
@@ -12,7 +11,11 @@ export default new Action({
   description: 'Creates a scheduled native recovery policy for a configured source and destination.',
   method: 'POST',
   apiResponse: true,
-  async handle(request: RequestInstance) {
+  async handle(request) {
+    const denied = await requireDashboardAdmin(request)
+    if (denied)
+      return denied
+
     const input = request.all() as Record<string, unknown>
     const name = stringValue(input.name)
     const destinationId = stringValue(input.destinationId)
@@ -23,6 +26,10 @@ export default new Action({
       return response.json({ message: 'A policy name is required.' }, 422)
     if (!RECOVERY_KINDS.includes(resourceKind))
       return response.json({ message: 'Choose a supported recovery source.' }, 422)
+
+    const retention = recoveryRetention(input)
+    if (!retention)
+      return response.json({ message: 'Use whole numbers for retention. Keep 1 to 10000 backups and expire them after 1 to 36500 days.' }, 422)
 
     const runtime = recoveryRuntime()
     const { controlPlane, environment } = recoveryEnvironment()
@@ -46,8 +53,19 @@ export default new Action({
     }
     if (resourceKind === 'volume' && includePatterns.length === 0)
       return response.json({ message: 'Volume policies require the Docker volume name.' }, 422)
-    if (resourceKind === 'files' && includePatterns.length === 0)
-      return response.json({ message: 'File policies require at least one project-relative include path.' }, 422)
+    if (resourceKind === 'files') {
+      if (includePatterns.length === 0)
+        return response.json({ message: 'File policies require at least one project-relative include path.' }, 422)
+      const unsafePattern = [...includePatterns, ...excludePatterns].find(pattern =>
+        pattern.includes('\0')
+        || pattern.startsWith('/')
+        || pattern.startsWith('\\')
+        || /^[a-z]:/i.test(pattern)
+        || pattern.split(/[/\\]/).includes('..'),
+      )
+      if (unsafePattern)
+        return response.json({ message: 'File policy paths must be project-relative without ".." traversal or absolute prefixes.' }, 422)
+    }
     if (resourceKind === 'infrastructure' && (!includePatterns.some(value => value.startsWith('resource:arn:')) || !includePatterns.some(value => value.startsWith('role:arn:'))))
       return response.json({ message: 'Infrastructure policies require resource:arn: and role:arn: include entries.' }, 422)
 
@@ -63,10 +81,7 @@ export default new Action({
         resourceKind,
         schedule: stringValue(input.schedule) || 'daily',
         timezone: stringValue(input.timezone) || 'UTC',
-        retention: {
-          keepLast: positiveNumber(input.keepLast, 7, 10_000),
-          expireAfterDays: positiveNumber(input.expireAfterDays, 30, 36_500),
-        },
+        retention,
         compression: ['none', 'gzip', 'zstd'].includes(stringValue(input.compression))
           ? stringValue(input.compression) as 'none' | 'gzip' | 'zstd'
           : 'gzip',

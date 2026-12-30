@@ -1,14 +1,14 @@
 /**
  * useAppearance — the dashboard's shell appearance preferences.
  *
- * Two settings, both per-viewer rather than per-project, and all applied to
- * the SAME place: attributes on `<html>`. Everything downstream — the sidebar
+ * Per-viewer settings written as attributes on `<html>`. Everything downstream — the sidebar
  * skin, the floating content card, the color palette — is CSS keyed on those
  * attributes, which is what makes switching instant and total instead of
  * per-page.
  *
  *   sidebarStyle   'macos' | 'arc'   the whole shell's look
  *   colorMode      'light' | 'dark' | 'system'
+ *   animation      'snappy' | 'natural' | 'off'
  *
  * Plus per-viewer visibility for each navigation section. `config/dashboard.ts`
  * decides which sections a PROJECT has; this decides which of those a PERSON
@@ -30,26 +30,29 @@
  * package ships `arc`, `sidebarThemeFor()` starts returning it and the row skin
  * in the layout becomes redundant — the shell rules stay either way.
  *
- * localStorage rather than a cookie because none of this needs to reach the
- * server: the skin is CSS, and the layout's native `@appearanceBootstrap`
- * directive stamps the attributes before first paint.
+ * The browser cache holds the server preferences for the layout's native
+ * `@appearanceBootstrap` directive to apply before first paint.
  *
  * @module
  */
+import type { AppearancePreferences, ColorMode, DashboardAnimation, DashboardDesktopPresence, DashboardPreferences, SidebarStyle } from './dashboard-preferences'
 import { defineStore, state } from '@stacksjs/stx'
+import { applyDashboardAppIcon, dashboardAppIconUrl, DEFAULT_DASHBOARD_APP_ICON, isDashboardAppIcon, type DashboardAppIcon } from './dashboard-app-icon'
+import { applyDesktopAppIcon, applyDesktopOpenAtLogin, applyDesktopPresence } from './dashboard-desktop-shell'
+import {
+  APPEARANCE_STORAGE_KEY,
+  DEFAULT_DASHBOARD_ANIMATION,
+  DEFAULT_DASHBOARD_DESKTOP_PRESENCE,
+  isColorMode,
+  isDashboardAnimation,
+  isDashboardDesktopPresence,
+  resolvesToDark,
+} from './dashboard-preferences'
+import { dashboardPreferences, DASHBOARD_PREFERENCES_CHANGED } from './useDashboardPreferences'
 
-export type SidebarStyle = 'macos' | 'arc'
-export type ColorMode = 'light' | 'dark' | 'system'
+export { APPEARANCE_STORAGE_KEY, isColorMode, resolvesToDark } from './dashboard-preferences'
 
-export interface AppearancePreferences {
-  sidebarStyle: SidebarStyle
-  colorMode: ColorMode
-  /** Section ids the viewer has hidden. Absent means visible. */
-  hiddenSections: string[]
-}
-
-/** localStorage key. Also read by `@appearanceBootstrap` in the layout. */
-export const APPEARANCE_STORAGE_KEY = 'stacks-dashboard-appearance'
+export type { AppearancePreferences, ColorMode, DashboardDesktopPresence, SidebarStyle } from './dashboard-preferences'
 
 export const DEFAULT_APPEARANCE: AppearancePreferences = {
   sidebarStyle: 'macos',
@@ -106,17 +109,28 @@ export const SIDEBAR_STYLE_OPTIONS: SidebarStyleOption[] = [
 
 /** Same `id`-not-`value` rule as above — these are iterated too. */
 export const COLOR_MODE_OPTIONS: Array<{ id: ColorMode, label: string, icon: string }> = [
+  { id: 'system', label: 'Auto', icon: 'i-hugeicons-computer' },
   { id: 'light', label: 'Light', icon: 'i-hugeicons-sun-03' },
   { id: 'dark', label: 'Dark', icon: 'i-hugeicons-moon-02' },
-  { id: 'system', label: 'System', icon: 'i-hugeicons-computer' },
 ]
 
 export function isSidebarStyle(value: unknown): value is SidebarStyle {
   return SIDEBAR_STYLE_OPTIONS.some(option => option.id === value)
 }
 
-export function isColorMode(value: unknown): value is ColorMode {
-  return COLOR_MODE_OPTIONS.some(option => option.id === value)
+/**
+ * Where the top bar's switch goes from `mode`: the opposite of what is on
+ * screen. From `system` it reads the device, so the first press always changes
+ * the page rather than choosing the side it already shows.
+ */
+export function oppositeColorMode(mode: ColorMode, systemDark: boolean): 'light' | 'dark' {
+  return resolvesToDark(mode, systemDark) ? 'light' : 'dark'
+}
+
+function systemPrefersDark(): boolean {
+  if (typeof window === 'undefined')
+    return false
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
 }
 
 /**
@@ -140,7 +154,12 @@ export function normalizeAppearance(raw: unknown): AppearancePreferences {
 
   return {
     sidebarStyle,
+    ...(input.themeSidebarOverride === true ? { themeSidebarOverride: true } : {}),
     colorMode,
+    ...(isDashboardAnimation(input.animation) ? { animation: input.animation } : {}),
+    ...(isDashboardAppIcon(input.appIcon) ? { appIcon: input.appIcon } : {}),
+    ...(isDashboardDesktopPresence(input.desktopPresence) ? { desktopPresence: input.desktopPresence } : {}),
+    ...(typeof input.openAtLogin === 'boolean' ? { openAtLogin: input.openAtLogin } : {}),
     hiddenSections: Array.isArray(input.hiddenSections)
       ? input.hiddenSections.filter((id): id is string => typeof id === 'string')
       : [],
@@ -185,20 +204,49 @@ export function sidebarThemeFor(style: SidebarStyle, knownThemes: Record<string,
  * own rule: state two places share is a store, not module state.
  *
  * Persistence is the store's, keyed and shaped to match what the layout's
- * `@appearanceBootstrap` reads: `{ sidebarStyle, colorMode, hiddenSections }`
- * under `APPEARANCE_STORAGE_KEY`.
+ * `@appearanceBootstrap` and theme asset read under `APPEARANCE_STORAGE_KEY`.
  */
 export const appearanceStore = defineStore('appearance', () => {
-  const sidebarStyle = state<SidebarStyle>(DEFAULT_APPEARANCE.sidebarStyle)
-  const colorMode = state<ColorMode>(DEFAULT_APPEARANCE.colorMode)
-  const hiddenSections = state<string[]>([...DEFAULT_APPEARANCE.hiddenSections])
+  const saved = readStoredAppearance()
+  const sidebarStyle = state(saved.sidebarStyle)
+  const themeSidebarOverride = state(saved.themeSidebarOverride === true)
+  const colorMode = state(saved.colorMode)
+  const hiddenSections = state(saved.hiddenSections)
+  const animation = state(saved.animation ?? DEFAULT_DASHBOARD_ANIMATION)
+  const appIcon = state(saved.appIcon ?? DEFAULT_DASHBOARD_APP_ICON)
+  const desktopPresence = state(saved.desktopPresence ?? DEFAULT_DASHBOARD_DESKTOP_PRESENCE)
+  const openAtLogin = state(saved.openAtLogin === true)
+  // What is on screen, for controls that show it: `system` resolved against
+  // the device. `apply()` keeps it current.
+  const systemDark = state(systemPrefersDark())
+  const isDark = state(resolvesToDark(saved.colorMode, systemDark()))
 
   function snapshot(): AppearancePreferences {
     return {
       sidebarStyle: sidebarStyle(),
+      ...(themeSidebarOverride() ? { themeSidebarOverride: true } : {}),
       colorMode: colorMode(),
       hiddenSections: hiddenSections(),
+      animation: animation(),
+      ...(appIcon() === DEFAULT_DASHBOARD_APP_ICON ? {} : { appIcon: appIcon() }),
+      ...(desktopPresence() === DEFAULT_DASHBOARD_DESKTOP_PRESENCE ? {} : { desktopPresence: desktopPresence() }),
+      ...(openAtLogin() ? { openAtLogin: true } : {}),
     }
+  }
+
+  function persist(): void {
+    if (typeof window === 'undefined')
+      return
+    const next = snapshot()
+    try {
+      // Save during the interaction so an immediate navigation sees the new
+      // value in the synchronous appearance bootstrap.
+      window.localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(next))
+    }
+    catch {
+      // The appearance still works in this document if storage is disabled.
+    }
+    dashboardPreferences.save('appearance', next)
   }
 
   /**
@@ -209,17 +257,17 @@ export const appearanceStore = defineStore('appearance', () => {
    * `system` defers to the OS query rather than picking a side.
    */
   function apply(): void {
+    const prefs = snapshot()
+    const dark = resolvesToDark(prefs.colorMode, systemDark())
+    isDark.set(dark)
     if (typeof document === 'undefined')
       return
     const root = document.documentElement
-    const prefs = snapshot()
 
     root.dataset.appearance = prefs.sidebarStyle
     root.dataset.colorMode = prefs.colorMode
-
-    const dark = prefs.colorMode === 'system'
-      ? window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
-      : prefs.colorMode === 'dark'
+    root.dataset.dashboardMotion = animation()
+    applyDashboardAppIcon(document, appIcon())
     root.classList.toggle('dark', dark)
 
     // Claims ownership of the appearance from the Sidebar component, which
@@ -238,6 +286,14 @@ export const appearanceStore = defineStore('appearance', () => {
     if (!isSidebarStyle(style))
       return
     sidebarStyle.set(style)
+    themeSidebarOverride.set(true)
+    persist()
+    apply()
+  }
+
+  function useThemeSidebar(): void {
+    themeSidebarOverride.set(false)
+    persist()
     apply()
   }
 
@@ -245,7 +301,43 @@ export const appearanceStore = defineStore('appearance', () => {
     if (!isColorMode(mode))
       return
     colorMode.set(mode)
+    persist()
     apply()
+  }
+
+  function setAnimation(value: DashboardAnimation): void {
+    if (!isDashboardAnimation(value))
+      return
+    animation.set(value)
+    apply()
+    persist()
+  }
+
+  function setAppIcon(value: DashboardAppIcon): void {
+    if (!isDashboardAppIcon(value)) return
+    appIcon.set(value)
+    apply()
+    void applyDesktopAppIcon(dashboardAppIconUrl(value))
+    persist()
+  }
+
+  function setDesktopPresence(value: DashboardDesktopPresence): void {
+    if (!isDashboardDesktopPresence(value)) return
+    desktopPresence.set(value)
+    void applyDesktopPresence(value)
+    persist()
+  }
+
+  function setOpenAtLogin(value: boolean): void {
+    if (typeof value !== 'boolean') return
+    openAtLogin.set(value)
+    void applyDesktopOpenAtLogin(value)
+    persist()
+  }
+
+  /** Switch between light and dark: the top bar's one-press control. */
+  function toggleColorMode(): void {
+    setColorMode(oppositeColorMode(colorMode(), systemPrefersDark()))
   }
 
   function toggleSection(id: string, visible: boolean): void {
@@ -253,6 +345,7 @@ export const appearanceStore = defineStore('appearance', () => {
     if (!visible)
       next.push(id)
     hiddenSections.set(next)
+    persist()
   }
 
   function isSectionHidden(id: string): boolean {
@@ -261,28 +354,44 @@ export const appearanceStore = defineStore('appearance', () => {
 
   function reset(): void {
     sidebarStyle.set(DEFAULT_APPEARANCE.sidebarStyle)
+    themeSidebarOverride.set(false)
     colorMode.set(DEFAULT_APPEARANCE.colorMode)
     hiddenSections.set([])
+    animation.set(DEFAULT_DASHBOARD_ANIMATION)
+    appIcon.set(DEFAULT_DASHBOARD_APP_ICON)
+    desktopPresence.set(DEFAULT_DASHBOARD_DESKTOP_PRESENCE)
+    openAtLogin.set(false)
+    void applyDesktopAppIcon(dashboardAppIconUrl(DEFAULT_DASHBOARD_APP_ICON))
+    void applyDesktopPresence(DEFAULT_DASHBOARD_DESKTOP_PRESENCE)
+    void applyDesktopOpenAtLogin(false)
+    persist()
     apply()
   }
 
   return {
     sidebarStyle,
+    themeSidebarOverride,
     colorMode,
     hiddenSections,
+    animation,
+    appIcon,
+    desktopPresence,
+    openAtLogin,
+    isDark,
+    systemDark,
     isSectionHidden,
     setSidebarStyle,
+    useThemeSidebar,
     setColorMode,
+    setAnimation,
+    setAppIcon,
+    setDesktopPresence,
+    setOpenAtLogin,
+    toggleColorMode,
     toggleSection,
     reset,
     apply,
   }
-}, {
-  persist: {
-    storage: 'localStorage',
-    key: APPEARANCE_STORAGE_KEY,
-    pick: ['sidebarStyle', 'colorMode', 'hiddenSections'],
-  },
 })
 
 /*
@@ -300,17 +409,39 @@ export type AppearanceSnapshot = typeof appearanceStore
  * mirroring happens here instead — otherwise `system` would be resolved once,
  * at load, and changing the OS theme would do nothing until a reload.
  */
-function installSystemThemeListener(): void {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function')
+function installAppearanceListeners(): void {
+  if (typeof window === 'undefined')
     return
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+  const g = globalThis as typeof globalThis & { __stacksAppearanceListenersInstalled?: boolean }
+  if (g.__stacksAppearanceListenersInstalled)
+    return
+  g.__stacksAppearanceListenersInstalled = true
+  function sync(next: AppearancePreferences): void {
+    appearanceStore.sidebarStyle.set(next.sidebarStyle)
+    appearanceStore.themeSidebarOverride.set(next.themeSidebarOverride === true)
+    appearanceStore.colorMode.set(next.colorMode)
+    appearanceStore.hiddenSections.set(next.hiddenSections)
+    appearanceStore.animation.set(next.animation ?? DEFAULT_DASHBOARD_ANIMATION)
+    appearanceStore.appIcon.set(next.appIcon ?? DEFAULT_DASHBOARD_APP_ICON)
+    appearanceStore.desktopPresence.set(next.desktopPresence ?? DEFAULT_DASHBOARD_DESKTOP_PRESENCE)
+    appearanceStore.openAtLogin.set(next.openAtLogin === true)
+    appearanceStore.apply()
+  }
+  window.addEventListener(DASHBOARD_PREFERENCES_CHANGED, (event) => {
+    sync((event as CustomEvent<DashboardPreferences>).detail.appearance ?? DEFAULT_APPEARANCE)
+  })
+  window.addEventListener('storage', (event) => {
+    if (event.key === APPEARANCE_STORAGE_KEY || event.key === null) sync(readStoredAppearance())
+  })
+  window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener('change', (event) => {
     const store = appearanceStore
+    store.systemDark.set(event.matches)
     if (store.colorMode() === 'system')
       store.apply()
   })
 }
 
-installSystemThemeListener()
+installAppearanceListeners()
 
 export function useAppearance(): AppearanceSnapshot {
   return appearanceStore

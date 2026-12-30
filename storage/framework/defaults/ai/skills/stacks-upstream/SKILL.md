@@ -1,6 +1,6 @@
 ---
 name: stacks-upstream
-description: Use when a problem found in an app turns out to live in a dependency - a framework package, stx, ts-css, the router, the query builder, pantry, or any sibling library. Covers finding the owning repository from the package name, reproducing and fixing it there, releasing, and proving the fix from an installed version.
+description: Use when a bug lives in a dependency (stx, ts-css, router, pantry) - fix in owning repo, release, verify installed.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -157,7 +157,7 @@ that repository.
 | `bun-git-hooks` | `stacksjs/bun-git-hooks` |
 | `@stacksjs/bumpx` | `stacksjs/bumpx` |
 | `@stacksjs/logsmith` | `stacksjs/logsmith` |
-| `@stacksjs/clarity` | `stacksjs/clarity` |
+| `@stacksjs/ts-logs` (formerly `@stacksjs/clarity`) | `stacksjs/ts-logs` |
 | `@stacksjs/rpx` | `stacksjs/rpx` |
 | `@stacksjs/tlsx` | `stacksjs/tlsx` |
 | `@stacksjs/dnsx` | `stacksjs/dnsx` |

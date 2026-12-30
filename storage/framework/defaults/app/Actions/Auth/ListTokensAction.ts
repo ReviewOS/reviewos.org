@@ -1,16 +1,20 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { tokens } from '@stacksjs/auth'
 import { response } from '@stacksjs/router'
+import { hasFullAccountAccess } from './token-request'
 
 export default new Action({
   name: 'ListTokensAction',
   description: 'List all access tokens for the authenticated user',
   method: 'GET',
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const user = await request.user()
 
     if (!user) {
       return response.unauthorized('Authentication required')
+    }
+    if (!await hasFullAccountAccess(request)) {
+      return response.forbidden('A scoped token cannot list personal access tokens.')
     }
 
     const userTokens = await tokens(Number(user.id))
@@ -25,6 +29,11 @@ export default new Action({
         updated_at: token.updatedAt.toISOString(),
       })),
       count: userTokens.length,
+    }, {
+      headers: {
+        'Cache-Control': 'private, no-store',
+        'Pragma': 'no-cache',
+      },
     })
   },
 })

@@ -1,20 +1,76 @@
 @import('../UI/Input', '../UI/Button')
 
+<script server>
+/*
+ * The form as it first paints, from the attributes the page gave: the card's
+ * heading and mark, and which of the optional links show. The client takes
+ * over once mounted, starting from the same values, so nothing moves when it
+ * does.
+ */
+import { localizeAuthHref } from '../../../../functions/auth-i18n'
+import { resolveAuthI18n } from '../../../../functions/auth-i18n-server'
+
+const text = (value: unknown, fallback: string): string => typeof value === 'string' && value !== '' ? value : fallback
+const shown = (value: unknown): boolean => value !== false && value !== 'false'
+const authI18n = await resolveAuthI18n($props.locale)
+export const ssrAuth = authI18n.messages
+export const ssrLocalePrefix = authI18n.localePrefix
+export const ssrForgotHref = localizeAuthHref('/forgot-password', ssrLocalePrefix)
+export const ssrRegisterHref = localizeAuthHref('/register', ssrLocalePrefix)
+export const ssrTitle = text($props.title, ssrAuth.login.title)
+export const ssrSubtitle = text($props.subtitle, ssrAuth.login.subtitle)
+export const ssrIcon = text($props.icon, 'i-hugeicons-cube')
+export const ssrEyebrow = text($props.eyebrow, '')
+export const ssrShowRememberMe = shown($props.showRememberMe)
+export const ssrShowForgotLink = shown($props.showForgotPassword)
+export const ssrShowSignUp = shown($props.showSignUp)
+export const ssrRegistrationAvailable = $props.registrationDisabled !== true && $props.registrationDisabled !== 'true'
+// Off unless the container says the app turned passkeys on. The browser may
+// still lack them, which only the client can tell; the button then hides.
+export const ssrShowPasskey = $props.showPasskey === true || $props.showPasskey === 'true'
+defineClientPayload({
+  ssrAuth,
+  ssrEyebrow,
+  ssrIcon,
+  ssrLocalePrefix,
+  ssrShowForgotLink,
+  ssrShowPasskey,
+  ssrShowRememberMe,
+  ssrShowSignUp,
+  ssrSubtitle,
+  ssrTitle,
+})
+</script>
+
 <script client>
-const emit = defineEmits(['submit'])
-const title = useReactiveProp<string>('title', 'Welcome back')
-const subtitle = useReactiveProp<string>('subtitle', 'Sign in to your account')
-const icon = useReactiveProp<string>('icon', 'i-hugeicons-cube')
-const eyebrow = useReactiveProp<string>('eyebrow', '')
+import type { AuthMessageKey } from '../../../../functions/auth-i18n'
+import { authMessage, localizeAuthHref } from '../../../../functions/auth-i18n'
+import { requestedAuthReturn, withAuthReturn } from '../../../../functions/auth-return'
+
+const msg = (key: AuthMessageKey): string => authMessage(ssrAuth, key)
+// The other auth page keeps where this one was asked to return to, so somebody
+// who came from a page that needed them signed in still ends up there.
+const signUpHref = (): string => withAuthReturn(localizeAuthHref('/register', ssrLocalePrefix), requestedAuthReturn(useRoute().query))
+const emit = defineEmits(['submit', 'passkey'])
+const title = useReactiveProp<string>('title', ssrTitle)
+const subtitle = useReactiveProp<string>('subtitle', ssrSubtitle)
+const icon = useReactiveProp<string>('icon', ssrIcon)
+const eyebrow = useReactiveProp<string>('eyebrow', ssrEyebrow)
 const isLoading = useReactiveProp<boolean>('isLoading', false)
 const error = useReactiveProp<string>('error', '')
-const showRememberMe = useReactiveProp<boolean>('showRememberMe', true)
-const showForgotPassword = useReactiveProp<boolean>('showForgotPassword', true)
-const showSignUp = useReactiveProp<boolean>('showSignUp', true)
+// Not an error: why the visitor is here, such as being signed out after a
+// period without activity.
+const notice = useReactiveProp<string>('notice', '')
+const showRememberMe = useReactiveProp<boolean>('showRememberMe', ssrShowRememberMe)
+const showForgotPassword = useReactiveProp<boolean>('showForgotPassword', ssrShowForgotLink)
+const showSignUp = useReactiveProp<boolean>('showSignUp', ssrShowSignUp)
+// The container decides: the app turned passkeys on and this browser can use them.
+const showPasskey = useReactiveProp<boolean>('showPasskey', ssrShowPasskey)
 const email = state('')
 const password = state('')
 const rememberMe = state(false)
 const fieldErrors = state<Record<string, string>>({})
+const submitted = state(false)
 
 function setFieldError(field: string, message: string): void {
   fieldErrors.set({ ...fieldErrors(), [field]: message })
@@ -26,11 +82,11 @@ function fieldError(field: string): string {
 
 function validateEmail(): boolean {
   if (!email().trim()) {
-    setFieldError('email', 'Email is required')
+    setFieldError('email', msg('errors.emailRequired'))
     return false
   }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email())) {
-    setFieldError('email', 'Please enter a valid email address')
+    setFieldError('email', msg('errors.emailInvalid'))
     return false
   }
   setFieldError('email', '')
@@ -39,14 +95,33 @@ function validateEmail(): boolean {
 
 function validatePassword(): boolean {
   if (!password()) {
-    setFieldError('password', 'Password is required')
+    setFieldError('password', msg('errors.passwordRequired'))
     return false
   }
   setFieldError('password', '')
   return true
 }
 
+// Leaving a field empty is not a mistake yet: a click on "Forgot password?" or
+// a passkey also leaves it. A missing value is only reported once the form was sent.
+function checkEmail(): void {
+  if (submitted() || email().trim()) validateEmail()
+  else setFieldError('email', '')
+}
+
+function checkPassword(): void {
+  if (submitted() || password()) validatePassword()
+  else setFieldError('password', '')
+}
+
+function handlePasskey(): void {
+  if (isLoading()) return
+  emit('passkey', { remember: rememberMe() })
+}
+
 function handleSubmit(): void {
+  if (isLoading()) return
+  submitted.set(true)
   if (!validateEmail() || !validatePassword())
     return
 
@@ -58,12 +133,18 @@ function handleSubmit(): void {
 }
 </script>
 
-<AuthCard :title="title()" :subtitle="subtitle()" :icon="icon()" :eyebrow="eyebrow()">
+<AuthCard title="{{ ssrTitle }}" :title="title()" subtitle="{{ ssrSubtitle }}" :subtitle="subtitle()" icon="{{ ssrIcon }}" :icon="icon()" eyebrow="{{ ssrEyebrow }}" :eyebrow="eyebrow()">
 
-  <div class="p-6 bg-white dark:bg-neutral-900 border border-neutral-200/60 rounded-2xl dark:border-neutral-800 shadow-black/5 shadow-xl dark:shadow-black/20">
+  <div data-auth-surface class="p-6 bg-white dark:bg-neutral-900 border border-neutral-200/60 rounded-2xl dark:border-neutral-800 shadow-black/5 shadow-xl dark:shadow-black/20">
+    <div :if="notice() && !error()" role="status" class="mb-4 p-3 bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 rounded-lg dark:border-neutral-700">
+      <div class="flex gap-2 items-center">
+        <span aria-hidden="true" class="h-4 w-4 text-neutral-500 dark:text-neutral-400 i-hugeicons-information-circle"></span>
+        <p class="text-neutral-700 text-sm dark:text-neutral-300">{{ notice() }}</p>
+      </div>
+    </div>
     <div :if="error()" role="alert" class="mb-4 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 rounded-lg dark:border-red-800">
       <div class="flex gap-2 items-center">
-        <span class="h-4 w-4 text-red-600 dark:text-red-400 i-hugeicons-alert-circle"></span>
+        <span aria-hidden="true" class="h-4 w-4 text-red-600 dark:text-red-400 i-hugeicons-alert-circle"></span>
         <p class="text-red-600 text-sm dark:text-red-400">{{ error() }}</p>
       </div>
     </div>
@@ -72,10 +153,12 @@ function handleSubmit(): void {
       <div class="mb-4">
         <Input
           type="email"
-          label="Email address"
-          placeholder="you@example.com"
+          name="email"
+          autocomplete="email"
+          label="{{ ssrAuth.common.emailLabel }}"
+          placeholder="{{ ssrAuth.common.emailPlaceholder }}"
           v-model:value="email"
-          @blur="validateEmail()"
+          @blur="checkEmail()"
           :error="fieldError('email')"
           required
           :disabled="isLoading()"
@@ -85,10 +168,14 @@ function handleSubmit(): void {
       <div class="mb-4">
         <Input
           type="password"
-          label="Password"
-          placeholder="Enter your password"
+          name="password"
+          autocomplete="current-password"
+          label="{{ ssrAuth.common.passwordLabel }}"
+          placeholder="{{ ssrAuth.common.passwordPlaceholder }}"
+          show-password-label="{{ ssrAuth.common.showPassword }}"
+          hide-password-label="{{ ssrAuth.common.hidePassword }}"
           v-model:value="password"
-          @blur="validatePassword()"
+          @blur="checkPassword()"
           :error="fieldError('password')"
           required
           :disabled="isLoading()"
@@ -96,18 +183,18 @@ function handleSubmit(): void {
       </div>
 
       <div class="flex items-center justify-between mb-6">
-        <label :if="showRememberMe()" class="flex gap-2 items-center cursor-pointer">
+        <label :show="showRememberMe()" @if(ssrShowRememberMe)x-no-cloak@endif class="flex gap-2 items-center cursor-pointer">
           <input
             type="checkbox"
-            class="h-4 w-4 text-blue-500 bg-white dark:bg-neutral-800 border-neutral-300 rounded dark:border-neutral-600 focus:ring-blue-500/40 focus:ring-offset-0"
+            class="h-4 w-4 text-blue-500 bg-white dark:bg-neutral-800 border-neutral-300 rounded dark:border-neutral-600 focus:ring-blue-500/40 focus:ring-offset-0 cursor-pointer disabled:cursor-not-allowed"
             x-model="rememberMe"
             :disabled="isLoading()"
           />
-          <span class="text-neutral-600 text-sm dark:text-neutral-400">Remember me</span>
+          <span class="text-neutral-600 text-sm dark:text-neutral-400">{{ ssrAuth.login.rememberMe }}</span>
         </label>
 
-        <a :if="showForgotPassword()" href="/forgot-password" class="font-medium text-blue-600 text-sm dark:text-blue-400 hover:text-blue-500 dark:hover:text-blue-300">
-          Forgot password?
+        <a :show="showForgotPassword()" @if(ssrShowForgotLink)x-no-cloak@endif href="{{ ssrForgotHref }}" class="font-medium text-blue-600 text-sm dark:text-blue-400 hover:text-blue-500 dark:hover:text-blue-300">
+          {{ ssrAuth.login.forgotPassword }}
         </a>
       </div>
 
@@ -117,12 +204,24 @@ function handleSubmit(): void {
         size="lg"
         fullWidth
         :loading="isLoading()"
-        :disabled="isLoading() || !email() || !password()"
+        :disabled="isLoading()"
       >
-        <span :if="isLoading()">Signing in...</span>
-        <span :if="!isLoading()">Sign in</span>
+        <span :text="isLoading() ? msg('login.submitting') : msg('login.submit')">{{ ssrAuth.login.submit }}</span>
       </Button>
     </form>
+
+    <button
+      :show="showPasskey()"
+      @if(ssrShowPasskey)x-no-cloak@endif
+      type="button"
+      class="flex gap-2 items-center justify-center mt-3 px-3 py-2.5 w-full font-medium text-neutral-900 text-sm dark:text-white bg-white dark:bg-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-700 border border-neutral-300 rounded-lg dark:border-neutral-600 disabled:opacity-60"
+      :disabled="isLoading()"
+      @click="handlePasskey"
+      data-auth-passkey
+    >
+      <i class="h-5 w-5 i-hugeicons-finger-print" aria-hidden="true"></i>
+      <span>{{ ssrAuth.login.passkey }}</span>
+    </button>
 
     {{--
       Anything that belongs with the credentials, inside the same card:
@@ -133,10 +232,12 @@ function handleSubmit(): void {
     <slot name="social" />
   </div>
 
-  <p :if="showSignUp()" class="mt-6 text-center text-neutral-500 text-sm dark:text-neutral-400">
-    Don't have an account?
-    <a href="/register" class="font-medium text-blue-600 dark:text-blue-400 hover:text-blue-500 dark:hover:text-blue-300">
-      Sign up
+  @if(ssrRegistrationAvailable)
+  <p :show="showSignUp()" @if(ssrShowSignUp)x-no-cloak@endif data-auth-footer class="mt-6 text-center text-sm">
+    {{ ssrAuth.login.noAccount }}
+    <a href="{{ ssrRegisterHref }}" :href="signUpHref()" class="font-medium text-blue-600 dark:text-blue-400 hover:text-blue-500 dark:hover:text-blue-300">
+      {{ ssrAuth.login.signUpLink }}
     </a>
   </p>
+  @endif
 </AuthCard>

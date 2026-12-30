@@ -1,4 +1,5 @@
 import type { ReadableRecord } from '@stacksjs/orm'
+import { analyticsTime } from './analytics-record'
 export type AnalyticsRange = 'day' | 'week' | 'month' | 'year'
 export type AnalyticsScope = 'all' | 'blog' | 'commerce'
 
@@ -57,15 +58,6 @@ export function normalizeAnalyticsScope(value: unknown): AnalyticsScope {
   return scope as AnalyticsScope
 }
 
-function timestamp(value: string): number {
-  if (!value)
-    return Number.NaN
-  const normalized = /^\d{4}-\d{2}-\d{2} \d/.test(value)
-    ? `${value.replace(' ', 'T')}Z`
-    : value
-  return new Date(normalized).getTime()
-}
-
 function requiredRecordString(record: AnalyticsModelRecord, key: string): string {
   const value = record.get(key)
   if (typeof value !== 'string' || !value.trim())
@@ -111,7 +103,7 @@ export function requestAnalyticsRow(record: AnalyticsModelRecord): RequestAnalyt
   const createdAt = createdAtValue instanceof Date
     ? createdAtValue.toISOString()
     : requiredRecordString(record, 'created_at')
-  if (!Number.isFinite(timestamp(createdAt)))
+  if (!Number.isFinite(analyticsTime(createdAt)))
     throw new TypeError('Request.created_at must be a valid timestamp.')
 
   return {
@@ -138,9 +130,9 @@ function isPageRequest(row: RequestAnalyticsRow): boolean {
   const path = pagePath(row.path)
   return row.method.toUpperCase() === 'GET'
     && row.statusCode < 400
-    && !path.startsWith('/api/')
+    && path !== '/api' && !path.startsWith('/api/')
     && !path.startsWith('/__')
-    && !/\.(?:css|js|map|png|jpe?g|gif|svg|ico|woff2?|ttf)$/i.test(path)
+    && !/\.(?:css|m?js|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|otf|mp4|webm|mp3|wav)$/i.test(path)
 }
 
 function matchesScope(row: RequestAnalyticsRow, scope: AnalyticsScope): boolean {
@@ -168,10 +160,10 @@ function percentage(value: number, total: number): number {
   return total > 0 ? Math.round((value / total) * 1000) / 10 : 0
 }
 
-function dateKey(time: number, range: AnalyticsRange): string {
+export function analyticsDateKey(time: number, range: AnalyticsRange): string {
   const date = new Date(time)
   if (range === 'day')
-    return `${String(date.getUTCHours()).padStart(2, '0')}:00`
+    return `${date.toISOString().slice(0, 13)}:00Z`
   if (range === 'year')
     return date.toISOString().slice(0, 7)
   return date.toISOString().slice(0, 10)
@@ -180,7 +172,7 @@ function dateKey(time: number, range: AnalyticsRange): string {
 function trafficSeries(rows: RequestAnalyticsRow[], range: AnalyticsRange): TrafficBucket[] {
   const buckets = new Map<string, { pageViews: number, visitors: Set<string> }>()
   for (const row of rows) {
-    const key = dateKey(timestamp(row.createdAt), range)
+    const key = analyticsDateKey(analyticsTime(row.createdAt), range)
     const bucket = buckets.get(key) || { pageViews: 0, visitors: new Set<string>() }
     bucket.pageViews++
     if (row.ipAddress)
@@ -195,6 +187,70 @@ function trafficSeries(rows: RequestAnalyticsRow[], range: AnalyticsRange): Traf
       pageViews: bucket.pageViews,
       visitors: bucket.visitors.size,
     }))
+}
+
+function metricSeries(rows: RequestAnalyticsRow[], range: AnalyticsRange, start: Date, end: Date) {
+  if (!rows.length)
+    return []
+
+  const interval = range === 'day' ? 3_600_000 : 86_400_000
+  const bucketStart = (time: number) => {
+    if (range !== 'year')
+      return Math.floor(time / interval) * interval
+    const date = new Date(time)
+    return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1)
+  }
+  const nextBucket = (time: number) => {
+    if (range !== 'year')
+      return time + interval
+    const date = new Date(time)
+    return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1)
+  }
+  const buckets = new Map<number, {
+    requests: number
+    errors: number
+    successfulRequests: number
+    durationTotal: number
+    durationCount: number
+    pageViews: number
+    visitors: Set<string>
+  }>()
+  for (const row of rows) {
+    const key = bucketStart(analyticsTime(row.createdAt))
+    const bucket = buckets.get(key) ?? {
+      requests: 0, errors: 0, successfulRequests: 0, durationTotal: 0, durationCount: 0,
+      pageViews: 0, visitors: new Set<string>(),
+    }
+    bucket.requests++
+    if (row.statusCode >= 400)
+      bucket.errors++
+    else if (row.statusCode > 0)
+      bucket.successfulRequests++
+    if (row.durationMs > 0) {
+      bucket.durationTotal += row.durationMs
+      bucket.durationCount++
+    }
+    if (isPageRequest(row)) {
+      bucket.pageViews++
+      if (row.ipAddress)
+        bucket.visitors.add(row.ipAddress)
+    }
+    buckets.set(key, bucket)
+  }
+
+  const series = []
+  for (let time = bucketStart(start.getTime()); time <= end.getTime(); time = nextBucket(time)) {
+    const bucket = buckets.get(time)
+    series.push({
+      date: new Date(time).toISOString(),
+      pageViews: bucket?.pageViews ?? 0,
+      visitors: bucket?.visitors.size ?? 0,
+      successfulRequests: bucket?.successfulRequests ?? 0,
+      averageResponseTime: bucket?.durationCount ? Math.round(bucket.durationTotal / bucket.durationCount) : null,
+      errorRate: bucket ? percentage(bucket.errors, bucket.requests) : null,
+    })
+  }
+  return series
 }
 
 function groupedBreakdown(
@@ -228,8 +284,8 @@ export function buildWebAnalytics(
 ) {
   const start = new Date(now.getTime() - RANGE_DAYS[range] * 24 * 60 * 60 * 1000)
   const rows = allRows.filter(row =>
-    timestamp(row.createdAt) >= start.getTime()
-    && timestamp(row.createdAt) <= now.getTime()
+    analyticsTime(row.createdAt) >= start.getTime()
+    && analyticsTime(row.createdAt) <= now.getTime()
     && matchesScope(row, scope),
   )
   const pages = rows.filter(isPageRequest)
@@ -263,7 +319,7 @@ export function buildWebAnalytics(
     .slice(0, 10)
 
   const realtimeStart = now.getTime() - 5 * 60 * 1000
-  const realtime = new Set(pages.filter(row => timestamp(row.createdAt) >= realtimeStart).map(row => row.ipAddress).filter(Boolean)).size
+  const realtime = new Set(pages.filter(row => analyticsTime(row.createdAt) >= realtimeStart).map(row => row.ipAddress).filter(Boolean)).size
 
   return {
     source: 'requests',
@@ -282,6 +338,7 @@ export function buildWebAnalytics(
       successfulRequests: successful,
     },
     traffic: trafficSeries(pages, range),
+    metrics: metricSeries(rows, range, start, now),
     pages: pageData,
     referrers: [],
     devices: groupedBreakdown(pages, row => deviceName(row.userAgent)),

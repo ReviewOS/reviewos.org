@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Select', '../UI/ErrorBanner')
 <script client>
 import type { ProductWaitlistRecord, ProductWaitlistSummary, ProductWaitlistWritePayload } from '../../../../app/Actions/Dashboard/Commerce/product-waitlist-records'
 import { DashboardApiError, dashboardApi } from '../../../../functions/dashboard-api'
@@ -120,10 +121,12 @@ async function loadHasProducts(): Promise<void> {
 }
 
 async function saveRecord(payload: ProductWaitlistWritePayload): Promise<void> {
+  if (isSaving())
+    return
   const current = editingRecord()
   const isEditing = entryDialogMode() === 'edit' && current !== null
   const path = isEditing
-    ? `/api/dashboard/commerce/waitlist-products/${current.id}`
+    ? `/api/dashboard/commerce/waitlist-products/${encodeURIComponent(String(current.id))}`
     : '/api/dashboard/commerce/waitlist-products'
   const method = isEditing ? 'PATCH' : 'POST'
 
@@ -150,12 +153,12 @@ async function saveRecord(payload: ProductWaitlistWritePayload): Promise<void> {
 
 async function deleteSelectedRecord(): Promise<void> {
   const current = deleteRecord()
-  if (!current)
+  if (!current || isDeleting())
     return
 
   isDeleting.set(true)
   try {
-    await dashboardApi(`/api/dashboard/commerce/waitlist-products/${current.id}`, { method: 'DELETE' })
+    await dashboardApi(`/api/dashboard/commerce/waitlist-products/${encodeURIComponent(String(current.id))}`, { method: 'DELETE' })
     deleteRecord.set(null)
     pushToast('success', 'Waitlist entry deleted')
     await loadRecords()
@@ -177,26 +180,26 @@ onMount(() => {
 </script>
 
 <div class="flex flex-col gap-6">
-  <PageHeader title="Product Waitlist" description="Native WaitlistProduct records without simulated customers or activity.">
+  <PageHeader title="Product Waitlist" description="Customers waiting for a product to come back or launch.">
   <div class="flex gap-2">
     <Button variant="secondary" :loading="isLoading()" @click="loadRecords">
-      <span :if="!isLoading()" class="h-4 w-4 i-hugeicons-refresh"></span>
+      <span aria-hidden="true" :if="!isLoading()" class="h-4 w-4 i-hugeicons-refresh"></span>
       Refresh
     </Button>
     <Button :disabled="isLoading() || !hasProducts()" @click="openAddDialog()">
-      <span class="h-4 w-4 i-hugeicons-add-01"></span>
+      <span aria-hidden="true" class="h-4 w-4 i-hugeicons-add-01"></span>
       Add entry
     </Button>
   </div>
   </PageHeader>
 
-  <div :if="loadError()" class="p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ loadError() }}</div>
+  <ErrorBanner :message="loadError()" :loading="isLoading()" @retry="loadRecords()" />
   <div :if="!isLoading() && !hasProducts()" class="p-4 text-amber-800 text-sm dark:text-amber-200 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 rounded-lg dark:border-amber-900">
     Add a product before creating a product waitlist entry.
   </div>
 
   <section class="grid gap-3 grid-cols-2 lg:grid-cols-5">
-    <div :for="item in metrics()" class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+    <div :for="item in metrics()" :key="item.label" data-dashboard-card="default" class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
       <p class="text-gray-500 text-xs uppercase dark:text-neutral-400">{{ item.label }}</p>
       <p class="mt-2 font-semibold text-2xl text-gray-900 dark:text-white">{{ item.value }}</p>
     </div>

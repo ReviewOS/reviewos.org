@@ -1,9 +1,8 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { passwordResets } from '@stacksjs/auth'
 import { response } from '@stacksjs/router'
 import { safeGet } from '../../../../resources/functions/dashboard/data'
-import { dashboardOperationalError } from '../dashboard-response'
+import { dashboardOperationalError, requireDashboardAdmin } from '../dashboard-response'
 import { parseRowId, resolveWritableModel } from '../Models/model-write'
 
 /**
@@ -24,7 +23,11 @@ export default new Action({
   description: 'Emails a user a link to choose a new password.',
   method: 'POST',
   apiResponse: true,
-  async handle(request: RequestInstance) {
+  async handle(request) {
+    const denied = await requireDashboardAdmin(request)
+    if (denied)
+      return denied
+
     const resolved = await resolveWritableModel('user')
     if ('error' in resolved)
       return response.json({ message: resolved.error }, resolved.status)

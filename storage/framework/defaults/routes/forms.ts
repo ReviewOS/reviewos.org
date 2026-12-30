@@ -13,7 +13,7 @@ import { response, route } from '@stacksjs/router'
  * allowlist - deliberately not shipped until something needs it.)
  */
 
-async function siteIdForRequest(request: any): Promise<number | null | undefined> {
+async function siteIdForRequest(request: { headers?: Headers | HeadersInit }): Promise<number | null | undefined> {
   const options = sitesOptions()
   if (!options.enabled)
     return null
@@ -25,13 +25,13 @@ async function siteIdForRequest(request: any): Promise<number | null | undefined
   return site?.id
 }
 
-route.get('/api/forms/{uuid}', async (request: any) => {
+route.get('/api/forms/{uuid}', async (request) => {
   const { loadFormByUuid, publicDefinition } = await import('@stacksjs/forms')
 
   const siteId = await siteIdForRequest(request)
   if (siteId === undefined)
     return response.notFound('Form not found')
-  const form = await loadFormByUuid(String(request.params?.uuid ?? request.param?.('uuid') ?? ''), siteId)
+  const form = await loadFormByUuid(String(request.params?.uuid ?? request.getParam?.('uuid') ?? ''), siteId)
   if (!form || form.status === 'draft')
     return response.notFound('Form not found')
 
@@ -50,13 +50,13 @@ route.get('/api/forms/{uuid}', async (request: any) => {
  * The stored path is returned for the submit step, which checks it sits under
  * this form's prefix before accepting it.
  */
-route.post('/api/forms/{uuid}/uploads', async (request: any) => {
-  const { checkUpload, fileFieldNamed, formUploadPrefix, loadFormByUuid, resolveUploadLimits } = await import('@stacksjs/forms')
+route.post('/api/forms/{uuid}/uploads', async (request) => {
+  const { checkUpload, fileFieldNamed, formUploadPrefix, loadFormByUuid, malwareUploadRefusal, resolveUploadLimits } = await import('@stacksjs/forms')
 
   const siteId = await siteIdForRequest(request)
   if (siteId === undefined)
     return response.notFound('Form not found')
-  const form = await loadFormByUuid(String(request.params?.uuid ?? request.param?.('uuid') ?? ''), siteId)
+  const form = await loadFormByUuid(String(request.params?.uuid ?? request.getParam?.('uuid') ?? ''), siteId)
   if (!form || form.status === 'draft')
     return response.notFound('Form not found')
 
@@ -69,41 +69,67 @@ route.post('/api/forms/{uuid}/uploads', async (request: any) => {
   if (!field)
     return response.json({ message: 'Unknown upload field.' }, { status: 422 })
 
-  const file = request.file?.('file')
+  const file = request.file?.('file') as (File & { slice?: File['slice'] }) | null | undefined
   if (!file)
     return response.json({ message: `${field.label} is required.` }, { status: 422 })
 
   const limits = resolveUploadLimits(field)
-  const rejection = checkUpload(field, { name: file.name, size: file.size }, limits)
+  let leadingBytes: Uint8Array | undefined
+  if (typeof file.slice === 'function') {
+    try {
+      leadingBytes = new Uint8Array(await file.slice(0, 32).arrayBuffer())
+    }
+    catch {
+      leadingBytes = undefined
+    }
+  }
+  const rejection = checkUpload(field, { name: file.name, size: file.size, bytes: leadingBytes }, limits)
   if (rejection)
     return response.json({ message: rejection.message }, { status: rejection.status })
 
   const { Storage } = await import('@stacksjs/storage')
-  const stored = await Storage.put(file, {
-    ...(limits.disk ? { disk: limits.disk } : {}),
-    dir: formUploadPrefix(form),
-  })
+  let stored: { path: string }
+  try {
+    // Storage.put scans the bytes before writing (stacksjs/stacks#3328).
+    stored = await Storage.put(file, {
+      ...(limits.disk ? { disk: limits.disk } : {}),
+      dir: formUploadPrefix(form),
+    })
+  }
+  catch (error) {
+    // A neutral answer for an anonymous visitor: the signature is logged by
+    // the scanner, never echoed. Nothing was stored.
+    const refusal = malwareUploadRefusal(error, field)
+    if (refusal)
+      return response.json({ message: refusal.message }, { status: refusal.status })
+    throw error
+  }
 
   return response.json({ path: stored.path }, { status: 201 })
 }).rateLimit(20, 'minute')
 
-route.post('/api/forms/{uuid}/submissions', async (request: any) => {
+route.post('/api/forms/{uuid}/submissions', async (request) => {
   const { dispatchSubmissionNotifications, loadFormByUuid, submissionIdentity, submitForm } = await import('@stacksjs/forms')
 
   const siteId = await siteIdForRequest(request)
   if (siteId === undefined)
     return response.notFound('Form not found')
-  const form = await loadFormByUuid(String(request.params?.uuid ?? request.param?.('uuid') ?? ''), siteId)
+  const form = await loadFormByUuid(String(request.params?.uuid ?? request.getParam?.('uuid') ?? ''), siteId)
   if (!form)
     return response.notFound('Form not found')
 
   const body = (typeof request.all === 'function' ? request.all() : request.body) ?? {}
   const { _hp, _renderedMs, ...payload } = body as Record<string, unknown>
 
+  const renderedAtMs = typeof _renderedMs === 'number'
+    ? _renderedMs
+    : (typeof _renderedMs === 'string' && /^\d+$/.test(_renderedMs.trim()) ? Number(_renderedMs.trim()) : undefined)
+
+  const ipValue = typeof request.ip === 'function' ? request.ip() : undefined
   const result = await submitForm(form, payload, {
-    ip: typeof request.ip === 'function' ? request.ip() : request.ip,
+    ip: ipValue,
     honeypot: typeof _hp === 'string' ? _hp : undefined,
-    renderedAtMs: typeof _renderedMs === 'number' ? _renderedMs : undefined,
+    renderedAtMs,
   })
 
   if (!result.ok) {
@@ -132,3 +158,8 @@ route.post('/api/forms/{uuid}/submissions', async (request: any) => {
     redirect: result.redirect,
   }, { status: 201 })
 }).rateLimit(10, 'minute')
+
+// Multi-step form wizard save-and-resume draft endpoints (`@stacksjs/forms`).
+route.post('/api/forms/{uuid}/drafts', 'Actions/Forms/FormDraftSaveAction').rateLimit(30, 'minute')
+route.get('/api/forms/{uuid}/drafts/{token}', 'Actions/Forms/FormDraftResumeAction').rateLimit(30, 'minute')
+route.post('/api/forms/{uuid}/drafts/resume', 'Actions/Forms/FormDraftResumeAction').rateLimit(30, 'minute')

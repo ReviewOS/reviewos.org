@@ -1,16 +1,42 @@
+@import('../UI/Button', '../UI/Textarea')
 <script client>
 import { fetchDeployScript, updateDeployScript } from '../../../../functions/deployments'
 import { pushToast } from '../../../../functions/toasts'
 
 const content = state('')
 const savedContent = state('')
+const scriptRevision = state('')
 const filePath = state('cloud/deploy-script.ts')
 const exists = state(false)
 const isLoading = state(true)
 const isSaving = state(false)
 const loadError = state('')
+const confirmSaveOpen = state(false)
+const confirmReloadOpen = state(false)
 const isDirty = derived(() => content() !== savedContent())
 const contentError = derived(() => isDirty() && !content().trim() ? 'Deploy script content is required.' : '')
+
+function requestReload(): void {
+  if (isSaving())
+    return
+  if (isDirty()) {
+    confirmReloadOpen.set(true)
+    return
+  }
+  void loadScript()
+}
+
+async function confirmReload(): Promise<void> {
+  confirmReloadOpen.set(false)
+  await loadScript()
+}
+
+useEventListener('beforeunload', (event: BeforeUnloadEvent) => {
+  if (isDirty()) {
+    event.preventDefault()
+    event.returnValue = ''
+  }
+})
 
 async function loadScript(): Promise<void> {
   isLoading.set(true)
@@ -19,6 +45,7 @@ async function loadScript(): Promise<void> {
     const script = await fetchDeployScript()
     content.set(script.content)
     savedContent.set(script.content)
+    scriptRevision.set(script.revision || '')
     filePath.set(script.path)
     exists.set(script.exists)
   }
@@ -30,19 +57,29 @@ async function loadScript(): Promise<void> {
   }
 }
 
+function requestSave(): void {
+  if (!isDirty() || !content().trim() || isSaving())
+    return
+  confirmSaveOpen.set(true)
+}
+
 async function saveScript(): Promise<void> {
   if (!isDirty() || !content().trim() || isSaving())
     return
 
   isSaving.set(true)
   try {
-    const result = await updateDeployScript(content())
+    const result = await updateDeployScript(content(), scriptRevision() || undefined)
     savedContent.set(content())
+    if (result.revision)
+      scriptRevision.set(result.revision)
     filePath.set(result.path)
     exists.set(true)
+    confirmSaveOpen.set(false)
     pushToast('success', 'Deploy script saved', { detail: result.path })
   }
   catch (error) {
+    confirmSaveOpen.set(false)
     pushToast('error', 'Could not save deploy script', {
       detail: error instanceof Error ? error.message : String(error),
     })
@@ -57,7 +94,7 @@ onMount(() => {
 })
 </script>
 
-<section class="flex flex-col min-h-[32rem] bg-white dark:bg-neutral-800 border border-gray-200 rounded-xl dark:border-neutral-700">
+<section data-dashboard-card="default" class="flex flex-col min-h-[32rem] bg-white dark:bg-neutral-800 border border-gray-200 rounded-xl dark:border-neutral-700">
   <header class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between px-5 py-4 border-b border-gray-200 dark:border-neutral-700">
     <div>
       <div class="flex gap-2 items-center">
@@ -70,19 +107,17 @@ onMount(() => {
       </p>
     </div>
     <div class="flex gap-2 items-center">
-      <Button variant="secondary" :loading="isLoading()" :disabled="isSaving()" @click="loadScript">
+      <Button variant="secondary" :loading="isLoading()" :disabled="isSaving()" @click="requestReload">
         <span :if="!isLoading()" aria-hidden="true" class="h-4 w-4 i-hugeicons-refresh"></span>
         Reload
       </Button>
-      <Button :loading="isSaving()" :disabled="isLoading() || !isDirty()" @click="saveScript">
+      <Button :loading="isSaving()" :disabled="isLoading() || !isDirty() || !content().trim()" @click="requestSave">
         Save script
       </Button>
     </div>
   </header>
 
-  <div :if="loadError()" role="alert" class="m-5 p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">
-    {{ loadError() }}
-  </div>
+  <div :if="loadError()" class="m-5"><ErrorBanner :message="loadError()" @retry="loadScript" /></div>
 
   <div :if="!loadError()" class="flex-1 p-5">
     <Textarea
@@ -101,4 +136,26 @@ onMount(() => {
       This file does not exist yet. Saving creates it.
     </p>
   </div>
+
+  <ConfirmDialog
+    :isOpen="confirmSaveOpen()"
+    variant="warning"
+    title="Save deploy script?"
+    :description="'Overwrite ' + filePath() + ' on disk. Future deployments will execute this script.'"
+    confirmLabel="Save script"
+    :busy="isSaving()"
+    @close="!isSaving() && confirmSaveOpen.set(false)"
+    @confirm="saveScript"
+  />
+
+  <ConfirmDialog
+    :isOpen="confirmReloadOpen()"
+    variant="warning"
+    title="Discard unsaved changes?"
+    :description="'Reloading ' + filePath() + ' from disk will overwrite your unsaved edits.'"
+    confirmLabel="Discard and reload"
+    :busy="isLoading()"
+    @close="!isLoading() && confirmReloadOpen.set(false)"
+    @confirm="confirmReload"
+  />
 </section>

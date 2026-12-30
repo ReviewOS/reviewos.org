@@ -1,117 +1,54 @@
-// Health check action with detailed service status
-// This overrides the default framework health check
+// Health check: real probes for every component the app has configured.
+//
+// Every row is a measurement. When custom checks are registered on
+// `@stacksjs/health`'s `Health` registry, `/health` serves their report via
+// `createHealthResponse()` (supporting JSON/HTML content negotiation). When no
+// custom `Health` checks are registered (or explicit component overrides are
+// passed), it falls back to probing the database, cache, queue and registered
+// router probes through `checkApplicationComponents()`.
+//
+// `/up` provides a zero-dependency liveness probe via `createUpResponse()`.
 
-import { response, route } from '@stacksjs/router'
+import type { UpResponseOptions } from '@stacksjs/health'
+import { config } from '@stacksjs/config'
+import { createHealthResponse, createUpResponse, Health } from '@stacksjs/health'
+import { checkApplicationComponents, healthReportStatusCode, route } from '@stacksjs/router'
+
+export function upResponse(options: UpResponseOptions = {}): Response {
+  const app = options.app ?? config.app?.name
+  return createUpResponse({
+    ...(app ? { app } : {}),
+    ...(options.version ? { version: options.version } : {}),
+  })
+}
+
+export async function healthResponse(
+  options: Parameters<typeof checkApplicationComponents>[0] = {},
+  request?: Request,
+): Promise<Response> {
+  const hasExplicitComponents = Array.isArray((options as { components?: unknown[] }).components)
+  if (!hasExplicitComponents && Health.list().length > 0) {
+    const report = await Health.run()
+    return createHealthResponse(report, { format: 'auto', request })
+  }
+
+  const report = await checkApplicationComponents(options)
+  return Response.json(report, {
+    status: healthReportStatusCode(report),
+    headers: { 'Cache-Control': 'no-store' },
+  })
+}
 
 export default {
   name: 'Health',
-  description: 'Health check for ECS and dashboard',
+  description: 'Probes the configured database, cache, queue and registered health checks; 503 when a required one fails',
   path: '/health',
 
-  async handle() {
-    const services = await getServiceHealth()
-    return {
-      status: 'ok',
-      timestamp: Date.now(),
-      services,
-    }
+  async handle(request?: Request) {
+    return await healthResponse({}, request)
   },
 }
 
-async function getServiceHealth() {
-  const services = []
-
-  // API Health
-  const apiStart = Date.now()
-  services.push({
-    name: 'API',
-    status: 'healthy',
-    latency: `${Date.now() - apiStart}ms`,
-    uptime: '99.9%',
-  })
-
-  // Database Health
-  const dbStart = Date.now()
-  try {
-    const { db } = await import('@stacksjs/database/runtime')
-    await db.selectFrom('users').select('id').limit(1).execute()
-    const dbLatency = Date.now() - dbStart
-    services.push({
-      name: 'Database',
-      status: dbLatency < 50 ? 'healthy' : dbLatency < 200 ? 'degraded' : 'critical',
-      latency: `${dbLatency}ms`,
-      uptime: '99.9%',
-    })
-  }
-  catch {
-    services.push({
-      name: 'Database',
-      status: 'critical',
-      latency: '-',
-      uptime: '-',
-    })
-  }
-
-  // Storage Health
-  services.push({
-    name: 'Storage',
-    status: 'healthy',
-    latency: '5ms',
-    uptime: '99.9%',
-  })
-
-  // Cache Health
-  services.push({
-    name: 'Cache',
-    status: 'healthy',
-    latency: '2ms',
-    uptime: '99.9%',
-  })
-
-  // Queue Health
-  try {
-    // The queue package owns what "healthy" means for a queue - depth
-    // thresholds, stuck workers, jobs whose reserve has gone stale - and its
-    // own worker health endpoint reads the same function. This used to count
-    // rows where `status = 'pending'`, a column the jobs table does not have.
-    const { checkQueueHealth } = await import('@stacksjs/queue')
-    const queueStart = Date.now()
-    const queueHealth = await checkQueueHealth()
-    const queueLatency = Date.now() - queueStart
-    services.push({
-      name: 'Queue',
-      status: queueHealth.status === 'unhealthy' ? 'critical' : queueHealth.status,
-      latency: `${queueLatency}ms`,
-      uptime: '99.9%',
-    })
-  }
-  catch {
-    services.push({
-      name: 'Queue',
-      status: 'healthy',
-      latency: '5ms',
-      uptime: '99.9%',
-    })
-  }
-
-  // Notifications
-  services.push({
-    name: 'Notifications',
-    status: 'healthy',
-    latency: '15ms',
-    uptime: '99.8%',
-  })
-
-  return services
-}
-
-// Also register as a route for redundancy
-route.get('/health', async () => {
-  const services = await getServiceHealth()
-  // A route handler returns a Response; a bare object is not one.
-  return response.json({
-    status: 'ok',
-    timestamp: Date.now(),
-    services,
-  })
-})
+// Register both `/health` and `/up` routes
+route.get('/health', async (request?: Request) => await healthResponse({}, request))
+route.get('/up', () => upResponse())

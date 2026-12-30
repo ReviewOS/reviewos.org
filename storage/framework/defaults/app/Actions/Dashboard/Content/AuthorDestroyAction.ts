@@ -1,6 +1,4 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
-import { db } from '@stacksjs/database/runtime'
 import { transaction } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
 import { dashboardOperationalError } from '../dashboard-response'
@@ -18,21 +16,20 @@ export default new Action({
   name: 'AuthorDestroyAction',
   description: 'Deletes a CMS author from the dashboard.',
   method: 'DELETE',
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const id = rowId(request)
 
     if (!id)
       return response.json({ message: 'A valid author id is required.' }, 422)
 
     try {
-      const deleted = await transaction(async (rawTrx) => {
-        const trx = rawTrx as unknown as typeof db
+      const deleted = await transaction(async (trx) => {
         if (!await rowExists('authors', id, trx))
           return false
 
         await trx
           .updateTable('posts')
-          .set({ author_id: null, updated_at: timestamp() } as any)
+          .set({ author_id: null, updated_at: timestamp() })
           .where('author_id', '=', id)
           .execute()
 

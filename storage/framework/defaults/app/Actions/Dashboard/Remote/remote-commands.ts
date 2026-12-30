@@ -173,6 +173,8 @@ export function sshTerminalArgv(host: RemoteHost, knownHostsPath: string): strin
 }
 
 function sshConnectionArgv(host: RemoteHost, knownHostsPath: string): string[] {
+  assertSafeSshPart(host.user, 'user', { forbidAt: true })
+  assertSafeSshPart(host.host, 'host', { forbidAt: true })
   const argv = [
     'ssh',
     '-o', 'StrictHostKeyChecking=yes',
@@ -181,13 +183,24 @@ function sshConnectionArgv(host: RemoteHost, knownHostsPath: string): string[] {
     '-o', 'ConnectTimeout=10',
   ]
 
-  if (host.port !== undefined)
+  if (host.port !== undefined) {
+    if (!Number.isSafeInteger(host.port) || host.port < 1 || host.port > 65_535)
+      throw new RemoteCommandError('Configured host port must be an integer between 1 and 65535.', 422)
     argv.push('-p', String(host.port))
-  if (host.identityFile)
+  }
+  if (host.identityFile) {
+    if (host.identityFile.startsWith('-') || /[\u0000-\u001f\u007f]/.test(host.identityFile))
+      throw new RemoteCommandError('Configured host identityFile is invalid.', 422)
     argv.push('-i', host.identityFile, '-o', 'IdentitiesOnly=yes')
+  }
 
   argv.push(`${host.user}@${host.host}`)
   return argv
+}
+
+function assertSafeSshPart(value: string, label: string, options: { forbidAt?: boolean } = {}): void {
+  if (!value || value.startsWith('-') || /[\s\u0000-\u001f\u007f]/.test(value) || (options.forbidAt && value.includes('@')))
+    throw new RemoteCommandError(`Configured host ${label} is invalid.`, 422)
 }
 
 /** The host with this key, or a 404. Hosts never come from the request itself. */
@@ -198,6 +211,8 @@ export function resolveHost(hosts: readonly RemoteHost[], key: unknown): RemoteH
   const host = hosts.find(entry => entry.key === key)
   if (!host)
     throw new RemoteCommandError(`No configured host named "${key}".`, 404)
+  assertSafeSshPart(host.user, 'user')
+  assertSafeSshPart(host.host, 'hostname')
 
   // Refused rather than trusted on first contact. A host declared without its
   // fingerprint is a configuration mistake, and the failure mode of guessing is

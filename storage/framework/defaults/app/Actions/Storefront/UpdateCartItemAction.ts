@@ -1,7 +1,8 @@
 import { Action } from '@stacksjs/actions/runtime'
-import { db } from '@stacksjs/database/runtime'
+import { db, lockRow } from '@stacksjs/database/runtime'
 import { refuse, response } from '@stacksjs/router'
 import { readCartCookie } from '../../Storefront/CartCookie'
+import { cartInteger, refreshCartTotals } from '../../Storefront/CartItems'
 
 const CART_COOKIE = 'stacks_cart'
 
@@ -20,11 +21,15 @@ export default new Action({
   method: 'POST',
   // A changed quantity shows on the page itself. A line that disappears
   // needs saying.
-  notice: (_result: unknown, request: any) => Number(request.get('quantity') ?? 1) === 0 ? 'Removed from your cart.' : '',
+  notice: (_result: unknown, request: RequestInstance) => Number(request.get('quantity') ?? 1) === 0 ? 'Removed from your cart.' : '',
 
-  async handle(request: any) {
-    const itemId = Number(request.get('item_id') ?? 0)
-    const quantity = Math.max(0, Math.min(99, Number(request.get('quantity') ?? 1)))
+  async handle(request) {
+    const itemId = cartInteger(request.get('item_id'))
+    const quantity = cartInteger(request.get('quantity'))
+    if (!itemId)
+      return refuse('Invalid cart item.', { field: 'item_id' })
+    if (quantity == null || quantity > 99)
+      return refuse('Enter a whole quantity from 0 to 99.', { field: 'quantity' })
 
     // HMAC-verified cookie. Tampered tokens look like "no cookie" so
     // an attacker can't probe for the existence of arbitrary carts.
@@ -32,54 +37,39 @@ export default new Action({
     if (!token)
       return refuse('Your cart is empty.', { status: 400 })
 
-    const cart = await (db as any)
-      .selectFrom('carts')
-      .where('session_token', '=', token)
-      .selectAll()
-      .executeTakeFirst()
+    return db.transaction(async (tx) => {
+      // Take the same lock as AddToCartAction through the totals update.
+      const cart = await lockRow(tx, 'carts', { session_token: token, status: 'active' })
 
-    if (!cart)
-      return refuse('Your cart is empty.', { status: 404 })
+      if (!cart)
+        return refuse('Your cart is empty.', { status: 404 })
 
-    const item = await (db as any)
-      .selectFrom('cart_items')
-      .where('id', '=', itemId)
-      .where('cart_id', '=', cart.id)
-      .selectAll()
-      .executeTakeFirst()
+      const item = await tx
+        .selectFrom('cart_items')
+        .where('id', '=', itemId)
+        .where('cart_id', '=', cart.id)
+        .selectAll()
+        .executeTakeFirst()
 
-    if (!item)
-      return refuse('That item is no longer in your cart.', { status: 404 })
+      if (!item)
+        return refuse('That item is no longer in your cart.', { status: 404 })
 
-    if (quantity === 0) {
-      await (db as any).deleteFrom('cart_items').where('id', '=', item.id).execute()
-    }
-    else {
-      await (db as any)
-        .updateTable('cart_items')
-        .set({
-          quantity,
-          total_price: quantity * Number(item.unit_price),
-        })
-        .where('id', '=', item.id)
-        .execute()
-    }
+      if (quantity === 0) {
+        await tx.deleteFrom('cart_items').where('id', '=', item.id).execute()
+      }
+      else {
+        await tx
+          .updateTable('cart_items')
+          .set({
+            quantity,
+            total_price: quantity * Number(item.unit_price),
+          })
+          .where('id', '=', item.id)
+          .execute()
+      }
 
-    const items = await (db as any)
-      .selectFrom('cart_items')
-      .where('cart_id', '=', cart.id)
-      .selectAll()
-      .execute()
-
-    const totalItems = items.reduce((s: number, i: any) => s + Number(i.quantity), 0)
-    const subtotal = items.reduce((s: number, i: any) => s + Number(i.total_price || 0), 0)
-
-    await (db as any)
-      .updateTable('carts')
-      .set({ total_items: totalItems, subtotal, total: subtotal })
-      .where('id', '=', cart.id)
-      .execute()
-
-    return response.json({ ok: true, total_items: totalItems, subtotal })
+      const totals = await refreshCartTotals(tx, cart.id)
+      return response.json({ ok: true, ...totals })
+    })
   },
 })

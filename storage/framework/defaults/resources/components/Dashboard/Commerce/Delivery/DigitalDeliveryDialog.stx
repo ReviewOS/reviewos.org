@@ -1,3 +1,4 @@
+@import('../../UI/Button', '../../UI/Select', '../../UI/Textarea')
 <script client>
 type DigitalDeliveryStatus = 'active' | 'inactive'
 
@@ -47,6 +48,8 @@ effect(() => {
 })
 
 function submit(): void {
+  if (busy())
+    return
   const parsedDownloadLimit = downloadLimit() === '' ? null : Number(downloadLimit())
   const parsedExpiryDays = Number(expiryDays())
 
@@ -84,10 +87,11 @@ function submit(): void {
   :title="mode() === 'edit' ? 'Edit digital delivery' : 'Add digital delivery'"
   description="Configure access, expiry, download limits, and fulfillment behavior."
   size="lg"
+  :closable="!busy()"
   @close="emit('close')"
 >
     <form id="digital-delivery-form" @submit.prevent="submit()">
-        <div :if="error()" class="mb-5 p-3 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ error() }}</div>
+        <div :if="error()" role="alert" class="mb-5 p-3 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ error() }}</div>
 
         <div class="space-y-4">
           <div>

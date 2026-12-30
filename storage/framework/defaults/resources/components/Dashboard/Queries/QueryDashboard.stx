@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Card', '../UI/Pagination', '../UI/Select', '../UI/ErrorBanner')
 <script client>
 import type { DashboardQueryCounts, DashboardQueryFilters, DashboardQueryLog, DashboardQueryResponse } from '../../../../functions/queries'
 import { useServerList } from '../../../../functions/dashboard-list'
@@ -35,6 +36,7 @@ const {
   records: queries,
   page: currentPage,
   perPage: itemsPerPage,
+  search,
   loading,
   loadError,
   load,
@@ -44,6 +46,7 @@ const {
     const result = await fetchDashboardQueries(query)
     return { ...result, records: result.queries }
   },
+  searchParam: 'search',
   filters: () => ({
     range: range(),
     // The slow page lists slow queries whatever the status select last held.
@@ -69,11 +72,23 @@ const pageTitle = derived(() => mode() === 'slow' ? 'Slow Queries' : mode() === 
 const pageDescription = derived(() => mode() === 'slow'
   ? 'Identify database work that exceeded the configured slow-query threshold.'
   : mode() === 'history'
-    ? 'Review database work recorded by the native query logger.'
-    : 'Inspect query volume and latency recorded by the native database logger.')
+    ? 'Queries your application has run.'
+    : 'How many queries your application runs, and how fast.')
 const emptyTitle = derived(() => mode() === 'slow' ? 'No slow queries in this range' : 'No query logs in this range')
+const hasActiveFilters = derived(() => Boolean(search().trim()) || connection() !== 'all' || type() !== 'all' || (mode() !== 'slow' && status() !== 'all'))
 const connections = derived(() => data().connections)
+const connectionOptions = derived(() => [
+  { value: 'all', label: 'All connections' },
+  ...connections().map(item => ({ value: item, label: item })),
+])
 const averageDuration = derived(() => `${counts().averageDuration.toFixed(2)} ms`)
+
+function clearFilters(): void {
+  search.set('')
+  connection.set('all')
+  type.set('all')
+  status.set('all')
+}
 
 function setRange(value: QueryRange): void {
   range.set(value)
@@ -129,7 +144,7 @@ onMount(() => {
 </script>
 
 <div class="flex flex-col gap-6">
-  <header class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+  <header data-dashboard-page-heading class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
     <div>
       <h1 class="font-bold text-2xl text-neutral-900 tracking-tight dark:text-white">{{ pageTitle() }}</h1>
       <p class="mt-1 text-neutral-500 text-sm dark:text-neutral-400">{{ pageDescription() }}</p>
@@ -141,7 +156,7 @@ onMount(() => {
         <button type="button" :aria-pressed="String(range() === 'week')" :class="'px-3 py-1.5 font-medium text-sm rounded-md ' + (range() === 'week' ? 'text-neutral-900 dark:text-white bg-white dark:bg-neutral-700 shadow-sm' : 'text-neutral-500 dark:text-neutral-400')" @click="setRange('week')">Week</button>
       </div>
       <Button variant="secondary" :loading="loading()" @click="loadQueries">
-        <span :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>
+        <span :if="!loading()" aria-hidden="true" class="h-4 w-4 i-hugeicons-refresh"></span>
         Refresh
       </Button>
     </div>
@@ -151,10 +166,10 @@ onMount(() => {
     <StatsCard title="Queries" icon="i-hugeicons-database-02" iconBg="primary">
       <template #value>{{ total() }}</template>
     </StatsCard>
-    <StatsCard title="Reads" icon="i-hugeicons-search-01" iconBg="info">
+    <StatsCard title="Reads" icon="i-hugeicons-search-01" iconBg="primary">
       <template #value>{{ counts().reads }}</template>
     </StatsCard>
-    <StatsCard title="Writes" icon="i-hugeicons-pencil-edit-02" iconBg="success">
+    <StatsCard title="Writes" icon="i-hugeicons-pencil-edit-02" iconBg="primary">
       <template #value>{{ counts().writes }}</template>
     </StatsCard>
     <StatsCard title="Slow" icon="i-hugeicons-time-02" iconBg="warning">
@@ -175,20 +190,24 @@ onMount(() => {
           <h2 class="font-semibold text-base text-neutral-900 dark:text-white">Recent queries</h2>
           <p class="mt-1 text-neutral-500 text-xs dark:text-neutral-400">Slow threshold: {{ data().slowThreshold }} ms</p>
         </div>
-        <div class="flex gap-2 items-center">
-          <Select v-model:value="connection" id="query-connection" ariaLabel="Connection" placeholder="" :options="[{ value: 'all', label: 'All connections' }, ...connections().map(item => ({ value: item, label: item }))]" />
+        <div class="flex flex-wrap gap-2 items-center">
+          <div class="w-full sm:w-56">
+            <SearchFilter v-model:searchValue="search" placeholder="Filter SQL..." ariaLabel="Filter SQL queries" />
+          </div>
+          <Select v-model:value="connection" id="query-connection" ariaLabel="Connection" placeholder="" :options="connectionOptions()" />
           <Select v-model:value="type" id="query-type" ariaLabel="Query type" placeholder="" :options="[{ value: 'all', label: 'All types' }, { value: 'SELECT', label: 'SELECT' }, { value: 'INSERT', label: 'INSERT' }, { value: 'UPDATE', label: 'UPDATE' }, { value: 'DELETE', label: 'DELETE' }, { value: 'OTHER', label: 'OTHER' }]" />
           <Select :if="mode() !== 'slow'" v-model:value="status" id="query-status" ariaLabel="Query status" placeholder="" :options="[{ value: 'all', label: 'All statuses' }, { value: 'completed', label: 'Completed' }, { value: 'slow', label: 'Slow' }, { value: 'failed', label: 'Failed' }]" />
         </div>
       </div>
     </template>
 
-    <div :if="loading()" aria-live="polite" class="p-10 text-center text-neutral-500 text-sm dark:text-neutral-400">Loading query logs</div>
-    <div :if="loadError() && !loading()" role="alert" class="p-10 text-center text-red-600 text-sm dark:text-red-300">{{ loadError() }}</div>
+    <div :if="loading()"><SkeletonTable label="Loading query logs" :framed="false" :rows="6" :columns="6" /></div>
+    <div :if="loadError() && !loading()" class="p-5"><ErrorBanner :message="loadError()" :loading="loading()" @retry="load" /></div>
     <div :if="!loading() && !loadError() && queries().length === 0" class="p-10 text-center">
-      <span class="block mb-3 mx-auto h-8 w-8 text-neutral-400 i-hugeicons-database-02"></span>
-      <p class="font-medium text-neutral-900 dark:text-white">{{ emptyTitle() }}</p>
-      <p class="mt-1 text-neutral-500 text-sm dark:text-neutral-400">{{ data().enabled ? (mode() === 'slow' ? 'Queries appear here after they exceed the configured threshold.' : 'Queries will appear as the application executes them.') : 'Enable database.queryLogging in config/database.ts to record queries.' }}</p>
+      <span aria-hidden="true" class="block mb-3 mx-auto h-8 w-8 text-neutral-400 i-hugeicons-database-02"></span>
+      <p class="font-medium text-neutral-900 dark:text-white">{{ hasActiveFilters() ? 'No matching queries in this range' : emptyTitle() }}</p>
+      <p class="mt-1 text-neutral-500 text-sm dark:text-neutral-400">{{ hasActiveFilters() ? 'Try clearing or adjusting the search, connection, type, or status filters.' : (data().enabled ? (mode() === 'slow' ? 'Queries appear here after they exceed the configured threshold.' : 'Queries will appear as the application executes them.') : 'Enable database.queryLogging in config/database.ts to record queries.') }}</p>
+      <Button :if="hasActiveFilters()" variant="secondary" size="sm" class="mt-4" @click="clearFilters">Clear filters</Button>
     </div>
 
     <div :if="!loading() && !loadError() && queries().length > 0" class="overflow-x-auto">
@@ -199,7 +218,7 @@ onMount(() => {
             <th scope="col" class="px-4 py-3 font-semibold text-left text-neutral-500 text-xs tracking-wider uppercase dark:text-neutral-400">Connection</th>
             <th scope="col" class="px-4 py-3 font-semibold text-neutral-500 text-right text-xs tracking-wider uppercase dark:text-neutral-400">Duration</th>
             <th scope="col" class="px-4 py-3 font-semibold text-left text-neutral-500 text-xs tracking-wider uppercase dark:text-neutral-400">Status</th>
-            <th scope="col" class="px-4 py-3 font-semibold text-neutral-500 text-right text-xs tracking-wider uppercase dark:text-neutral-400">Executed</th>
+            <th scope="col" class="px-4 py-3 font-semibold text-left text-neutral-500 text-xs tracking-wider uppercase dark:text-neutral-400">Executed</th>
             <th scope="col" class="pr-5 py-3"><span class="sr-only">Details</span></th>
           </tr>
         </thead>
@@ -207,8 +226,8 @@ onMount(() => {
           <tr :for="query in queries">
             <td class="pl-5 pr-4 py-3.5 max-w-2xl">
               <div class="flex gap-2 items-start">
-                <span :class="'inline-flex flex-none items-center px-2 py-0.5 font-semibold text-[10px] rounded ' + typeClass(query.type)">{{ query.type }}</span>
-                <code class="block break-all font-mono text-neutral-800 text-xs dark:text-neutral-200">{{ formatQuery(query.query) }}</code>
+                <span :class="'inline-flex flex-none items-center px-2 py-0.5 font-semibold text-[11px] rounded ' + typeClass(query.type)">{{ query.type }}</span>
+                <code class="block break-words font-mono text-neutral-800 text-xs dark:text-neutral-200">{{ formatQuery(query.query) }}</code>
               </div>
             </td>
             <td class="px-4 py-3.5 text-neutral-500 text-sm dark:text-neutral-400">{{ query.connection }}</td>
@@ -216,10 +235,10 @@ onMount(() => {
             <td class="px-4 py-3.5">
               <span :class="'font-medium text-xs capitalize ' + statusClass(query.status)">{{ query.status }}</span>
             </td>
-            <td class="px-4 py-3.5 text-neutral-500 text-right text-xs whitespace-nowrap dark:text-neutral-400">{{ formatDate(query.executedAt) }}</td>
+            <td class="px-4 py-3.5 text-left text-neutral-500 text-xs whitespace-nowrap dark:text-neutral-400">{{ formatDate(query.executedAt) }}</td>
             <td class="pr-5 py-3.5 text-right">
-              <a :href="queryDetailsPath(query.id)" :aria-label="'View query ' + query.id" class="inline-flex p-1.5 text-neutral-500 dark:text-neutral-400 hover:text-blue-600 dark:hover:text-blue-400 rounded-md">
-                <span class="h-4 w-4 i-hugeicons-arrow-right-01"></span>
+              <a :href="queryDetailsPath(query.id)" data-stx-link :aria-label="'View query ' + query.id" class="inline-flex p-1.5 text-neutral-500 dark:text-neutral-400 hover:text-blue-600 dark:hover:text-blue-400 rounded-md">
+                <span aria-hidden="true" class="h-4 w-4 i-hugeicons-arrow-right-01"></span>
               </a>
             </td>
           </tr>

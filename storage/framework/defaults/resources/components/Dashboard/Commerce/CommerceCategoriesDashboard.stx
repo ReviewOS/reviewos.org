@@ -1,9 +1,11 @@
+@import('../UI/Button', '../UI/Select', '../UI/ErrorBanner')
 <script client>
 import type {
   CommerceCategoryRecord,
   CommerceCategorySummary,
 } from '../../../../app/Actions/Dashboard/Commerce/commerce-category-records'
 import { DashboardApiError, dashboardApi } from '../../../../functions/dashboard-api'
+import { escapeDashboardCsvCell, triggerCsvBlobDownload } from '../../../../functions/dashboard-browser-utils'
 import { pushToast } from '../../../../functions/toasts'
 
 interface CategoryIndexResponse {
@@ -77,14 +79,14 @@ function matchingLabel(): string {
 function metricCards(): Array<{ label: string, value: string, detail: string }> {
   const current = summary()
   return [
-    { label: 'Categories', value: String(current.total), detail: 'Persisted product categories' },
+    { label: 'Categories', value: String(current.total), detail: 'All categories' },
     { label: 'Active', value: String(current.active), detail: `${current.total - current.active} inactive` },
     { label: 'Root categories', value: String(current.roots), detail: 'Top-level navigation' },
     { label: 'Child categories', value: String(current.children), detail: 'Nested hierarchy entries' },
   ]
 }
 
-function exportHref(): string {
+function exportFiltered(): void {
   const rows = filteredRecords().map(record => [
     record.name,
     record.slug,
@@ -94,12 +96,11 @@ function exportHref(): string {
     String(record.displayOrder),
     record.imageUrl,
   ])
-  const escape = (value: string): string => `"${value.replaceAll('"', '""')}"`
-  const csv = [
+  const lines = [
     ['Name', 'Slug', 'Description', 'Status', 'Parent', 'Display order', 'Image URL'],
     ...rows,
-  ].map(row => row.map(escape).join(',')).join('\n')
-  return `data:text/csv;charset=utf-8,${encodeURIComponent(`\uFEFF${csv}`)}`
+  ].map(row => row.map(escapeDashboardCsvCell).join(','))
+  triggerCsvBlobDownload(lines, `product-categories-${new Date().toISOString().slice(0, 10)}.csv`)
 }
 
 /**
@@ -153,12 +154,14 @@ function closeDialog(): void {
 }
 
 async function saveCategory(payload: CategoryWritePayload): Promise<void> {
+  if (saving())
+    return
   const current = editingRecord()
   const editing = dialogMode() === 'edit' && current !== null
   saving.set(true)
   validationErrors.set({})
   try {
-    await dashboardApi(editing ? `/api/dashboard/commerce/categories/${current.id}` : '/api/dashboard/commerce/categories', {
+    await dashboardApi(editing ? `/api/dashboard/commerce/categories/${encodeURIComponent(String(current.id))}` : '/api/dashboard/commerce/categories', {
       method: editing ? 'PATCH' : 'POST',
       body: payload,
     })
@@ -198,11 +201,11 @@ function closeDelete(): void {
 
 async function deleteCategory(): Promise<void> {
   const current = deletingRecord()
-  if (!current)
+  if (!current || deleting())
     return
   deleting.set(true)
   try {
-    await dashboardApi(`/api/dashboard/commerce/categories/${current.id}`, { method: 'DELETE' })
+    await dashboardApi(`/api/dashboard/commerce/categories/${encodeURIComponent(String(current.id))}`, { method: 'DELETE' })
     deletingRecord.set(null)
     detailsRecord.set(null)
     pushToast('success', 'Category deleted', { detail: current.name })
@@ -224,15 +227,15 @@ onMount(() => {
 </script>
 
 <div class="flex flex-col gap-6">
-  <PageHeader title="Product Categories" description="Manage the native Category hierarchy, display order, and storefront availability.">
+  <PageHeader title="Product Categories" description="How products are grouped, in what order, and which groups shoppers see.">
   <div class="flex flex-wrap gap-2">
-    <Button variant="secondary" :loading="loading()" @click="loadCategories()"><span :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>Refresh</Button>
-    <Button tag="a" variant="secondary" :href="exportHref()" :download="'product-categories-' + new Date().toISOString().slice(0, 10) + '.csv'"><span class="h-4 w-4 i-hugeicons-download-04"></span>Export filtered</Button>
-    <Button @click="openAdd()"><span class="h-4 w-4 i-hugeicons-add-01"></span>Add category</Button>
+    <Button variant="secondary" :loading="loading()" @click="loadCategories()"><span aria-hidden="true" :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>Refresh</Button>
+    <Button variant="secondary" @click="exportFiltered()"><span aria-hidden="true" class="h-4 w-4 i-hugeicons-download-04"></span>Export filtered</Button>
+    <Button @click="openAdd()"><span aria-hidden="true" class="h-4 w-4 i-hugeicons-add-01"></span>Add category</Button>
   </div>
   </PageHeader>
 
-  <div :if="loadError()" class="p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ loadError() }}</div>
+  <ErrorBanner :message="loadError()" :loading="loading()" @retry="loadCategories()" />
 
   <MetricCards label="Product category metrics" columns="grid-cols-2 lg:grid-cols-4" :items="metricCards()" />
 

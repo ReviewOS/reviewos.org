@@ -1,4 +1,3 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { randomUUIDv7 } from 'bun'
 import { Action } from '@stacksjs/actions/runtime'
 import { orders } from '@stacksjs/commerce'
@@ -16,9 +15,12 @@ import {
 import { readPosProducts, readPosTaxRate } from './commerce-pos-catalog'
 import { normalizeCommerceCurrency } from './commerce-product-records'
 
-function field(record: any, ...names: string[]): unknown {
+function field(record: unknown, ...names: string[]): unknown {
+  if (!record || typeof record !== 'object')
+    return undefined
+  const rec = record as Record<string, unknown> & { get?: (name: string) => unknown }
   for (const name of names) {
-    const value = typeof record?.get === 'function' ? record.get(name) : record?.[name]
+    const value = typeof rec.get === 'function' ? rec.get(name) : rec[name]
     if (value !== null && value !== undefined)
       return value
   }
@@ -89,7 +91,7 @@ function receiptTimestamp(input: unknown, source: string, fieldName: string): st
   return date.toISOString()
 }
 
-async function existingReceipt(order: any) {
+async function existingReceipt(order: unknown) {
   const orderId = receiptId(field(order, 'id'), 'Order')
   const source = `Order ${orderId}`
   const itemRows = await OrderItem.where('order_id', orderId).get()
@@ -155,7 +157,7 @@ export default new Action({
   method: 'POST',
   apiResponse: true,
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const rawIdempotencyKey = request.get('idempotencyKey')
     const idempotencyKey = typeof rawIdempotencyKey === 'string' ? rawIdempotencyKey.trim() : ''
     if (idempotencyKey.length < 8 || idempotencyKey.length > 255)
@@ -204,12 +206,20 @@ export default new Action({
       return response.json({ message: 'Only recorded cash payments are available in this POS flow.' }, 422)
 
     const rawCustomerId = request.get('customerId')
-    const customerId = rawCustomerId === undefined || rawCustomerId === null || rawCustomerId === ''
-      ? 0
-      : typeof rawCustomerId === 'number'
-        ? rawCustomerId
-        : Number.NaN
-    if (customerId && (!Number.isInteger(customerId) || customerId <= 0))
+    const hasCustomer = rawCustomerId !== undefined && rawCustomerId !== null && rawCustomerId !== ''
+    let customerId = 0
+    if (hasCustomer) {
+      if (typeof rawCustomerId === 'number') {
+        customerId = rawCustomerId
+      }
+      else if (typeof rawCustomerId === 'string' && /^[1-9]\d*$/.test(rawCustomerId.trim())) {
+        customerId = Number(rawCustomerId.trim())
+      }
+      else {
+        customerId = Number.NaN
+      }
+    }
+    if (hasCustomer && (!Number.isSafeInteger(customerId) || customerId <= 0))
       return response.json({ message: 'Select a valid customer.' }, 422)
     let customer
     try {
@@ -284,7 +294,7 @@ export default new Action({
           tip_amount: 0,
           order_type: orderType,
           special_instructions: specialInstructions || null,
-        } as any,
+        } as never,
         items: sale.lines.map(line => ({
           productId: line.productId,
           quantity: line.quantity,
@@ -301,7 +311,7 @@ export default new Action({
           transaction_id: transactionId,
           payment_provider: 'pos',
           notes: specialInstructions || null,
-        } as any,
+        } as never,
         inventory: sale.lines.map(line => ({ id: line.productId, delta: -line.quantity })),
       })
     }
@@ -325,7 +335,7 @@ export default new Action({
       return response.json({ message }, status)
     }
 
-    const order = result.order as any
+    const order: unknown = result.order
     let persistedOrderId: number
     let persistedCreatedAt: string
     try {

@@ -1,16 +1,18 @@
 import { Action } from '@stacksjs/actions/runtime'
 import {
   consumeWebAuthnChallenge,
+  registrationCredentialFromJSON,
   setCurrentRegistrationOptions,
   verifyRegistrationResponse,
 } from '@stacksjs/auth'
-import { config } from '@stacksjs/config'
+import { relyingParty } from './passkey-config'
+import { hasFullAccountAccess } from './token-request'
 
 export default new Action({
   name: 'VerifyRegistrationAction',
   description: 'Verify the registration passkey',
   method: 'POST',
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const body = request.all()
 
     // Same identity rule as GenerateRegistrationAction: the account a
@@ -21,6 +23,8 @@ export default new Action({
 
     if (!user)
       return Response.json({ error: 'Unauthorized' }, { status: 401 })
+    if (!await hasFullAccountAccess(request))
+      return Response.json({ error: 'A scoped token cannot enroll passkeys.' }, { status: 403 })
 
     // Read + delete the server-stored registration challenge for this
     // user. The previous flow accepted `body.challenge` from the
@@ -34,26 +38,28 @@ export default new Action({
       )
     }
 
-    // Derive origin and rpID from app config instead of hardcoding localhost
-    const appUrl = config.app?.url || 'http://localhost:3333'
-    const expectedOrigin = appUrl.startsWith('http') ? appUrl : `https://${appUrl}`
-    const expectedRPID = new URL(expectedOrigin).hostname
+    const { origin } = relyingParty()
 
     try {
       // Positional, as the function is declared. Passing one options object
       // meant `credential.response` was undefined, the read threw, the catch
       // swallowed it and every registration came back `verified: false` -
       // passkey registration could never succeed through this action.
+      const attResp = body.attResp as Parameters<typeof registrationCredentialFromJSON>[0] | undefined
       const verification = await verifyRegistrationResponse(
-        body.attResp,
+        registrationCredentialFromJSON(attResp!),
         expectedChallenge,
-        expectedOrigin,
-        expectedRPID,
+        origin,
+        new URL(origin).hostname,
+        { requireUserVerification: true },
       )
 
-      await setCurrentRegistrationOptions({ id: Number(user.id), email: user.email }, verification)
+      if (!verification.verified)
+        return Response.json({ error: 'Registration verification failed' }, { status: 400 })
 
-      return verification
+      await setCurrentRegistrationOptions({ id: Number(user.id), email: user.email }, verification, attResp?.response?.transports)
+
+      return { verified: true }
     }
     catch (error) {
       console.error('Passkey verification failed:', error)

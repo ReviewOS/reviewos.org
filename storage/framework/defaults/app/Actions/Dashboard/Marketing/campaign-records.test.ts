@@ -72,3 +72,48 @@ describe('campaign records', () => {
     )).toBe('Email campaigns require an email list.')
   })
 })
+
+test('rejects list identifiers that would silently select a different audience through coercion', () => {
+  for (const emailListId of [true, [4], '0x10', '5e1', '9007199254740993']) {
+    const data = campaignWriteData({ name: 'Newsletter', type: 'email', subject: 'Updates', template: 'news', emailListId })
+    expect(validateCampaignWriteData(data)).toBe('Email campaigns require an email list.')
+  }
+})
+
+test('counts recipients after delivery updates and carries failed outcomes into the summary', () => {
+  const statuses = ['sent', 'delivered', 'bounced', 'complained', 'undelivered', 'failed']
+  const result = normalizeCampaigns(
+    [{ id: 4, status: 'sent' }], [], [],
+    statuses.map(status => ({ campaign_id: 4, status, count: 1 })),
+    [{ campaign_id: 4, count: 2 }], [],
+  )
+  expect(result.summary).toMatchObject({ recipients: 4, failedDeliveries: 4 })
+  expect(result.records[0]).toMatchObject({ sentCount: 4, openRate: 50 })
+})
+
+test('preserves recorded engagement without delivery rows and honors an empty live audience', () => {
+  const result = normalizeCampaigns(
+    [{ id: 4, email_list_id: 2, audience_size: 80, sent_count: 60, open_rate: 70, click_rate: 15 }],
+    [{ id: 2, name: 'Weekly' }], [], [], [], [],
+  )
+  expect(result.records[0]).toMatchObject({ audienceSize: 0, sentCount: 60, openRate: 70, clickRate: 15 })
+})
+
+test('rejects invalid currency codes before they can break marketing analytics', () => {
+  const data = campaignWriteData({ name: 'Launch', type: 'social', currency: 'U$' })
+  expect(validateCampaignWriteData(data)).toContain('three-letter currency')
+})
+
+test('an optional audience can be cleared deliberately but malformed updates are rejected', () => {
+  const assigned = { name: 'Launch', type: 'multi-channel', email_list_id: 7 }
+  expect(campaignWriteData(assigned).email_list_id).toBe(7)
+  for (const emailListId of [[7], false, 0, '7.5', '9e1']) {
+    const data = campaignWriteData({ ...assigned, emailListId })
+    expect(validateCampaignWriteData(data)).toContain('valid email list')
+  }
+  for (const emailListId of [null, '', '  ']) {
+    const data = campaignWriteData({ ...assigned, emailListId })
+    expect(data.email_list_id).toBeNull()
+    expect(validateCampaignWriteData(data)).toBe('')
+  }
+})

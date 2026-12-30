@@ -1,9 +1,8 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
-import { db } from '@stacksjs/database/runtime'
 import { transaction } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
 import { dashboardOperationalError } from '../dashboard-response'
+import { rowId } from './content-input'
 import { detachPostRelations } from './post-input'
 
 /**
@@ -16,15 +15,14 @@ export default new Action({
   name: 'PostDestroyAction',
   description: 'Deletes a CMS post from the dashboard.',
   method: 'DELETE',
-  async handle(request: RequestInstance) {
-    const id = Number(request.getParam('id'))
+  async handle(request) {
+    const id = rowId(request)
 
-    if (!Number.isInteger(id) || id <= 0)
+    if (!id)
       return response.json({ message: 'A valid post id is required.' }, 422)
 
     try {
-      const deleted = await transaction(async (rawTrx) => {
-        const trx = rawTrx as unknown as typeof db
+      const deleted = await transaction(async (trx) => {
         const post = await trx.selectFrom('posts').select(['id']).where('id', '=', id).executeTakeFirst()
 
         if (!post)

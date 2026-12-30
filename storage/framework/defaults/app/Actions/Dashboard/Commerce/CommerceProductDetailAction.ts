@@ -1,4 +1,3 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { config } from '@stacksjs/config'
 import { Product, ProductUnit, ProductVariant, Review } from '@stacksjs/orm'
@@ -20,7 +19,7 @@ export default new Action({
   method: 'GET',
   apiResponse: true,
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const id = Number(request.getParam('id'))
     if (!Number.isSafeInteger(id) || id <= 0)
       return response.notFound('Product not found')
@@ -35,9 +34,9 @@ export default new Action({
       // product in a later one failed its page (stacksjs/stacks#3218).
       const [options, variants, units, reviews] = await Promise.all([
         readProductOptions(),
-        ProductVariant.where('product_id', id).get(),
-        ProductUnit.where('product_id', id).get(),
-        Review.where('product_id', id).get(),
+        ProductVariant.where('product_id', id).limit(500).get(),
+        ProductUnit.where('product_id', id).limit(500).get(),
+        Review.where('product_id', id).orderByDesc('id').limit(500).get(),
       ])
       const categoryOptions = options.categories
       const manufacturerOptions = options.manufacturers

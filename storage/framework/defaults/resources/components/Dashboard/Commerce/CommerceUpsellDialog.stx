@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Textarea')
 <script client>
 import type { UpsellOfferRecord } from '../../../../app/Actions/Dashboard/Commerce/upsell-offer-records'
 import { minorToInput, moneyInputError, moneyInputStep, parseMoneyInput } from '@stacksjs/commerce/money'
@@ -107,8 +108,9 @@ function previewMessage(): string {
 }
 
 function submit(): void {
-  if (!valid())
+  if (busy() || !valid())
     return
+  const emptyValue = mode() === 'edit' ? null : undefined
   emit('submit', {
     name: offerName().trim(),
     headline: headlineText().trim(),
@@ -117,13 +119,13 @@ function submit(): void {
     discountPercent: Number(discountPercent()),
     minQuantity: Number(minQuantity()),
     defaultQuantity: Number(defaultQuantity()),
-    maxQuantity: whole(maxQuantity()),
+    maxQuantity: whole(maxQuantity()) ?? emptyValue,
     triggerProductIds: triggers().map(p => p.id),
-    minOrderTotal: parseMoneyInput(minOrderTotal(), currency(), { required: false }) ?? undefined,
+    minOrderTotal: parseMoneyInput(minOrderTotal(), currency(), { required: false }) ?? emptyValue,
     windowMinutes: Number(windowMinutes()),
     priority: whole(priority()) ?? 0,
-    startsAt: startsAt() || undefined,
-    endsAt: endsAt() || undefined,
+    startsAt: startsAt() || emptyValue,
+    endsAt: endsAt() || emptyValue,
     isActive: isActive(),
   })
 }
@@ -138,10 +140,11 @@ function errorMessages(): string[] {
   :title="mode() === 'edit' ? 'Edit post-purchase offer' : 'Add post-purchase offer'"
   description="Shown once on the order confirmation page. Accepting adds the items to the order just placed, charged to the same payment method."
   size="xl"
+  :closable="!busy()"
   @close="emit('close')"
 >
   <form id="upsell-form" class="flex flex-col gap-6" @submit.prevent="submit">
-    <ul :if="errorMessages().length > 0" class="p-3 space-y-1 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">
+    <ul :if="errorMessages().length > 0" role="alert" class="p-3 space-y-1 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">
       <li :for="text in errorMessages()" :key="text">{{ text }}</li>
     </ul>
 
@@ -150,7 +153,7 @@ function errorMessages(): string[] {
       <Input v-model:value="headlineText" label="Headline" placeholder="One-time offer" :maxLength="255" />
       <div class="sm:row-span-2"><Textarea v-model:value="messageText" label="Message" :rows="4" placeholder="Thank you for your purchase! Grab 5+ pairs and get 60% off." /></div>
       <div class="flex gap-3 items-start p-4 bg-gray-50 dark:bg-neutral-900/50 border border-gray-200 rounded-lg dark:border-neutral-700" aria-label="Preview">
-        <span class="flex-shrink-0 mt-0.5 h-5 w-5 text-gray-600 dark:text-neutral-300 i-hugeicons-gift"></span>
+        <span aria-hidden="true" class="flex-shrink-0 mt-0.5 h-5 w-5 text-gray-600 dark:text-neutral-300 i-hugeicons-gift"></span>
         <div class="min-w-0">
           <p class="font-semibold text-gray-900 text-sm dark:text-white">{{ previewHeadline() }}</p>
           <p class="mt-1 text-gray-600 text-sm dark:text-neutral-300">{{ previewMessage() }}</p>

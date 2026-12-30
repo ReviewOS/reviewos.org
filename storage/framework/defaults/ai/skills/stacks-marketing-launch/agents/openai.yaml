@@ -1,0 +1,5 @@
+interface:
+  display_name: "Stacks Marketing Launch"
+  short_description: "Plan a product launch, feature announcement, or release strategy."
+policy:
+  allow_implicit_invocation: false

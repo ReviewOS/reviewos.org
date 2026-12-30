@@ -1,5 +1,6 @@
 import type { StorageItemMetadata, StorageItemTask, StorageMetadataStore, StorageTaskKind, StorageTaskState } from './file-metadata'
 import { db, sqlDateTime } from '@stacksjs/database/runtime'
+import { raw } from 'bun-query-builder'
 import { isEmptyMetadata, isUnderPrefix, normalizeTags, repathUnderPrefix, STORAGE_ITEM_TYPE } from './file-metadata'
 
 /**
@@ -71,7 +72,7 @@ async function rowsUnder(disk: string, prefix: string): Promise<StorageItemRow[]
   // is a different folder that happens to share a spelling.
   const [exact, beneath] = await Promise.all([
     all(query => query.where('path', '=', prefix)),
-    all(query => query.where('path', 'like', `${escapeLike(prefix)}/%`)),
+    all(query => query.whereRaw(raw`path LIKE ${`${escapeLike(prefix)}/%`} ESCAPE '!'`)),
   ])
 
   return [...exact, ...beneath]
@@ -83,13 +84,12 @@ function scoped(disk: string) {
 }
 
 /**
- * Escape the wildcards `LIKE` would otherwise interpret.
- *
- * A path may legally contain `%` or `_`, and an unescaped `_` matches any
- * character - so a folder named `q_1` would sweep `q11` along with itself.
+ * Escape the wildcards `LIKE` would otherwise interpret using `!` as the
+ * explicit `ESCAPE '!'` character so `_` and `%` match literally on SQLite,
+ * PostgreSQL, and MySQL alike.
  */
 function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, character => `\\${character}`)
+  return value.replace(/[!%_]/g, character => `!${character}`)
 }
 
 async function tagsFor(ids: number[]): Promise<Map<number, string[]>> {
@@ -97,13 +97,17 @@ async function tagsFor(ids: number[]): Promise<Map<number, string[]>> {
   if (ids.length === 0)
     return byItem
 
-  const rows = await db
-    .selectFrom('taggable_models')
-    .innerJoin('tags', 'tags.id', '=', 'taggable_models.tag_id')
-    .select(['taggable_models.taggable_id as itemId', 'tags.name as name'])
-    .where('taggable_models.taggable_type', '=', STORAGE_ITEM_TYPE)
-    .where('taggable_models.taggable_id', 'in', ids)
-    .execute() as Array<{ itemId: number, name: string }>
+  const rows: Array<{ itemId: number, name: string }> = []
+  for (let i = 0; i < ids.length; i += 500) {
+    const chunk = await db
+      .selectFrom('taggable_models')
+      .innerJoin('tags', 'tags.id', '=', 'taggable_models.tag_id')
+      .select(['taggable_models.taggable_id as itemId', 'tags.name as name'])
+      .where('taggable_models.taggable_type', '=', STORAGE_ITEM_TYPE)
+      .where('taggable_models.taggable_id', 'in', ids.slice(i, i + 500))
+      .execute() as Array<{ itemId: number, name: string }>
+    rows.push(...chunk)
+  }
 
   for (const row of rows) {
     const existing = byItem.get(row.itemId)
@@ -187,7 +191,10 @@ interface StorageItemTaskRow {
 
 /** The `storage_item_tasks` rows for a subtree, same prefix rules as above. */
 async function taskRowsUnder(disk: string, prefix: string): Promise<StorageItemTaskRow[]> {
-  const scopedTasks = (): ReturnType<typeof db.selectFrom> =>
+  // Let the builder infer the concrete `storage_item_tasks` chain rather than
+  // annotating `ReturnType<typeof db.selectFrom>`, which instantiates over the
+  // entire augmented `ModelSchema` union and hits TS2589 in large apps (#3769).
+  const scopedTasks = () =>
     db.selectFrom('storage_item_tasks').selectAll().where('disk', '=', disk)
 
   const all = async (build: (q: ReturnType<typeof scopedTasks>) => ReturnType<typeof scopedTasks>): Promise<StorageItemTaskRow[]> =>
@@ -418,7 +425,9 @@ export const databaseMetadataStore: StorageMetadataStore = {
 
     await db
       .insertInto('storage_item_tasks')
-      .values({ disk, path, kind: task.kind, ...values, created_at: sqlDateTime(), uuid: crypto.randomUUID() })
+      // Consumer apps may lag on regenerating `database/types.d.ts` after a new
+      // task kind is added to `StorageItemTask`; cast isolates the framework write.
+      .values({ disk, path, kind: task.kind, ...values, created_at: sqlDateTime(), uuid: crypto.randomUUID() } as never)
       .execute()
   },
 }

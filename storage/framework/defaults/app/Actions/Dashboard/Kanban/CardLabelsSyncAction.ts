@@ -1,6 +1,7 @@
 import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { db, getDatabaseDialect, sqlHelpers } from '@stacksjs/database/runtime'
+import { decimalInput } from './kanban-input'
 import { kanbanActionError, kanbanError } from './kanban-response'
 
 interface SyncInput {
@@ -28,18 +29,20 @@ export default new Action({
   method: 'POST',
   apiResponse: true,
   async handle(request: RequestInstance<SyncInput>) {
-    const cardId = Number(request.getParam('id'))
-    if (!Number.isFinite(cardId) || cardId <= 0)
+    const cardId = decimalInput(request.getParam('id'))
+    if (!Number.isSafeInteger(cardId) || cardId <= 0)
       return kanbanError('Invalid card id', 400)
 
     const body = request.all()
     if (!Array.isArray(body.labelIds))
       return kanbanError('`labelIds` must be an array of label ids (possibly empty).', 400)
+    if (body.labelIds.length > 200)
+      return kanbanError('`labelIds` cannot exceed 200 entries.', 422)
 
     const labelIds: number[] = []
     for (const v of body.labelIds) {
-      const n = Number(v)
-      if (!Number.isFinite(n) || n <= 0)
+      const n = decimalInput(v)
+      if (!Number.isSafeInteger(n) || n <= 0)
         return kanbanError('`labelIds` contains an invalid id.', 400)
       labelIds.push(n)
     }
@@ -74,8 +77,7 @@ export default new Action({
       // Sync: drop all current pivot rows for this card, insert the
       // new set. Cheaper than diffing for the typical "user picked a
       // few labels" use case (single-digit label counts per card).
-      await db.transaction(async (rawTrx) => {
-        const qb = rawTrx as unknown as typeof db
+      await db.transaction(async (qb) => {
         await qb.deleteFrom('card_labels').where('card_id', '=', cardId).execute()
         if (uniqueLabelIds.length > 0) {
           const rows = uniqueLabelIds.map(labelId => ({ card_id: cardId, label_id: labelId }))

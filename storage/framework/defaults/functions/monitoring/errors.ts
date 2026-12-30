@@ -3,7 +3,7 @@ import { dashboardApi } from '../dashboard-api'
 import { useStorage } from '@stacksjs/browser/composables/useStorage'
 
 export interface GroupedError {
-  id: number
+  id: number | string
   type: string
   message: string
   stack: string | null
@@ -14,7 +14,7 @@ export interface GroupedError {
 }
 
 export interface ErrorRecord {
-  id: number
+  id: number | string
   type: string
   message: string
   stack: string | null
@@ -43,6 +43,10 @@ export interface ErrorTimelinePoint {
 const errorStats = useStorage<ErrorStats | null>('error-stats', null)
 const errorTimeline = useStorage<ErrorTimelinePoint[]>('error-timeline', [])
 
+// The two shared displays can refresh independently after triage.
+let statsRequest = 0
+let timelineRequest = 0
+
 const baseURL = `${resolveApiBaseUrl()}/dashboard/monitoring`
 
 export function errorGroupParams(type: string, message: string): URLSearchParams {
@@ -65,7 +69,9 @@ export interface ErrorGroupPage {
  * to the console and leave the last list cached in localStorage on screen.
  */
 export async function fetchErrorGroupPage(query: URLSearchParams): Promise<ErrorGroupPage> {
-  const { data } = await dashboardApi<{ data?: Partial<ErrorGroupPage> }>(`${baseURL}/errors?${query}`)
+  const { data, unavailable } = await dashboardApi<{ data?: Partial<ErrorGroupPage>, unavailable?: string }>(`${baseURL}/errors?${query}`)
+  if (unavailable)
+    throw new Error(unavailable)
   if (!data || !Array.isArray(data.groups))
     throw new TypeError('Error groups were not returned in the expected shape.')
   return {
@@ -79,14 +85,10 @@ export async function fetchErrorGroupPage(query: URLSearchParams): Promise<Error
 /**
  * Fetch a single error by ID
  */
-async function fetchErrorById(id: number): Promise<ErrorRecord | null> {
+async function fetchErrorById(id: number | string): Promise<ErrorRecord | null> {
   try {
-    const response = await fetch(`${baseURL}/errors/${id}`)
-    if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`)
-    }
-    const { data } = await response.json() as { data: ErrorRecord }
-    return data
+    const res = await dashboardApi<{ data?: ErrorRecord }>(`${baseURL}/errors/${encodeURIComponent(String(id))}`)
+    return res?.data ?? null
   }
   catch (error) {
     console.error('Error fetching error by ID:', error)
@@ -99,12 +101,8 @@ async function fetchErrorById(id: number): Promise<ErrorRecord | null> {
  */
 async function fetchErrorGroup(type: string, message: string): Promise<ErrorRecord[]> {
   try {
-    const response = await fetch(`${baseURL}/errors/group?${errorGroupParams(type, message)}`)
-    if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`)
-    }
-    const { data } = await response.json() as { data: ErrorRecord[] }
-    return data || []
+    const res = await dashboardApi<{ data?: ErrorRecord[] }>(`${baseURL}/errors/group?${errorGroupParams(type, message)}`)
+    return res?.data || []
   }
   catch (error) {
     console.error('Error fetching error group:', error)
@@ -116,18 +114,16 @@ async function fetchErrorGroup(type: string, message: string): Promise<ErrorReco
  * Fetch error statistics
  */
 async function fetchErrorStats(): Promise<ErrorStats | null> {
+  const current = ++statsRequest
   try {
-    const response = await fetch(`${baseURL}/errors/stats`)
-    if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`)
-    }
-    const { data } = await response.json() as { data: ErrorStats }
-    errorStats.value = data
-    return data
+    const res = await dashboardApi<{ data?: ErrorStats }>(`${baseURL}/errors/stats`)
+    if (current === statsRequest && res?.data)
+      errorStats.value = res.data
+    return res?.data ?? null
   }
   catch (error) {
     console.error('Error fetching error stats:', error)
-    return errorStats.value
+    return null
   }
 }
 
@@ -135,18 +131,17 @@ async function fetchErrorStats(): Promise<ErrorStats | null> {
  * Fetch error timeline
  */
 async function fetchErrorTimeline(): Promise<ErrorTimelinePoint[]> {
+  const current = ++timelineRequest
   try {
-    const response = await fetch(`${baseURL}/errors/timeline`)
-    if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`)
-    }
-    const { data } = await response.json() as { data: ErrorTimelinePoint[] }
-    errorTimeline.value = data
+    const res = await dashboardApi<{ data?: ErrorTimelinePoint[] }>(`${baseURL}/errors/timeline`)
+    const data = res?.data ?? []
+    if (current === timelineRequest)
+      errorTimeline.value = data
     return data
   }
   catch (error) {
     console.error('Error fetching error timeline:', error)
-    return errorTimeline.value
+    return []
   }
 }
 
@@ -158,9 +153,8 @@ async function resolveErrorGroup(type: string, message: string): Promise<boolean
     // Through dashboardApi, which sends the CSRF token: a bare fetch was
     // refused with 403, so every resolve from this page did nothing
     // (stacksjs/stacks#3194).
-    await dashboardApi(`${baseURL}/errors/resolve`, { method: 'PATCH', body: { type, message } })
-
-    return true
+    const result = await dashboardApi<{ data?: { success?: boolean } }>(`${baseURL}/errors/resolve`, { method: 'PATCH', body: { type, message } })
+    return result?.data?.success === true
   }
   catch (error) {
     console.error('Error resolving error group:', error)
@@ -176,9 +170,8 @@ async function ignoreErrorGroup(type: string, message: string): Promise<boolean>
     // Through dashboardApi, which sends the CSRF token: a bare fetch was
     // refused with 403, so every ignore from this page did nothing
     // (stacksjs/stacks#3194).
-    await dashboardApi(`${baseURL}/errors/ignore`, { method: 'PATCH', body: { type, message } })
-
-    return true
+    const result = await dashboardApi<{ data?: { success?: boolean } }>(`${baseURL}/errors/ignore`, { method: 'PATCH', body: { type, message } })
+    return result?.data?.success === true
   }
   catch (error) {
     console.error('Error ignoring error group:', error)
@@ -194,9 +187,8 @@ async function unresolveErrorGroup(type: string, message: string): Promise<boole
     // Through dashboardApi, which sends the CSRF token: a bare fetch was
     // refused with 403, so every unresolve from this page did nothing
     // (stacksjs/stacks#3194).
-    await dashboardApi(`${baseURL}/errors/unresolve`, { method: 'PATCH', body: { type, message } })
-
-    return true
+    const result = await dashboardApi<{ data?: { success?: boolean } }>(`${baseURL}/errors/unresolve`, { method: 'PATCH', body: { type, message } })
+    return result?.data?.success === true
   }
   catch (error) {
     console.error('Error unresolving error group:', error)
@@ -210,9 +202,8 @@ async function unresolveErrorGroup(type: string, message: string): Promise<boole
 async function deleteErrorGroup(type: string, message: string): Promise<boolean> {
   try {
     // Through dashboardApi for the CSRF token, as the triage writes above.
-    await dashboardApi(`${baseURL}/errors?${errorGroupParams(type, message)}`, { method: 'DELETE' })
-
-    return true
+    const result = await dashboardApi<{ data?: { success?: boolean } }>(`${baseURL}/errors?${errorGroupParams(type, message)}`, { method: 'DELETE' })
+    return result?.data?.success === true
   }
   catch (error) {
     console.error('Error deleting error group:', error)

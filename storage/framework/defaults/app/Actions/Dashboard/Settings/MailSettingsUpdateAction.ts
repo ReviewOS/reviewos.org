@@ -1,7 +1,7 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
+import { log } from '@stacksjs/logging'
 import { response } from '@stacksjs/router'
-import { dashboardOperationalError } from '../dashboard-response'
+import { dashboardOperationalError, requireDashboardAdmin } from '../dashboard-response'
 import { updateMailSettings } from './mail-settings'
 
 export default new Action({
@@ -10,7 +10,11 @@ export default new Action({
   method: 'PUT',
   apiResponse: true,
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
+    const denied = await requireDashboardAdmin(request)
+    if (denied)
+      return denied
+
     let result
     try {
       result = await updateMailSettings(await request.all())
@@ -30,6 +34,12 @@ export default new Action({
         message: 'The environment file changed on disk. Reload before saving your mail settings.',
       }, 409)
     }
+
+    const actor = await request.user?.().catch(() => null)
+    log.info('[dashboard/settings] mail settings updated', {
+      actorId: actor?.id ?? null,
+      driver: result.state.driver,
+    })
 
     return Response.json(
       {

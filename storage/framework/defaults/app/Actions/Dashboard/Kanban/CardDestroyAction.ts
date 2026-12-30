@@ -1,7 +1,7 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { db, getDatabaseDialect, sqlHelpers } from '@stacksjs/database/runtime'
 import { removeCardAttachments, storageDisks } from './card-attachments'
+import { kanbanId } from './kanban-input'
 import { kanbanActionError, kanbanError } from './kanban-response'
 
 /**
@@ -21,16 +21,15 @@ export default new Action({
   description: 'Hard-deletes a card and its pivot rows.',
   method: 'DELETE',
   apiResponse: true,
-  async handle(request: RequestInstance) {
-    const id = Number(request.getParam('id'))
-    if (!Number.isFinite(id) || id <= 0) {
+  async handle(request) {
+    const id = kanbanId(request.getParam('id'))
+    if (!id) {
       return kanbanError('Invalid card id', 400)
     }
 
     try {
       const openDisk = await storageDisks()
-      await db.transaction(async (rawTrx) => {
-        const qb = rawTrx as unknown as typeof db
+      await db.transaction(async (qb) => {
         const { param } = sqlHelpers(getDatabaseDialect())
         // First, so a disk that refuses leaves the card whole.
         await removeCardAttachments(qb, { sql: `card_id = ${param(1)}`, params: [id] }, openDisk)

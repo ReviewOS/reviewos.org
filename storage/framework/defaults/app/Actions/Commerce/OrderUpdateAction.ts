@@ -1,26 +1,72 @@
 import { Action } from '@stacksjs/actions/runtime'
 
-import { orders } from '@stacksjs/commerce'
+import { InvalidOrderTransitionError, orders } from '@stacksjs/commerce'
 import { toSnakeCaseKeys } from '@stacksjs/orm'
 
 import { response } from '@stacksjs/router'
-import { commerceIdentifier, commerceNotFound } from './commerce-action'
+import { commerceIdentifier, commerceNotFound, commerceOrderError, normalizeOrderFields } from './commerce-action'
 
 export default new Action({
   name: 'Order Update',
   description: 'Order Update ORM Action',
   method: 'PATCH',
   model: Order,
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const identifier = commerceIdentifier(request, 'Order')
     if (identifier.error)
       return identifier.error
     const { id } = identifier
 
     await request.validate()
-    const data = toSnakeCaseKeys(request.all())
 
-    const model = await orders.update(id, data)
+    const validationError = commerceOrderError(request, false)
+    if (validationError)
+      return validationError
+    const data = toSnakeCaseKeys(request.only([
+      'customer_id',
+      'customerId',
+      'coupon_id',
+      'couponId',
+      'status',
+      'total_amount',
+      'totalAmount',
+      'currency',
+      'tax_amount',
+      'taxAmount',
+      'discount_amount',
+      'discountAmount',
+      'delivery_fee',
+      'deliveryFee',
+      'tip_amount',
+      'tipAmount',
+      'order_type',
+      'orderType',
+      'delivery_address',
+      'deliveryAddress',
+      'special_instructions',
+      'specialInstructions',
+      'estimated_delivery_time',
+      'estimatedDeliveryTime',
+      'delivery_latitude',
+      'deliveryLatitude',
+      'delivery_longitude',
+      'deliveryLongitude',
+      'applied_coupon_id',
+      'appliedCouponId',
+    ]))
+    const fieldError = normalizeOrderFields(data)
+    if (fieldError)
+      return fieldError
+
+    let model: unknown
+    try {
+      model = await orders.update(id, data)
+    }
+    catch (error) {
+      if (error instanceof InvalidOrderTransitionError || error instanceof orders.OrderStockUnavailableError)
+        return response.json({ message: error.message, errors: { status: [error.message] } }, 422)
+      throw error
+    }
     if (!model)
       return commerceNotFound('Order', id)
 

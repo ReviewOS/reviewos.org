@@ -1,3 +1,4 @@
+@import('../UI/Button')
 <script client>
 import type { DeploymentPreview, DeploymentPreviewOperation } from '@stacksjs/types'
 
@@ -14,6 +15,7 @@ const phaseIcons: Record<DeploymentPreviewOperation['phase'], string> = {
   gateway: 'i-hugeicons-route-01',
   dns: 'i-hugeicons-globe-02',
   tls: 'i-hugeicons-shield-key',
+  mail: 'i-hugeicons-mail-01',
   container: 'i-hugeicons-cube',
 }
 
@@ -72,12 +74,12 @@ function icon(operation: DeploymentPreviewOperation): string {
             <h4 class="font-semibold text-neutral-900 dark:text-white">Planned operations</h4>
             <p class="mt-1 text-neutral-500 text-sm dark:text-neutral-400">Executed in this order during a real deployment.</p>
           </div>
-          <span class="font-mono text-neutral-500 text-xs dark:text-neutral-400">{{ plan()?.operations.length || 0 }} steps</span>
+          <span class="font-mono text-neutral-500 text-xs dark:text-neutral-400">{{ plan()?.operations?.length || 0 }} steps</span>
         </div>
         <ol class="mt-4 space-y-3">
           <li :for="operation, index in plan()?.operations || []" class="flex gap-4 items-start p-4 bg-neutral-50 dark:bg-neutral-800/70 border border-neutral-200 rounded-xl dark:border-neutral-700">
             <div class="flex items-center justify-center shrink-0 h-9 w-9 text-blue-700 dark:text-blue-300 bg-blue-100 dark:bg-blue-950/60 rounded-lg">
-              <span aria-hidden="true" class="h-5 w-5 {{ icon(operation) }}"></span>
+              <span aria-hidden="true" :class="'h-5 w-5 ' + icon(operation)"></span>
             </div>
             <div class="flex-1 min-w-0">
               <div class="flex gap-2 items-center">
@@ -85,7 +87,7 @@ function icon(operation: DeploymentPreviewOperation): string {
                 <h5 class="font-semibold text-neutral-900 text-sm dark:text-white">{{ operation.label }}</h5>
               </div>
               <p class="mt-1 text-neutral-600 text-sm dark:text-neutral-300">{{ operation.detail }}</p>
-              <p :if="operation.sites.length > 0" class="mt-2 font-mono text-neutral-500 text-xs dark:text-neutral-400">{{ operation.sites.join(', ') }}</p>
+              <p :if="(operation.sites?.length || 0) > 0" class="mt-2 font-mono text-neutral-500 text-xs dark:text-neutral-400">{{ (operation.sites || []).join(', ') }}</p>
             </div>
           </li>
         </ol>
@@ -94,7 +96,7 @@ function icon(operation: DeploymentPreviewOperation): string {
       <section class="mt-6">
         <h4 class="font-semibold text-neutral-900 dark:text-white">Resolved sites</h4>
         <div class="grid gap-3 md:grid-cols-2 mt-4">
-          <article :for="site in plan()?.sites || []" class="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 rounded-xl dark:border-neutral-700">
+          <article :for="site in plan()?.sites || []" data-dashboard-card="default" class="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 rounded-xl dark:border-neutral-700">
             <div class="flex gap-3 items-center justify-between">
               <h5 class="font-semibold text-neutral-900 text-sm dark:text-white">{{ site.name }}</h5>
               <span class="px-2 py-1 font-mono text-[11px] text-neutral-600 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-800 rounded-md">{{ site.kind }}</span>

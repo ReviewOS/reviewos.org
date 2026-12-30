@@ -184,7 +184,7 @@ For multi-plan products, downgrade is the strongest save:
 When the cancel reason is "switching to competitor":
 
 1. **Ask which competitor** (optional, don't force it)
-2. **Show a comparison** if you have one (see stacks-marketing-competitors skill)
+2. **Show a comparison** if you have one (see competitors skill)
 3. **Offer a migration credit** ("We'll match their price for 3 months")
 4. **Request a feedback call** ("15 minutes to understand what we're missing")
 
@@ -226,7 +226,7 @@ from customers like you.
 | Day 60 | Address their specific cancel reason if resolved |
 | Day 90 | Final win-back with special offer |
 
-**For detailed win-back email sequences**: See the stacks-marketing-emails skill.
+**For detailed win-back email sequences**: See the emails skill.
 
 ---
 
@@ -297,11 +297,11 @@ The most effective cancel flows use segmentation to show different offers to dif
 
 ## Compliance Notes
 
-### FTC Click-to-Cancel Rule (US)
-- Cancellation must be as easy as signup
-- Cannot require a phone call to cancel if signup was online
-- Cannot add excessive steps to discourage cancellation
-- Save offers are allowed but "continue cancelling" must be clear
+### US Subscription Cancellation Laws (ROSCA & State ARLs)
+- The FTC's 2024 Click-to-Cancel amendments to the Negative Option Rule were vacated by the Eighth Circuit in *Custom Communications, Inc. v. FTC*, No. 24-3137 (July 8, 2025) and formally withdrawn in FR Doc. 2026-02866 (91 FR 6507, Feb. 12, 2026); do not cite them as active federal law
+- Online subscriptions remain subject to ROSCA (`15 U.S.C. § 8403`, requiring "simple mechanisms" to stop recurring charges), Section 5 of the FTC Act, and state automatic-renewal laws (such as California's ARL)
+- Avoid requiring a phone call to cancel an online signup or adding excessive friction steps to obstruct cancellation
+- Save offers should keep a clear "continue cancelling" path visible
 
 ### GDPR / Data Retention (EU)
 - Inform users about data retention period post-cancel

@@ -21,6 +21,14 @@ export interface ModelFieldDisplay {
   currencyColumn?: string
   /** For `duration`: what the stored number counts. Milliseconds unless said. */
   unit?: 'ms' | 's'
+  /** What the model calls each stored value (`dashboard.fields.<name>.values`). */
+  labels?: Record<string, string>
+  /**
+   * For `badge`: the colour of each of a column's words, shown as written.
+   * The server sends it for a column it derives (the two-factor status of an
+   * account), whose words are not the status words the dashboard knows.
+   */
+  tones?: Record<string, ModelBadgeTone>
 }
 
 /** What a status-like word says: settled, ended, under way, or neither. */
@@ -36,10 +44,23 @@ export interface ModelFormattedValue {
   tone?: ModelBadgeTone
 }
 
+/**
+ * A label inside a sentence: "Search social posts". Words an app wrote with
+ * their own capitals keep them, so "Other Clio leads" reads "other Clio leads".
+ */
+export function midSentence(label: string): string {
+  const words = label.split(' ')
+  const plain = (word: string) => /^[A-Z][a-z]*$/.test(word)
+  // "Social Posts" is a title, every word of it raised. In "Other Clio leads"
+  // only the first is, and the others that are raised are names.
+  const isTitle = words.every(word => /^[^a-z]/.test(word))
+  return words.map((word, index) => plain(word) && (isTitle || index === 0) ? word.toLowerCase() : word).join(' ')
+}
+
 /** Columns whose value is one word out of a few: drawn as a pill. */
 export const MODEL_BADGE_COLUMNS: ReadonlySet<string> = new Set(['status', 'state', 'type', 'role', 'source', 'plan', 'category', 'kind', 'channel', 'driver', 'priority', 'visibility', 'guard_name', 'provider', 'locale', 'currency'])
 
-const POSITIVE: ReadonlySet<string> = new Set(['active', 'approved', 'completed', 'delivered', 'done', 'enabled', 'healthy', 'live', 'paid', 'published', 'resolved', 'subscribed', 'succeeded', 'success', 'verified'])
+const POSITIVE: ReadonlySet<string> = new Set(['accepted', 'active', 'approved', 'completed', 'delivered', 'done', 'enabled', 'healthy', 'live', 'paid', 'published', 'resolved', 'sent', 'subscribed', 'succeeded', 'success', 'synced', 'verified'])
 const NEGATIVE: ReadonlySet<string> = new Set(['banned', 'blocked', 'bounced', 'canceled', 'cancelled', 'declined', 'disabled', 'error', 'expired', 'failed', 'inactive', 'rejected', 'revoked', 'suspended', 'unsubscribed'])
 const PENDING: ReadonlySet<string> = new Set(['draft', 'in_progress', 'invited', 'pending', 'processing', 'queued', 'review', 'scheduled', 'trialing', 'unverified'])
 
@@ -132,16 +153,22 @@ function titleCase(words: string): string {
   return words.replace(/[_-]+/g, ' ').replace(/\b[a-z]/g, letter => letter.toUpperCase())
 }
 
-/** A web or mail address a link may lead to. Nothing else: never `javascript:`. */
+/** A web, mail, or single-slash relative upload address a link may lead to. Never `javascript:`. */
 function linkTarget(text: string): string {
   if (/^https?:\/\/\S+$/i.test(text) || /^mailto:\S+@\S+$/i.test(text))
+    return text
+  if (/^\/(?!\/|\\)\S+$/.test(text) && !text.includes('\\'))
     return text
   return /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(text) ? `mailto:${text}` : ''
 }
 
 /** A web address or a path on this site an image may be drawn from. */
 function imageSource(text: string): string {
-  return /^https?:\/\/\S+$/i.test(text) || /^\/(?!\/)\S*$/.test(text) ? text : ''
+  if (/^https?:\/\/\S+$/i.test(text))
+    return text
+  if (/^\/(?!\/|\\)\S*$/.test(text) && !text.includes('\\'))
+    return text
+  return ''
 }
 
 /**
@@ -156,6 +183,7 @@ export function modelFormattedValue(value: unknown, display: ModelFieldDisplay, 
     return null
   const stored = typeof value === 'object' && !(value instanceof Date) ? JSON.stringify(value) : String(value)
   const plain: ModelFormattedValue = { kind: 'text', text: stored }
+  const called = display.labels && Object.hasOwn(display.labels, stored) ? display.labels[stored] : undefined
   const amount = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN
 
   switch (display.format) {
@@ -175,15 +203,17 @@ export function modelFormattedValue(value: unknown, display: ModelFieldDisplay, 
       return Number.isFinite(amount) ? { kind: 'text', text: modelDuration(amount, display.unit) } : plain
     case 'date':
     case 'datetime': {
-      // A number is a unix time, in seconds unless it is too large to be.
-      const at = typeof value === 'number' ? new Date(value < 1e12 ? value * 1000 : value) : parseDashboardDate(value)
-      if (Number.isNaN(at.getTime()))
+      // parseDashboardDate handles both seconds and milliseconds (including negative pre-1970 ms).
+      const at = parseDashboardDate(value)
+      if (!at || Number.isNaN(at.getTime()))
         return plain
       const options: Intl.DateTimeFormatOptions = display.format === 'date' ? { dateStyle: 'medium' } : { dateStyle: 'medium', timeStyle: 'short' }
       return { kind: 'text', text: new Intl.DateTimeFormat(undefined, options).format(at) }
     }
-    case 'badge':
-      return { kind: 'badge', text: titleCase(stored), tone: modelBadgeTone(stored) }
+    case 'badge': {
+      const tone = display.tones && Object.hasOwn(display.tones, stored) ? display.tones[stored] : undefined
+      return { kind: 'badge', text: called ?? (tone ? stored : titleCase(stored)), tone: tone ?? modelBadgeTone(stored) }
+    }
     case 'link': {
       const href = linkTarget(stored.trim())
       // Without the scheme: it is the same on every row and says nothing.
@@ -196,6 +226,6 @@ export function modelFormattedValue(value: unknown, display: ModelFieldDisplay, 
     case 'code':
       return { kind: 'code', text: stored }
     default:
-      return plain
+      return called ? { kind: 'text', text: called } : plain
   }
 }

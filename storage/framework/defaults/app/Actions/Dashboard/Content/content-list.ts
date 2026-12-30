@@ -1,3 +1,5 @@
+import { raw } from 'bun-query-builder'
+
 /**
  * The query a paged dashboard content list takes, read and checked once for
  * every list that pages on the server (stacksjs/stacks#3191, #3192).
@@ -34,12 +36,12 @@ export function queryText(read: QueryReader, key: string): string {
 export function parseListQuery<Sort extends string>(read: QueryReader, sorts: readonly Sort[]): ListQuery<Sort> | { error: string } {
   const pageText = queryText(read, 'page')
   const page = pageText === '' ? 1 : Number(pageText)
-  if (!Number.isInteger(page) || page < 1)
+  if (!/^\d*$/.test(pageText) || !Number.isSafeInteger(page) || page < 1)
     return { error: 'page must be a whole number of 1 or more.' }
 
   const sizeText = queryText(read, 'per_page')
   const perPage = sizeText === '' ? 25 : Number(sizeText)
-  if (!(LIST_PAGE_SIZES as readonly number[]).includes(perPage))
+  if (!/^\d*$/.test(sizeText) || !(LIST_PAGE_SIZES as readonly number[]).includes(perPage))
     return { error: `per_page must be one of ${LIST_PAGE_SIZES.join(', ')}.` }
 
   const sort = queryText(read, 'sort') || 'created_at'
@@ -76,4 +78,19 @@ export function countOf(value: unknown): number {
  */
 export function containsPattern(term: string): string {
   return `%${term.toLowerCase().replace(/[!%_]/g, character => `!${character}`)}%`
+}
+
+/**
+ * `LOWER(<expression>) LIKE <pattern> ESCAPE '!'`, as the fragment a `db`
+ * builder's `whereRaw` / `orWhereRaw` takes.
+ *
+ * Those take one fragment and no bindings (only `Model.query().whereRaw`
+ * binds `?`), and since bun-query-builder 0.6.8 they throw on a second
+ * argument rather than dropping it. `raw` inlines the pattern as an escaped
+ * literal instead. `expression` is SQL the caller wrote, a column or a cast of
+ * one, never anything a request supplied.
+ */
+export function lowerLike(expression: string, pattern: string): ReturnType<typeof raw> {
+  const parts = [`LOWER(${expression}) LIKE `, ` ESCAPE '!'`]
+  return raw(Object.assign(parts, { raw: parts }) as unknown as TemplateStringsArray, pattern)
 }

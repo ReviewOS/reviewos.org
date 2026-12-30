@@ -1,9 +1,10 @@
+@import('../UI/Button', '../UI/Select', '../UI/ErrorBanner')
 <script client>
 import type {
   CommerceOrderRecord,
   CommerceOrderSummary,
 } from '../../../../app/Actions/Dashboard/Commerce/commerce-order-records'
-import { DashboardApiError, dashboardApi } from '../../../../functions/dashboard-api'
+import { DashboardApiError, dashboardApi, dashboardDownload } from '../../../../functions/dashboard-api'
 import { useServerList } from '../../../../functions/dashboard-list'
 import { pushToast } from '../../../../functions/toasts'
 import { formatCurrency } from '@stacksjs/commerce/money'
@@ -125,7 +126,7 @@ function matchingLabel(): string {
 function metricCards(): Array<{ label: string, value: string, detail: string }> {
   const current = summary()
   return [
-    { label: 'Orders', value: String(current.total), detail: 'Persisted Order records' },
+    { label: 'Orders', value: String(current.total), detail: 'All orders' },
     { label: 'Pending', value: String(current.pending), detail: 'Awaiting preparation' },
     { label: 'In progress', value: String(current.inProgress), detail: 'Preparing, ready, or shipped' },
     { label: 'Completed', value: String(current.completed), detail: 'Delivered, completed, or paid' },
@@ -133,9 +134,28 @@ function metricCards(): Array<{ label: string, value: string, detail: string }> 
   ]
 }
 
+const exporting = state(false)
+
 /** Every matching order as CSV, built by the server, not just the page shown. */
 function exportHref(): string {
   return `/api/dashboard/commerce/orders/export?${params()}`
+}
+
+async function exportFiltered(): Promise<void> {
+  if (exporting())
+    return
+  exporting.set(true)
+  try {
+    await dashboardDownload(exportHref(), `orders-${new Date().toISOString().slice(0, 10)}.csv`)
+  }
+  catch (error) {
+    pushToast('error', 'Could not export orders', {
+      detail: error instanceof Error ? error.message : String(error),
+    })
+  }
+  finally {
+    exporting.set(false)
+  }
 }
 
 function loadOrders(): Promise<void> {
@@ -166,12 +186,14 @@ function closeDialog(): void {
 }
 
 async function saveOrder(payload: OrderWritePayload): Promise<void> {
+  if (saving())
+    return
   const current = editingRecord()
   const editing = dialogMode() === 'edit' && current !== null
   saving.set(true)
   validationErrors.set({})
   try {
-    await dashboardApi(editing ? `/api/dashboard/commerce/orders/${current.id}` : '/api/dashboard/commerce/orders', {
+    await dashboardApi(editing ? `/api/dashboard/commerce/orders/${encodeURIComponent(String(current.id))}` : '/api/dashboard/commerce/orders', {
       method: editing ? 'PATCH' : 'POST',
       body: payload,
     })
@@ -211,11 +233,11 @@ function closeDelete(): void {
 
 async function deleteOrder(): Promise<void> {
   const current = deletingRecord()
-  if (!current)
+  if (!current || deleting())
     return
   deleting.set(true)
   try {
-    await dashboardApi(`/api/dashboard/commerce/orders/${current.id}`, { method: 'DELETE' })
+    await dashboardApi(`/api/dashboard/commerce/orders/${encodeURIComponent(String(current.id))}`, { method: 'DELETE' })
     deletingRecord.set(null)
     detailsRecord.set(null)
     pushToast('success', 'Order deleted', { detail: `Order ${current.id}` })
@@ -237,15 +259,15 @@ onMount(() => {
 </script>
 
 <div class="flex flex-col gap-6">
-  <PageHeader title="Orders" description="Manage native Order records, customer assignments, totals, and fulfillment state.">
+  <PageHeader title="Orders" description="Orders, their customers, totals and fulfillment.">
   <div class="flex flex-wrap gap-2">
-    <Button variant="secondary" :loading="loading()" @click="loadOrders()"><span :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>Refresh</Button>
-    <Button tag="a" variant="secondary" :href="exportHref()" download><span class="h-4 w-4 i-hugeicons-download-04"></span>Export filtered</Button>
-    <Button @click="openAdd()"><span class="h-4 w-4 i-hugeicons-add-01"></span>Add order</Button>
+    <Button variant="secondary" :loading="loading()" @click="loadOrders()"><span aria-hidden="true" :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>Refresh</Button>
+    <Button variant="secondary" :loading="exporting()" @click="exportFiltered()"><span :if="!exporting()" aria-hidden="true" class="h-4 w-4 i-hugeicons-download-04"></span>Export filtered</Button>
+    <Button @click="openAdd()"><span aria-hidden="true" class="h-4 w-4 i-hugeicons-add-01"></span>Add order</Button>
   </div>
   </PageHeader>
 
-  <div :if="loadError()" class="p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ loadError() }}</div>
+  <ErrorBanner :message="loadError()" :loading="loading()" @retry="loadOrders()" />
 
   <MetricCards label="Order metrics" columns="grid-cols-2 lg:grid-cols-5" :items="metricCards()" />
 

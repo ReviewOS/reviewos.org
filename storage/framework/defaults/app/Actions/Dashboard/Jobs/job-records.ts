@@ -1,5 +1,8 @@
 import type { ReadableRecord } from '@stacksjs/orm'
+import { parseSqlDateTime } from '@stacksjs/database/runtime'
 import { queuedJobState } from '@stacksjs/queue'
+import { parseRowId } from '../Models/model-write'
+
 export type JobRecordSource = 'job' | 'failed'
 export type DashboardJobStatus = 'queued' | 'processing' | 'failed'
 
@@ -54,12 +57,11 @@ export function jobReference(source: JobRecordSource, id: string): string {
 }
 
 export function parseJobReference(reference: string): { source: JobRecordSource | null, id: string } {
-  const match = reference.match(/^(job|failed)-(.+)$/)
-  if (!match)
-    return { source: null, id: reference }
+  const match = /^(job|failed)-(.+)$/.exec(reference)
+  const id = parseRowId(match?.[2] ?? reference)
   return {
-    source: match[1] as JobRecordSource,
-    id: match[2]!,
+    source: match ? match[1] as JobRecordSource : null,
+    id: id === null ? '' : String(id),
   }
 }
 
@@ -105,10 +107,12 @@ function timestampValue(
     time = value.getTime()
   else if (typeof value === 'number' && Number.isInteger(value) && value >= 0)
     time = value * 1000
-  else if (typeof value === 'string' && value.trim())
-    time = new Date(/^\d{4}-\d{2}-\d{2} \d/.test(value) ? `${value.replace(' ', 'T')}Z` : value).getTime()
+  else if (typeof value === 'string' && /^\d+$/.test(value.trim()))
+    time = Number(value) * 1000
+  else if (typeof value === 'string')
+    time = parseSqlDateTime(value)?.getTime() ?? Number.NaN
 
-  if (!Number.isFinite(time))
+  if (!Number.isFinite(time) || time > 8.64e15)
     throw new TypeError(`${model}.${key} must be a valid timestamp.`)
   return new Date(time).toISOString()
 }
@@ -158,7 +162,7 @@ export function normalizeActiveJob(record: ModelRecord): NormalizedJob {
   // Reserved is `queuedJobState`'s rule: set and not 0. A 0 parsed as 1970
   // and read as processing here while the queue and the stats called it
   // waiting (stacksjs/stacks#3201).
-  const reserved = queuedJobState({ reserved_at: record.get('reserved_at'), available_at: record.get('available_at') }) === 'processing'
+  const reserved = queuedJobState({ reserved_at: reservedAt && Date.parse(reservedAt), available_at: record.get('available_at') }) === 'processing'
 
   return {
     id: jobReference('job', id),

@@ -1,10 +1,11 @@
 import type { QueryBuilderDialect } from '@stacksjs/database/runtime'
 import { db, getDatabaseDialect } from '@stacksjs/database/runtime'
+import { escapeCsvCell } from '../dashboard-csv'
 import type { QueryReader } from '../Content/content-list'
 import { containsPattern, countOf, LIST_PAGE_SIZES, pageWithin, queryText } from '../Content/content-list'
 import { commerceCurrency, commerceIdentifier, commerceValue, referencedIds } from './commerce-record'
 import type { CommerceSqlRunner } from './commerce-sql'
-import { asText, binder, idPlaceholders, isTrue, sqlRows } from './commerce-sql'
+import { asText, binder, idPlaceholders, isTrue, MAX_COMMERCE_EXPORT_ROWS, sqlRows } from './commerce-sql'
 import type { GiftCardCurrencySummary, GiftCardRecord, GiftCardStatus, GiftCardSummary } from './gift-card-records'
 import { normalizeGiftCardRecord } from './gift-card-records'
 
@@ -222,25 +223,28 @@ export async function readGiftCardsForExport(
   run: CommerceSqlRunner = db,
   dialect: QueryBuilderDialect = getDatabaseDialect(),
   batchSize: number = 500,
+  maxRows: number = MAX_COMMERCE_EXPORT_ROWS,
 ): Promise<GiftCardRecord[]> {
   const { where, values } = giftCardFilter(query, dialect)
   const records: GiftCardRecord[] = []
-  for (let offset = 0; ; offset += batchSize) {
+  for (let offset = 0; records.length < maxRows; offset += batchSize) {
+    const take = Math.min(batchSize, maxRows - records.length)
     const batch = sqlRows(await run.unsafe(
-      `SELECT * FROM gift_cards${where}${orderBy(query, dialect)} LIMIT ${batchSize} OFFSET ${offset}`,
+      `SELECT * FROM gift_cards${where}${orderBy(query, dialect)} LIMIT ${take} OFFSET ${offset}`,
       values,
     ).execute())
     records.push(...await recordsFor(batch, run, dialect))
-    if (batch.length < batchSize)
+    if (batch.length < take)
       return records
   }
+  return records
 }
 
 const CSV_HEADER = ['Code', 'Recipient', 'Email', 'Status', 'Availability', 'Delivery', 'Reloading', 'Currency', 'Initial balance', 'Current balance', 'Expiry date', 'Last used date']
 
 /** The CSV "Export filtered" downloads: the page's columns, for every matching card. */
 export function giftCardsCsv(records: GiftCardRecord[], minor: (amount: number, currency: string) => string): string {
-  const escape = (value: string): string => `"${value.replaceAll('"', '""')}"`
+  const escape = (value: string): string => escapeCsvCell(value, { alwaysQuote: true })
   const lines = records.map(record => [
     record.code,
     record.recipientName,

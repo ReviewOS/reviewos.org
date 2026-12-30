@@ -1,7 +1,9 @@
+import type { Faker, StacksModelStatic } from '@stacksjs/orm'
+import type { FloatValidatorType, NumberValidatorType } from '@stacksjs/validation/runtime'
 import { defineModel } from '@stacksjs/orm'
 import { schema } from '@stacksjs/validation/runtime'
 
-export default defineModel({
+const definition = {
   name: 'ShippingRate',
   table: 'shipping_rates',
   primaryKey: 'id',
@@ -28,11 +30,11 @@ export default defineModel({
     },
 
     useApi: {
-      // Public catalog: anyone may browse, only authenticated callers may
-      // write. Declared explicitly because the trait now defaults BOTH sides to
-      // `auth` — an undeclared read route is how a customer list leaks
-      // (stacksjs/stacks#2224). Behaviour here is unchanged.
-      middleware: { read: [], write: ['auth'] },
+      // Public catalog: anyone may browse, and only an admin may write. The
+      // rows belong to the store, so `auth` alone let any signed-in customer
+      // change them. Reads are declared because the trait defaults both sides
+      // to `auth` (stacksjs/stacks#2224).
+      middleware: { read: [], write: ['auth', 'role:admin'] },
       uri: 'shipping-rates',
     },
 
@@ -46,40 +48,44 @@ export default defineModel({
       order: 4,
       fillable: true,
       validation: {
-        rule: schema.float().required().min(0),
+        rule: schema.float().required().min(0) as FloatValidatorType,
         message: {
           min: 'Weight from cannot be negative',
         },
       },
-      factory: faker => faker.number.float({ min: 0, max: 10 }),
+      factory: (faker: Faker): number => faker.number.float({ min: 0, max: 10 }),
     },
 
     weightTo: {
       order: 5,
       fillable: true,
       validation: {
-        rule: schema.float().required().min(0),
+        rule: schema.float().required().min(0) as FloatValidatorType,
         message: {
           min: 'Weight to cannot be negative',
         },
       },
-      factory: faker => faker.number.float({ min: 10, max: 50 }),
+      factory: (faker: Faker): number => faker.number.float({ min: 10, max: 50 }),
     },
 
     rate: {
       order: 6,
       fillable: true,
       validation: {
-        rule: schema.number().required().min(0),
+        rule: schema.number().required().min(0) as NumberValidatorType,
         message: {
           min: 'Rate cannot be negative',
         },
       },
-      factory: faker => faker.number.int({ min: 500, max: 5000 }), // 5.00 to 50.00
+      factory: (faker: Faker): number => faker.number.int({ min: 500, max: 5000 }), // 5.00 to 50.00
     },
   },
 
   dashboard: {
     highlight: true,
   },
-} as const)
+} as const
+
+const ShippingRateModel: StacksModelStatic<typeof definition> = defineModel(definition)
+
+export default ShippingRateModel

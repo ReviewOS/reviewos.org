@@ -1,0 +1,3 @@
+interface:
+  display_name: "Stacks Lint"
+  short_description: "Linting or formatting a Stacks project."

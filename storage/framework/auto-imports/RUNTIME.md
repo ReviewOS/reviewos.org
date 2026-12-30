@@ -4,7 +4,8 @@
 
 Use these names without imports in the context listed below. This project reference
 is refreshed by buddy generate, buddy generate:types and buddy generate:auto-imports.
-Read only the relevant section; package exports outside these lists need imports.
+Search it for the name you need, `rg -w <name> RUNTIME.md`, rather than reading
+it whole: each match names the source. Package exports it does not list need imports.
 
 ## Server after Stacks boot
 
@@ -18,31 +19,189 @@ If boot reports a failed package or barrel, its names are unavailable until it l
 | Runtime source | Names available without imports |
 | --- | --- |
 | `@stacksjs/path` | `path` |
-| `@stacksjs/error-handling` | `HttpError`, `handleError` |
+| `@stacksjs/error-handling` | `Exceptions`, `HttpError`, `handleError`, `rescue` |
 | `@stacksjs/logging` | `log` |
 | `@stacksjs/config` | `config` |
 | `@stacksjs/validation/runtime` | `schema` |
+| `@stacksjs/validation/db-rules` | `Rule` |
+| `@stacksjs/validation/password` | `Password` |
+| `@stacksjs/validation/form-request` | `FormRequest` |
 | `@stacksjs/router` | `Middleware`, `request`, `response`, `route`, `url` |
 | `@stacksjs/storage` | `fs`, `storage` |
 | `@stacksjs/orm` | `defineModel`, `toAttrs` |
 | `@stacksjs/database/runtime` | `db`, `sql` |
 | `@stacksjs/email` | `mail`, `template` |
+| `@stacksjs/queue` | `Bus` |
 | `@stacksjs/scheduler` | `schedule` |
 | `@stacksjs/actions/runtime` | `Action` |
 | `@stacksjs/auth` | `Auth`, `register`, `sessionCheck` |
 | `@stacksjs/events` | `dispatch`, `emitter`, `listen` |
 | `@stacksjs/feature-flags` | `Feature` |
-| `@stacksjs/security` | `makeHash`, `verifyHash` |
-| `@stacksjs/collections` | `collect` |
+| `@stacksjs/security` | `Limit`, `RateLimiter`, `decrypt`, `encrypt`, `makeHash`, `verifyHash` |
+| `@stacksjs/collections` | `LazyCollection`, `collect` |
 | `@stacksjs/cli` | `quotes` |
 | `@stacksjs/notifications` | `notify`, `useChat`, `useDatabase`, `useEmail`, `useNotification`, `useSMS` |
 | `@stacksjs/realtime` | `createChannel`, `dispatchBroadcast`, `emit`, `emitToUser`, `emitToUsers` |
 | `@stacksjs/i18n` | `I18n`, `getLocale`, `setLocale`, `t`, `tc`, `te` |
 | `@stacksjs/stx` | `derived`, `effect`, `state` |
 | `@stacksjs/browser` | `useDark`, `usePreferredDark`, `useStorage`, `useToggle` |
-| `auto-imports/functions.ts` | `BLOB_WINDOW_LINES`, `CARD_HEIGHT`, `CARD_MIME`, `CARD_WIDTH`, `COMPARISONS`, `CONVERSATION_PAGE_SIZE`, `DASHBOARD_LOADER_DELAY`, `DEFAULT_CARD`, `DEFAULT_HEIGHT_METRICS`, `DEFAULT_PREFERENCES`, `DEFAULT_SYNTAX_THEME`, `DashboardApiEnvironmentError`, `DashboardApiError`, `FAILURE_TITLES`, `FEATURES`, `FEATURE_GROUPS`, `GITIGNORES`, `LARGEST_PAGE`, `LICENSES`, `MARKDOWN_MARKS`, `MARKDOWN_PREVIEW_POLICY`, `MAX_BLOB_BYTES`, `MAX_COMPARED_FILES`, `MAX_LISTED_ROWS`, `MODEL_BADGE_COLUMNS`, `MODEL_FILTER_PRESETS`, `MOUNT`, `NO_WRITES`, `PAGE_SIZE`, `RUN_STATES`, `SEARCHABLE_SCOPES`, `SITE_CARD_ALT`, `SITE_DESCRIPTION`, `SITE_NAME`, `SITE_URL`, `SOURCE_CLONE_URL`, `SOURCE_ISSUES_PATH`, `SOURCE_OWNER`, `SOURCE_PATH`, `SOURCE_PULLS_PATH`, `SOURCE_REPOSITORY`, `SSR_DIFF_BYTE_LIMIT`, `UPSTREAM_URL`, `USE_CASES`, `abbreviateCount`, `aboutFor`, `absolute`, `addProject`, `aliasTarget`, `anchorThreads`, `annotationsByLine`, `annotationsForLine`, `applyColourScheme`, `applyMarkdown`, `applyMigrationOperations`, `applyPreferences`, `applyStoredToken`, `applySyntaxTheme`, `approvalsSatisfied`, `artifactSize`, `askBuddy`, `attr`, `authGuard`, `authorIsLocal`, `authorLabel`, `badgeClassToggles`, `badgeClasses`, `badgeDotClassToggles`, `badgeDotClasses`, `badgeShowsDot`, `blockedBy`, `branchExists`, `branchNames`, `breadcrumbs`, `buildRunChart`, `buildStack`, `buttonVariantClasses`, `buttonVariantToggles`, `canonical`, `changedPathsFor`, `checksPanel`, `childPath`, `clearAllToasts`, `clearBuddyChat`, `cloneUrlFor`, `closeTerminalSession`, `combinedState`, `commitCount`, `commitDetail`, `commitDiff`, `commitHistory`, `commitRows`, `commitsOnBranch`, `compareDiffText`, `compareRefs`, `compareRunJobs`, `compareTags`, `comparisonBySlug`, `contributorRows`, `conversationPageHref`, `conversationPageNumber`, `cookieJarFromHeader`, `countLabel`, `createDashboardResource`, `createDashboardSidebarOrder`, `createDiffViewer`, `createFileList`, `createHoneypot`, `createModelRecord`, `createRecoveryDestination`, `createRecoveryPolicy`, `createResource`, `createReviewStore`, `criticalPath`, `crossFileMoves`, `csrfToken`, `dashboardApi`, `dashboardDownload`, `dashboardLoaderTimer`, `dashboardReloadingClass`, `dashboardStream`, `decideRelease`, `declaredLanguage`, `del`, `deleteBlogPost`, `deleteInboxEmail`, `deleteModelRecord`, `deleteModelRecords`, `deployKeysFor`, `describeAuthError`, `describeFailure`, `diffTotals`, `disablePush`, `dismissToast`, `downloadDashboardInboxAttachment`, `draftFromServer`, `enablePush`, `ensureCraftNativeSidebarMarker`, `entryIcon`, `entrySentence`, `errorGroupParams`, `eventsFromText`, `explainWaiting`, `failureSummaries`, `featureBySlug`, `featuresIn`, `fetchAuditOperations`, `fetchBillingOverview`, `fetchBlogPost`, `fetchBlogPosts`, `fetchBuddyChat`, `fetchCampaignAnalytics`, `fetchCapturedMail`, `fetchCapturedMailMessage`, `fetchChangeOperations`, `fetchDashboardData`, `fetchDashboardHome`, `fetchDashboardInbox`, `fetchDashboardInboxBody`, `fetchDashboardQueries`, `fetchDashboardQuery`, `fetchDashboardStats`, `fetchDeployScript`, `fetchDeployment`, `fetchDeploymentTerminal`, `fetchDeployments`, `fetchErrorGroupPage`, `fetchEventAnalytics`, `fetchGlobalSearch`, `fetchInboxActivity`, `fetchIncidentOperations`, `fetchJob`, `fetchJobDefinitions`, `fetchJobStats`, `fetchJobs`, `fetchMailPreference`, `fetchMarkdownPreview`, `fetchMigrationOperations`, `fetchModelCapabilities`, `fetchModelCreateForm`, `fetchModelOptions`, `fetchModelRecord`, `fetchModelRelated`, `fetchNotificationDeliveries`, `fetchNotificationDeliveryHistory`, `fetchNotificationDeliveryOverview`, `fetchProjects`, `fetchQueueStats`, `fetchQueueWorkers`, `fetchRealtimeDashboard`, `fetchRecoveryOperations`, `fetchRemoteRegistry`, `fetchSalesAnalytics`, `fetchSchedulerOperations`, `fetchSearchEngineInventory`, `fetchWebAnalytics`, `filesIn`, `filterFiles`, `filterHref`, `filterProjects`, `findReadme`, `findRepositoryByPath`, `firstBatchSize`, `formErrorMessages`, `formatCount`, `formatSize`, `gapCovering`, `get`, `goToProject`, `graphRelations`, `hasExpired`, `headCommitRow`, `highlightDiffFile`, `highlightLines`, `highlightResumed`, `insightFor`, `intervalFor`, `inviteUser`, `isBehindBase`, `isCraftNative`, `isDark`, `isDraft`, `isGenerated`, `isLoginResponse`, `isMarkdown`, `isMergeStrategy`, `isNotFalse`, `isTrue`, `isTwoFactorChallenge`, `isWhitespaceOnly`, `issueStateLabel`, `issueStatePill`, `jobTiming`, `joinRefAndPath`, `keepAlive`, `keysFor`, `labelColor`, `labelTextColor`, `landablePrefix`, `landableThrough`, `languageFor`, `languageRulesFor`, `lastCommit`, `lastPage`, `latestRelease`, `layersOf`, `lineTokensFor`, `linesFor`, `listFilter`, `listTree`, `loadConversation`, `loadCoverage`, `loadReviewThreads`, `loadTemplates`, `looksLikePrerelease`, `machineAccountsAmong`, `mapDashboardInboxEntry`, `mapLine`, `markdownPreviewDocument`, `matchesQuery`, `measureScrollbarGutter`, `mergeBlockers`, `millisFor`, `mirrorFor`, `modelActionAsks`, `modelActionIconClass`, `modelActionInput`, `modelActionNotice`, `modelActionsFor`, `modelBadgeTone`, `modelBulkActionConfirm`, `modelBulkActionScope`, `modelBulkActions`, `modelBulkDeleteConfirm`, `modelBulkDeleteTargets`, `modelBulkNotice`, `modelBulkRun`, `modelBulkTargets`, `modelByteSize`, `modelCellDisplay`, `modelColumnIsDate`, `modelColumnIsNumeric`, `modelDeleteNotice`, `modelDeleteWarning`, `modelDraftChangeCount`, `modelDraftIsNew`, `modelDraftKey`, `modelDraftListRows`, `modelDraftPut`, `modelDraftRemove`, `modelDraftRestore`, `modelDraftRowLabel`, `modelDraftStored`, `modelDraftValues`, `modelDuration`, `modelFieldColumn`, `modelFieldError`, `modelFieldInputValue`, `modelFieldPayloadValue`, `modelFileIsImage`, `modelFileName`, `modelFilterChosen`, `modelFilterDay`, `modelFilterDays`, `modelFilterIsSet`, `modelFilterPresetDays`, `modelFilterRange`, `modelFilterSummary`, `modelFilterToggle`, `modelFilterValue`, `modelFiltersSet`, `modelFormFieldsFor`, `modelFormPayload`, `modelFormPrefill`, `modelFormValues`, `modelFormattedValue`, `modelListAddress`, `modelListColumnNames`, `modelListFilters`, `modelNameFromSlug`, `modelPath`, `modelRecordBackHref`, `modelRecordCreateHref`, `modelRecordEditHref`, `modelRecordHref`, `modelRecordListLabel`, `modelRecordSections`, `modelRecordTitle`, `modelRelatedAddsHere`, `modelRelatedCreateHref`, `modelRelatedListHref`, `modelRelatedRowActions`, `modelRelatedSaveChanges`, `modelRelationCell`, `modelWriteFailure`, `mountBlobWindow`, `mountDiffFiles`, `mountPublicDiff`, `moveNotes`, `noIndex`, `normalizeDeployment`, `normalizeDeploymentDetail`, `normalizeDeploymentList`, `normalizeInboxPreview`, `openProject`, `openTerminalSession`, `organizationRoleOf`, `organizationsFor`, `originFor`, `orphanMessage`, `orphanReason`, `ownersForCreate`, `packagesForView`, `pageControls`, `pageHref`, `pageMeta`, `pageNumber`, `pageOffset`, `parseCompareRefs`, `parseDashboardDate`, `parseDiff`, `parseDiffPath`, `parseDiffUrl`, `parseInboxSender`, `parseRestrictions`, `patch`, `patchFor`, `pathUnderOwner`, `peopleIn`, `planRecoveryRestore`, `poolsMaintainedBy`, `positionIn`, `post`, `preferredDark`, `pressed`, `previewDeploymentRollback`, `previewWikiMarkdown`, `previewsFor`, `previousSuccessfulRun`, `projectLocation`, `projectsForView`, `protectRecoveryPoint`, `publicApplicationUrl`, `publicDiffEnabled`, `pullRequestDiff`, `pushActorFor`, `pushState`, `pushSupported`, `pushToast`, `put`, `readBlob`, `readBlobWindow`, `readDocsPage`, `readDraft`, `readEveryPage`, `readPreferences`, `readViewed`, `reanchor`, `reconcileMigrationLedger`, `recordAnalyticsEvent`, `refLinks`, `refreshMergeability`, `registerRemoteTerminal`, `relativeTime`, `relativeTimeAt`, `renderAnnotations`, `renderBlobRows`, `renderDiffFile`, `renderLog`, `renderMarkdown`, `renderMarkdownHighlighted`, `renderTargetDiff`, `repositoryActions`, `repositoryForView`, `repositoryHeaderActions`, `repositoryPath`, `requestRemoteCommand`, `requirementSummary`, `requirementsSatisfied`, `resizeTerminalSession`, `resolveApiBaseUrl`, `resolveRepository`, `resolveVariables`, `retryFailedJobs`, `retryJob`, `retryNotificationDelivery`, `retryQueueFailures`, `reviewIsStale`, `runDeploymentRollback`, `runDuration`, `runIsFinished`, `runLabel`, `runModelAction`, `runModelActionOnEach`, `runRecoveryPolicy`, `runRecoveryRetention`, `runSchedulerTask`, `runSearch`, `runTone`, `runtimeCard`, `safeAuthRedirect`, `saveBlogPost`, `saveMailPreference`, `saveModelRecordWithRelated`, `saveModelRelated`, `scopableRepositories`, `searchLog`, `secretNames`, `sendInboxEmail`, `sendTerminalInput`, `serverMarkup`, `setDiffRequestHeaders`, `setInboxEmailReadState`, `settingsFor`, `shortSha`, `shortenForPreview`, `signatureBadge`, `slugify`, `socialCard`, `sortEntries`, `sortReleases`, `splitRefAndPath`, `sshCloneUrlFor`, `stackSummary`, `standingFor`, `startersFor`, `stateLabel`, `statePill`, `statesFor`, `streamDiffManifest`, `subjectKey`, `summarize`, `summarizeAll`, `summarizeDeployments`, `summarizeMirror`, `syntaxThemeCss`, `tagNames`, `taxTypeLabel`, `testPush`, `testRecoveryDestination`, `testSummaryForPull`, `testTrends`, `themeChoices`, `threadSlotFor`, `threadsAt`, `timestamp`, `toggleDark`, `tokenClass`, `tokensFor`, `treeRows`, `updateDeployScript`, `updateIncident`, `updateModelRecord`, `updateSchedulerTask`, `uploadModelFile`, `useAnalytics`, `useApi`, `useAppControls`, `useAuth`, `useBillable`, `useCaseBySlug`, `useCategories`, `useCategorizables`, `useCoupons`, `useCouriers`, `useCraft`, `useCraftSidebarSelection`, `useCustomers`, `useDashboard`, `useDeliveryRoutes`, `useDigitalDeliveries`, `useDirectUpload`, `useErrors`, `useGiftCards`, `useInbox`, `useJobs`, `useLicenseKeys`, `useManufacturers`, `useOrders`, `usePages`, `usePayments`, `usePosts`, `useProducts`, `useQueue`, `useRealtimeStats`, `useRecordsDashboard`, `useReleases`, `useReviews`, `useServerList`, `useShippingMethods`, `useShippingRates`, `useShippingZones`, `useTaggables`, `useTaxRates`, `useToasts`, `useUnits`, `useVariants`, `useWaitlistProducts`, `useWaitlistRestaurants`, `useWebsockets`, `useWindowControls`, `userInviteHref`, `verifyRecoveryPoint`, `verifySignature`, `viewedFromServer`, `viewedKey`, `viewerFromCookies`, `waitingFleet`, `waitingOn`, `watchJobLog`, `watchPullRequest`, `watchRun`, `wikiForView`, `wirePreferenceControls`, `writeDraft`, `writeHeaders`, `writePreferences`, `writeViewed` |
-| `auto-imports/models.ts` + ORM proxies | `AccessToken`, `AccessTokenPermission`, `AccessTokenRepository`, `Activity`, `ActivityEvent`, `AnalyticsEvent`, `AtprotoAuthRequest`, `AtprotoIdentity`, `Attachment`, `Auction`, `AuctionItem`, `AuditEvent`, `Author`, `Automation`, `AutomationRun`, `Bid`, `Board`, `BoardColumn`, `Campaign`, `CampaignSend`, `CampaignVariant`, `Card`, `CardAttachment`, `CardComment`, `Cart`, `CartItem`, `Categorizable`, `Category`, `CheckAnnotation`, `CheckRun`, `Comment`, `CommitStatus`, `CommunicationSuppression`, `ConsentEvent`, `Coupon`, `Courier`, `CourierPing`, `CoverageFile`, `Customer`, `DeliveryRoute`, `DeliveryStop`, `DeployKey`, `Deployment`, `DeploymentStatus`, `DigitalDelivery`, `Discount`, `EmailIdempotency`, `EmailList`, `EmailListSubscriber`, `EmailSuppression`, `EmailWebhookEvent`, `Environment`, `EnvironmentReviewer`, `ErrorModel`, `FailedJob`, `FeedbackToken`, `ForgeCredential`, `Form`, `FormField`, `FormSubmission`, `GdprRequest`, `GiftCard`, `GitRef`, `GitWalEntry`, `GpgKey`, `InstanceKey`, `InstanceSetting`, `Issue`, `IssueAssignee`, `IssueComment`, `IssueLabel`, `Job`, `Label`, `LicenseActivation`, `LicenseKey`, `LicenseSeat`, `Log`, `LoyaltyPoint`, `LoyaltyReward`, `MagicLinkToken`, `MailPreference`, `ManagedTest`, `Manufacturer`, `Menu`, `MenuItem`, `MergeQueueEntry`, `Milestone`, `Notification`, `NotificationDelivery`, `NotificationEventPreference`, `NotificationMute`, `NotificationPreference`, `NotificationSchedule`, `NotificationSubscription`, `Operation`, `Order`, `OrderIdempotency`, `OrderItem`, `OrgMember`, `Organization`, `OwnerAlias`, `Page`, `PageRevision`, `PagesSite`, `PasswordReset`, `Payment`, `PaymentMethod`, `PaymentProduct`, `PaymentTransaction`, `PaymentWebhookEvent`, `PersonalAccessToken`, `Pledge`, `PluginPolicy`, `Post`, `PostPurchaseOffer`, `PostPurchaseOfferResponse`, `PrintDevice`, `Product`, `ProductUnit`, `ProductVariant`, `Project`, `ProjectColumn`, `ProjectItem`, `ProtectedBranch`, `PullRequest`, `PullRequestReview`, `PullRequestReviewer`, `PushSubscription`, `QueryLog`, `QueueCircuitState`, `QueueWorker`, `Reaction`, `Receipt`, `RecoveryCode`, `Redirect`, `Referral`, `ReferralCode`, `RegistryPackage`, `Release`, `ReleaseAsset`, `RepairAttempt`, `RepairSetting`, `RepoCollaborator`, `RepoTopic`, `Repository`, `RepositoryContributor`, `RepositoryLabel`, `RepositoryLanguage`, `RepositoryLfsLock`, `RepositoryMirror`, `Review`, `ReviewCheckpoint`, `ReviewComment`, `ReviewDraft`, `ReviewThread`, `ReviewedFile`, `RunMetadatum`, `Runner`, `RunnerGroupBackoff`, `RunnerPool`, `RunnerPoolMaintainer`, `RunnerPoolRepository`, `RunnerQueue`, `RunnerRegistrationToken`, `SenderDomain`, `ShippingMethod`, `ShippingRate`, `ShippingZone`, `Site`, `SiteDomain`, `SmsOptOut`, `SocialAccount`, `SocialPost`, `SshKey`, `SsoIdentity`, `Star`, `StorageItem`, `StorageItemTask`, `Subscriber`, `SubscriberEmail`, `Subscription`, `Tag`, `TaxRate`, `Team`, `TeamInvitation`, `TeamMember`, `TeamRepository`, `TestExecution`, `TestMonitor`, `TestRun`, `TestSuite`, `TimelineEntry`, `TokenUsageWindow`, `Transaction`, `UsageEvent`, `User`, `UserEmail`, `WaitlistProduct`, `WaitlistRestaurant`, `Watch`, `Webhook`, `WebhookDelivery`, `Websocket`, `WikiPage`, `WikiRevision`, `Workflow`, `WorkflowArtifact`, `WorkflowCacheEntry`, `WorkflowJob`, `WorkflowJobClaim`, `WorkflowJobLog`, `WorkflowJournalEntry`, `WorkflowNotificationRule`, `WorkflowRun`, `WorkflowRunEvent`, `WorkflowSecret`, `WorkflowStep`, `WorkflowStepAttempt`, `WorkflowTemplate`, `WorkflowVariable`, `WorkflowVersion`, `WorkflowVersionJob`, `WorkflowVersionStep` |
-| `auto-imports/jobs.ts` | `AuditRefDriftJob`, `AutoscaleRunnersJob`, `CheckpointRepositoriesJob`, `CollectCachesJob`, `DeliverWebhookJob`, `DispatchScheduledWorkflowsJob`, `EndDueWaitsJob`, `EvaluateTestMonitorsJob`, `ExampleJob`, `ExampleTwoJob`, `ExpireArtifactsJob`, `ExpireJobLogsJob`, `ExpireTestHistoryJob`, `FailImpossibleJobsJob`, `GenerateStoragePreviewJob`, `ImportRepositoryJob`, `IndexCodeJob`, `IndexMirrorSearchJob`, `IndexRepositoryJob`, `Inspire`, `MeasureContributorsJob`, `MeasureLanguagesJob`, `MigrateBlobsJob`, `MirrorActionsJob`, `MirrorMetadataSyncJob`, `MirrorSweepJob`, `MirrorSyncJob`, `OptimizeStorageImageJob`, `ProcessPushJob`, `PruneModelsJob`, `PruneQueryLogsJob`, `PruneRetainedDataJob`, `PublishScheduledPagesJob`, `ReclaimLapsedLeasesJob`, `ReconcileWalJob`, `ReleaseEnvironmentWaitsJob`, `RepairJob`, `RepositoryMaintenanceJob`, `SendCampaignJob`, `SendDigestJob`, `SendEmailJob`, `SendNotificationJob`, `SendPasswordResetEmailJob`, `SendWelcomeEmail`, `SnapshotRepositoriesJob`, `SyncGitHubAccountJob`, `SyncSearchIndexJob`, `TagStorageMediaJob`, `TranscodeStorageVideoJob`, `WakeSleepingRunsJob`, `WarnExpiringTokensJob` |
+| `@stacksjs/utils` | `Benchmark`, `CircuitBreaker`, `Concurrency`, `Context`, `Lottery`, `Num`, `Once`, `Process`, `Sleep`, `Uri`, `defer`, `once`, `throwIf` |
+| `@stacksjs/utils` | `throwUnless` |
+| `@stacksjs/http` | `Http` |
+| `@stacksjs/cache` | `cache` |
+| `@stacksjs/health` | `Health` |
+| `@stacksjs/debugbar` | `Pulse` |
+| `@stacksjs/strings` | `Str` |
+| `@stacksjs/datetime` | `CarbonInterval`, `CarbonPeriod`, `DateTime`, `now` |
+| `auto-imports/functions.ts` | `AI_PROMPT_PRESETS`, `AUTH_DEFAULT_MESSAGES`, `BLOB_WINDOW_LINES`, `BUILDER_BLOCK_CATALOG`, `BUILDER_HISTORY_LIMIT` |
+| `auto-imports/functions.ts` | `BUILDER_PALETTE_PRESETS`, `CARD_HEIGHT`, `CARD_MIME`, `CARD_WIDTH`, `COMPARISONS`, `CONVERSATION_PAGE_SIZE` |
+| `auto-imports/functions.ts` | `DASHBOARD_LOADER_DELAY`, `DASHBOARD_ONBOARDING_SHORTCUTS`, `DASHBOARD_SHORTCUT_GROUPS`, `DEFAULT_CARD` |
+| `auto-imports/functions.ts` | `DEFAULT_HEIGHT_METRICS`, `DEFAULT_PREFERENCES`, `DEFAULT_SYNTAX_THEME`, `DRAFT_SAVE_DELAY`, `DashboardApiEnvironmentError` |
+| `auto-imports/functions.ts` | `DashboardApiError`, `DashboardConnectionError`, `FAILURE_TITLES`, `FEATURES`, `FEATURE_GROUPS`, `GITIGNORES`, `LARGEST_PAGE` |
+| `auto-imports/functions.ts` | `LICENSES`, `LOG_TAIL_LINES`, `MARKDOWN_MARKS`, `MARKDOWN_PREVIEW_POLICY`, `MAX_BLOB_BYTES`, `MAX_COMPARED_FILES` |
+| `auto-imports/functions.ts` | `MAX_LISTED_ROWS`, `MFA_ENROLLMENT_PAGE`, `MIN_PASSWORD`, `MODEL_BADGE_COLUMNS`, `MODEL_FILTER_PRESETS`, `MOUNT`, `NO_WRITES` |
+| `auto-imports/functions.ts` | `PAGE_SIZE`, `PASSWORD_CHANGE_PAGE`, `RUN_STATES`, `SEARCHABLE_SCOPES`, `SITE_CARD_ALT`, `SITE_DESCRIPTION`, `SITE_NAME` |
+| `auto-imports/functions.ts` | `SITE_URL`, `SOURCE_CLONE_URL`, `SOURCE_ISSUES_PATH`, `SOURCE_OWNER`, `SOURCE_PATH`, `SOURCE_PULLS_PATH`, `SOURCE_REPOSITORY` |
+| `auto-imports/functions.ts` | `SSR_DIFF_BYTE_LIMIT`, `UPSTREAM_URL`, `USE_CASES`, `abbreviateCount`, `aboutFor`, `absolute`, `addProject`, `afterSignIn` |
+| `auto-imports/functions.ts` | `aliasTarget`, `allowedStrategies`, `anchorThreads`, `annotationsByLine`, `annotationsForLine`, `applicationSearchPages` |
+| `auto-imports/functions.ts` | `applyColourScheme`, `applyMarkdown`, `applyMigrationOperations`, `applyPreferences`, `applyStoredToken`, `applySyntaxTheme` |
+| `auto-imports/functions.ts` | `approvalsSatisfied`, `artifactSize`, `askBuddy`, `assignLocation`, `attr`, `authGuard`, `authMessage`, `authorIsLocal` |
+| `auto-imports/functions.ts` | `authorLabel`, `badgeClassToggles`, `badgeClasses`, `badgeDotClassToggles`, `badgeDotClasses`, `badgeShowsDot`, `blockIconFor` |
+| `auto-imports/functions.ts` | `blockLabelFor`, `blockedBy`, `branchExists`, `branchNames`, `breadcrumbs`, `buildRunChart`, `buildStack` |
+| `auto-imports/functions.ts` | `buildStarterTemplate`, `buttonIconOnlySizeClasses`, `buttonSizeClasses`, `buttonStateToggles`, `buttonVariantClasses` |
+| `auto-imports/functions.ts` | `buttonVariantToggles`, `canonical`, `changedPathsFor`, `checksPanel`, `childPath`, `clearAllToasts`, `clearBuddyChat` |
+| `auto-imports/functions.ts` | `clearDashboardClientCaches`, `cloneBuilderDocument`, `cloneUrlFor`, `closeTerminalSession`, `combinedState`, `commitCount` |
+| `auto-imports/functions.ts` | `commitDetail`, `commitDiff`, `commitHistory`, `commitRows`, `commitsOnBranch`, `compareDiffText`, `compareRefs` |
+| `auto-imports/functions.ts` | `compareRunJobs`, `compareTableValues`, `compareTags`, `comparisonBySlug`, `compileClientStxPreview`, `contributorRows` |
+| `auto-imports/functions.ts` | `conversationPageHref`, `conversationPageNumber`, `cookieJarFromHeader`, `copyToClipboard`, `countLabel` |
+| `auto-imports/functions.ts` | `createBuilderHistory`, `createClientBlock`, `createCommerceResource`, `createDashboardResource` |
+| `auto-imports/functions.ts` | `createDashboardShortcutHandler`, `createDashboardSidebarOrder`, `createDefaultClientBlockProps`, `createDiffViewer` |
+| `auto-imports/functions.ts` | `createFileList`, `createHoneypot`, `createModelRecord`, `createRecoveryDestination`, `createRecoveryPolicy`, `createResource` |
+| `auto-imports/functions.ts` | `createReviewStore`, `criticalPath`, `crossFileMoves`, `csrfToken`, `dashboardApi`, `dashboardDownload` |
+| `auto-imports/functions.ts` | `dashboardLoaderTimer`, `dashboardReloadingClass`, `dashboardStream`, `decideRelease`, `declaredLanguage`, `defaultStrategy` |
+| `auto-imports/functions.ts` | `del`, `deleteBlogPost`, `deleteInboxEmail`, `deleteModelRecord`, `deleteModelRecords`, `deployKeysFor`, `describeAuthError` |
+| `auto-imports/functions.ts` | `describeFailure`, `diffTotals`, `disablePush`, `dismissToast`, `downloadDashboardInboxAttachment`, `draftFromServer` |
+| `auto-imports/functions.ts` | `enablePush`, `ensureCraftNativeSidebarMarker`, `entryIcon`, `entrySentence`, `errorGroupParams`, `escapeDashboardCsvCell` |
+| `auto-imports/functions.ts` | `eventsFromText`, `explainWaiting`, `failureSummaries`, `featureBySlug`, `featuresIn`, `fetchAuditOperations` |
+| `auto-imports/functions.ts` | `fetchBillingOverview`, `fetchBlogPost`, `fetchBlogPosts`, `fetchBuddyChat`, `fetchCampaignAnalytics`, `fetchCapturedMail` |
+| `auto-imports/functions.ts` | `fetchCapturedMailMessage`, `fetchChangeOperations`, `fetchDashboardData`, `fetchDashboardHome`, `fetchDashboardInbox` |
+| `auto-imports/functions.ts` | `fetchDashboardInboxBody`, `fetchDashboardQueries`, `fetchDashboardQuery`, `fetchDashboardStats`, `fetchDeployScript` |
+| `auto-imports/functions.ts` | `fetchDeployment`, `fetchDeploymentTerminal`, `fetchDeployments`, `fetchErrorGroupPage`, `fetchEventAnalytics` |
+| `auto-imports/functions.ts` | `fetchGlobalSearch`, `fetchInboxActivity`, `fetchIncidentOperations`, `fetchJob`, `fetchJobDefinitions`, `fetchJobStats` |
+| `auto-imports/functions.ts` | `fetchJobs`, `fetchMailPreference`, `fetchMarkdownPreview`, `fetchMigrationOperations`, `fetchModelCapabilities` |
+| `auto-imports/functions.ts` | `fetchModelCreateForm`, `fetchModelOptions`, `fetchModelOverview`, `fetchModelRecord`, `fetchModelRelated` |
+| `auto-imports/functions.ts` | `fetchNotificationDeliveries`, `fetchNotificationDeliveryHistory`, `fetchNotificationDeliveryOverview`, `fetchProjects` |
+| `auto-imports/functions.ts` | `fetchQueueStats`, `fetchQueueWorkers`, `fetchRealtimeDashboard`, `fetchRecoveryOperations`, `fetchRemoteRegistry` |
+| `auto-imports/functions.ts` | `fetchSalesAnalytics`, `fetchSchedulerOperations`, `fetchSearchEngineInventory`, `fetchWebAnalytics`, `filesIn` |
+| `auto-imports/functions.ts` | `filesPastRowLimit`, `filterDashboardShortcutGroups`, `filterFiles`, `filterHref`, `filterProjects`, `findReadme` |
+| `auto-imports/functions.ts` | `findRepositoryByPath`, `firstBatchSize`, `fontClassFor`, `fontStyleFor`, `formErrorMessages`, `formatCount`, `formatDuration` |
+| `auto-imports/functions.ts` | `formatSize`, `formatTableCsvValue`, `gapCovering`, `get`, `goToProject`, `graphRelations`, `hasExpired`, `headCommitRow` |
+| `auto-imports/functions.ts` | `highlightDiffFile`, `highlightLines`, `highlightResumed`, `insertBuilderBlockAfter`, `insightFor`, `intervalFor` |
+| `auto-imports/functions.ts` | `inviteUser`, `isBehindBase`, `isCraftNative`, `isDark`, `isDraft`, `isEditableKeyboardTarget`, `isGenerated` |
+| `auto-imports/functions.ts` | `isLoginResponse`, `isMarkdown`, `isMergeStrategy`, `isNotFalse`, `isShortcutEditableTarget`, `isTrue`, `isTwoFactorChallenge` |
+| `auto-imports/functions.ts` | `isWhitespaceOnly`, `issueStateLabel`, `issueStatePill`, `jobTiming`, `joinRefAndPath`, `keepAlive`, `keysFor`, `labelColor` |
+| `auto-imports/functions.ts` | `labelTextColor`, `landablePrefix`, `landableThrough`, `languageFor`, `languageRulesFor`, `lastCommit`, `lastPage` |
+| `auto-imports/functions.ts` | `latestRelease`, `layersOf`, `lineTokensFor`, `linesFor`, `listFilter`, `listTree`, `loadConversation`, `loadCoverage` |
+| `auto-imports/functions.ts` | `loadReviewThreads`, `loadTemplates`, `localDay`, `localizeAuthHref`, `looksLikePrerelease`, `machineAccountsAmong` |
+| `auto-imports/functions.ts` | `mapDashboardInboxEntry`, `mapLine`, `markdownPreviewDocument`, `matchesDashboardShortcut`, `matchesQuery` |
+| `auto-imports/functions.ts` | `matchesTableColumnFilter`, `measureScrollbarGutter`, `mergeBlockers`, `midSentence`, `millisFor`, `mirrorFor` |
+| `auto-imports/functions.ts` | `modelActionAsks`, `modelActionIconClass`, `modelActionInput`, `modelActionNotice`, `modelActionsFor`, `modelBadgeTone` |
+| `auto-imports/functions.ts` | `modelBulkActionConfirm`, `modelBulkActionScope`, `modelBulkActions`, `modelBulkDeleteConfirm`, `modelBulkDeleteTargets` |
+| `auto-imports/functions.ts` | `modelBulkNotice`, `modelBulkRun`, `modelBulkTargets`, `modelByteSize`, `modelCellDisplay`, `modelColumnIsDate` |
+| `auto-imports/functions.ts` | `modelColumnIsNumeric`, `modelDeleteNotice`, `modelDeleteWarning`, `modelDraftChangeCount`, `modelDraftIsNew`, `modelDraftKey` |
+| `auto-imports/functions.ts` | `modelDraftListRows`, `modelDraftPut`, `modelDraftRemove`, `modelDraftRestore`, `modelDraftRowLabel`, `modelDraftStored` |
+| `auto-imports/functions.ts` | `modelDraftValues`, `modelDuration`, `modelFieldColumn`, `modelFieldError`, `modelFieldInputValue`, `modelFieldPayloadValue` |
+| `auto-imports/functions.ts` | `modelFileIsImage`, `modelFileName`, `modelFilterChosen`, `modelFilterDay`, `modelFilterDays`, `modelFilterIsSet` |
+| `auto-imports/functions.ts` | `modelFilterPresetDays`, `modelFilterRange`, `modelFilterSummary`, `modelFilterToggle`, `modelFilterValue`, `modelFiltersSet` |
+| `auto-imports/functions.ts` | `modelFormFieldsFor`, `modelFormPayload`, `modelFormPrefill`, `modelFormValues`, `modelFormattedValue`, `modelListAddress` |
+| `auto-imports/functions.ts` | `modelListColumnNames`, `modelListFilters`, `modelNameFromSlug`, `modelPath`, `modelRecordBackHref`, `modelRecordCreateHref` |
+| `auto-imports/functions.ts` | `modelRecordEditHref`, `modelRecordHref`, `modelRecordListLabel`, `modelRecordSections`, `modelRecordTitle` |
+| `auto-imports/functions.ts` | `modelRelatedAddsHere`, `modelRelatedCreateHref`, `modelRelatedListHref`, `modelRelatedRowActions`, `modelRelatedSaveChanges` |
+| `auto-imports/functions.ts` | `modelRelationCell`, `modelWriteFailure`, `mountBlobWindow`, `mountDiffFiles`, `mountPublicDiff`, `moveNotes`, `muteLabels` |
+| `auto-imports/functions.ts` | `noIndex`, `normalizeDeployment`, `normalizeDeploymentDetail`, `normalizeDeploymentList`, `normalizeInboxPreview` |
+| `auto-imports/functions.ts` | `openGlobalSearch`, `openProject`, `openTerminalSession`, `organizationRoleOf`, `organizationsFor`, `originFor` |
+| `auto-imports/functions.ts` | `orphanMessage`, `orphanReason`, `ownersForCreate`, `packagesForView`, `pageControls`, `pageHref`, `pageMeta`, `pageNumber` |
+| `auto-imports/functions.ts` | `pageOffset`, `palettePresetFor`, `parseCompareRefs`, `parseDashboardDate`, `parseDiff`, `parseDiffPath`, `parseDiffUrl` |
+| `auto-imports/functions.ts` | `parseInboxSender`, `parseRestrictions`, `patch`, `patchFor`, `pathUnderOwner`, `pauseToast`, `peopleIn` |
+| `auto-imports/functions.ts` | `planRecoveryRestore`, `poolsMaintainedBy`, `positionIn`, `post`, `preferredDark`, `pressed`, `previewDeploymentRollback` |
+| `auto-imports/functions.ts` | `previewWikiMarkdown`, `previewsFor`, `previousSuccessfulRun`, `projectLocation`, `projectsForView`, `protectRecoveryPoint` |
+| `auto-imports/functions.ts` | `protectionFor`, `publicApplicationUrl`, `publicDiffEnabled`, `pullRequestDiff`, `pushActorFor`, `pushBuilderHistory` |
+| `auto-imports/functions.ts` | `pushState`, `pushSupported`, `pushToast`, `put`, `readBlob`, `readBlobWindow`, `readDocsPage`, `readDraft`, `readEveryPage` |
+| `auto-imports/functions.ts` | `readLogTail`, `readPreferences`, `readViewed`, `reanchor`, `reconcileMigrationLedger`, `recordAnalyticsEvent` |
+| `auto-imports/functions.ts` | `redoBuilderHistory`, `refLinks`, `refreshMergeability`, `registerRemoteTerminal`, `relativeTime`, `relativeTimeAt` |
+| `auto-imports/functions.ts` | `renderAnnotations`, `renderBlobRows`, `renderDiffFile`, `renderLog`, `renderMarkdown`, `renderMarkdownHighlighted` |
+| `auto-imports/functions.ts` | `renderTargetDiff`, `renderUndrawnFile`, `reorderBuilderBlocks`, `repositoryActions`, `repositoryForView` |
+| `auto-imports/functions.ts` | `repositoryHeaderActions`, `repositoryPath`, `requestRemoteCommand`, `requestedAuthReturn`, `requirementSummary` |
+| `auto-imports/functions.ts` | `requirementsSatisfied`, `resizeTerminalSession`, `resolveApiBaseUrl`, `resolveAuthI18n`, `resolveIssueNarrowing` |
+| `auto-imports/functions.ts` | `resolveRepository`, `resolveVariables`, `resumeToast`, `retryFailedJobs`, `retryJob`, `retryNotificationDelivery` |
+| `auto-imports/functions.ts` | `retryQueueFailures`, `reviewIsStale`, `reviewersWithAuthority`, `routePreviewForViewPath`, `runDeploymentRollback` |
+| `auto-imports/functions.ts` | `runDuration`, `runIsFinished`, `runLabel`, `runModelAction`, `runModelActionOnEach`, `runRecoveryPolicy` |
+| `auto-imports/functions.ts` | `runRecoveryRetention`, `runSchedulerTask`, `runSearch`, `runTone`, `runtimeCard`, `safeAuthRedirect`, `safeAuthReturn` |
+| `auto-imports/functions.ts` | `safeHttpUrl`, `saveBlogPost`, `saveMailPreference`, `saveModelRecordWithRelated`, `saveModelRelated`, `scopableRepositories` |
+| `auto-imports/functions.ts` | `scrollElementIntoView`, `searchLog`, `secretNames`, `sendInboxEmail`, `sendTerminalInput`, `serverMarkup` |
+| `auto-imports/functions.ts` | `setDiffRequestHeaders`, `setInboxEmailReadState`, `settingsFor`, `shortSha`, `shortenForPreview`, `signatureBadge` |
+| `auto-imports/functions.ts` | `siteUrlFrom`, `skeletonRange`, `skeletonSize`, `slugify`, `socialCard`, `socialSignInHref`, `sortEntries`, `sortReleases` |
+| `auto-imports/functions.ts` | `splitRefAndPath`, `sshCloneUrlFor`, `stackSummary`, `standingFor`, `startersFor`, `stateLabel`, `statePill`, `statesFor` |
+| `auto-imports/functions.ts` | `streamDiffManifest`, `subjectKey`, `summarize`, `summarizeAll`, `summarizeDeployments`, `summarizeMirror`, `syntaxThemeCss` |
+| `auto-imports/functions.ts` | `tagNames`, `taxTypeLabel`, `testPush`, `testRecoveryDestination`, `testSummaryForPull`, `testTrends`, `themeChoices` |
+| `auto-imports/functions.ts` | `threadSlotFor`, `threadsAt`, `timestamp`, `toggleDark`, `tokenClass`, `tokensFor`, `treeRows`, `triggerCsvBlobDownload` |
+| `auto-imports/functions.ts` | `triggerJsonBlobDownload`, `triggerTextBlobDownload`, `undoBuilderHistory`, `updateDeployScript`, `updateIncident` |
+| `auto-imports/functions.ts` | `updateModelRecord`, `updateSchedulerTask`, `uploadModelFile`, `useAnalytics`, `useApi`, `useAppControls`, `useAuth` |
+| `auto-imports/functions.ts` | `useBillable`, `useCaseBySlug`, `useCategories`, `useCoupons`, `useCouriers`, `useCraft`, `useCraftSidebarSelection` |
+| `auto-imports/functions.ts` | `useCustomers`, `useDashboard`, `useDeliveryRoutes`, `useDigitalDeliveries`, `useDirectUpload`, `useErrors`, `useGiftCards` |
+| `auto-imports/functions.ts` | `useInbox`, `useJobs`, `useLicenseKeys`, `useManufacturers`, `useOrders`, `usePayments`, `useProducts`, `useQueue` |
+| `auto-imports/functions.ts` | `useRealtimeStats`, `useRecordsDashboard`, `useReleases`, `useReviews`, `useServerList`, `useShippingMethods` |
+| `auto-imports/functions.ts` | `useShippingRates`, `useShippingZones`, `useTaxRates`, `useToasts`, `useUnits`, `useVariants`, `useWaitlistProducts` |
+| `auto-imports/functions.ts` | `useWaitlistRestaurants`, `useWindowControls`, `userInviteHref`, `verifyRecoveryPoint`, `verifySignature`, `viewedFromServer` |
+| `auto-imports/functions.ts` | `viewedKey`, `viewerFromCookies`, `waitingFleet`, `waitingOn`, `watchJobLog`, `watchPullRequest`, `watchRun`, `wikiForView` |
+| `auto-imports/functions.ts` | `wirePreferenceControls`, `withAuthReturn`, `writeDraft`, `writeHeaders`, `writePreferences`, `writeViewed` |
+| `auto-imports/models.ts` + ORM proxies | `AccessToken`, `AccessTokenPermission`, `AccessTokenRepository`, `Activity`, `ActivityEvent`, `AnalyticsEvent` |
+| `auto-imports/models.ts` + ORM proxies | `ApiKey`, `AtprotoAuthRequest`, `AtprotoIdentity`, `Attachment`, `Auction`, `AuctionItem`, `AuditEvent`, `Author` |
+| `auto-imports/models.ts` + ORM proxies | `Automation`, `AutomationRun`, `Bid`, `Board`, `BoardColumn`, `Campaign`, `CampaignSend`, `CampaignVariant`, `Card` |
+| `auto-imports/models.ts` + ORM proxies | `CardAttachment`, `CardComment`, `Cart`, `CartItem`, `Categorizable`, `Category`, `CheckAnnotation`, `CheckRun` |
+| `auto-imports/models.ts` + ORM proxies | `Comment`, `CommitStatus`, `CommunicationSuppression`, `ConsentEvent`, `Coupon`, `Courier`, `CourierPing` |
+| `auto-imports/models.ts` + ORM proxies | `CoverageFile`, `Customer`, `DashboardPreference`, `DashboardSetupToken`, `DeliveryRoute`, `DeliveryStop` |
+| `auto-imports/models.ts` + ORM proxies | `DeployKey`, `Deployment`, `DeploymentStatus`, `DigitalDelivery`, `Discount`, `EmailIdempotency`, `EmailList` |
+| `auto-imports/models.ts` + ORM proxies | `EmailListSubscriber`, `EmailSuppression`, `EmailWebhookEvent`, `Environment`, `EnvironmentReviewer`, `ErrorModel` |
+| `auto-imports/models.ts` + ORM proxies | `FailedJob`, `FeedbackToken`, `ForgeCredential`, `Form`, `FormField`, `FormSubmission`, `GdprRequest`, `GiftCard` |
+| `auto-imports/models.ts` + ORM proxies | `GitRef`, `GitWalEntry`, `GpgKey`, `InstanceKey`, `InstanceSetting`, `Issue`, `IssueAssignee`, `IssueComment` |
+| `auto-imports/models.ts` + ORM proxies | `IssueLabel`, `Job`, `Label`, `LicenseActivation`, `LicenseKey`, `LicenseSeat`, `Log`, `LoyaltyPoint` |
+| `auto-imports/models.ts` + ORM proxies | `LoyaltyReward`, `MagicLinkToken`, `MailPreference`, `ManagedTest`, `Manufacturer`, `Menu`, `MenuItem` |
+| `auto-imports/models.ts` + ORM proxies | `MergeQueueEntry`, `Milestone`, `Notification`, `NotificationDelivery`, `NotificationEventPreference` |
+| `auto-imports/models.ts` + ORM proxies | `NotificationMute`, `NotificationPreference`, `NotificationSchedule`, `NotificationSubscription`, `Operation` |
+| `auto-imports/models.ts` + ORM proxies | `Order`, `OrderIdempotency`, `OrderItem`, `OrgMember`, `Organization`, `OutboundWebhookDelivery` |
+| `auto-imports/models.ts` + ORM proxies | `OutboundWebhookEndpoint`, `OwnerAlias`, `Page`, `PageRevision`, `PagesSite`, `PasswordReset`, `Payment` |
+| `auto-imports/models.ts` + ORM proxies | `PaymentMethod`, `PaymentProduct`, `PaymentTransaction`, `PaymentWebhookEvent`, `PersonalAccessToken`, `Pledge` |
+| `auto-imports/models.ts` + ORM proxies | `PluginPolicy`, `Post`, `PostPurchaseOffer`, `PostPurchaseOfferResponse`, `PrintDevice`, `Product`, `ProductUnit` |
+| `auto-imports/models.ts` + ORM proxies | `ProductVariant`, `Project`, `ProjectColumn`, `ProjectItem`, `ProtectedBranch`, `PullRequest`, `PullRequestReview` |
+| `auto-imports/models.ts` + ORM proxies | `PullRequestReviewer`, `PushSubscription`, `QuarantinedFile`, `QueryLog`, `QueueCircuitState`, `QueueWorker` |
+| `auto-imports/models.ts` + ORM proxies | `Reaction`, `Receipt`, `RecoveryCode`, `Redirect`, `Referral`, `ReferralCode`, `RegistryPackage`, `Release` |
+| `auto-imports/models.ts` + ORM proxies | `ReleaseAsset`, `RepairAttempt`, `RepairSetting`, `RepoCollaborator`, `RepoTopic`, `Repository` |
+| `auto-imports/models.ts` + ORM proxies | `RepositoryContributor`, `RepositoryLabel`, `RepositoryLanguage`, `RepositoryLfsLock`, `RepositoryMirror`, `Review` |
+| `auto-imports/models.ts` + ORM proxies | `ReviewCheckpoint`, `ReviewComment`, `ReviewDraft`, `ReviewThread`, `ReviewedFile`, `RunMetadatum`, `Runner` |
+| `auto-imports/models.ts` + ORM proxies | `RunnerGroupBackoff`, `RunnerPool`, `RunnerPoolMaintainer`, `RunnerPoolRepository`, `RunnerQueue` |
+| `auto-imports/models.ts` + ORM proxies | `RunnerRegistrationToken`, `SenderDomain`, `ShippingMethod`, `ShippingRate`, `ShippingZone`, `Site`, `SiteDomain` |
+| `auto-imports/models.ts` + ORM proxies | `SmsOptOut`, `SocialAccount`, `SocialPost`, `SshKey`, `SsoIdentity`, `Star`, `StorageItem`, `StorageItemTask` |
+| `auto-imports/models.ts` + ORM proxies | `Subscriber`, `SubscriberEmail`, `Subscription`, `Tag`, `TaxRate`, `Team`, `TeamInvitation`, `TeamMember` |
+| `auto-imports/models.ts` + ORM proxies | `TeamRepository`, `TestExecution`, `TestMonitor`, `TestRun`, `TestSuite`, `TimelineEntry`, `TokenUsageWindow` |
+| `auto-imports/models.ts` + ORM proxies | `Transaction`, `UsageEvent`, `User`, `UserEmail`, `WaitlistProduct`, `WaitlistRestaurant`, `Watch`, `Webhook` |
+| `auto-imports/models.ts` + ORM proxies | `WebhookDelivery`, `Websocket`, `WikiPage`, `WikiRevision`, `Workflow`, `WorkflowArtifact`, `WorkflowCacheEntry` |
+| `auto-imports/models.ts` + ORM proxies | `WorkflowJob`, `WorkflowJobClaim`, `WorkflowJobLog`, `WorkflowJournalEntry`, `WorkflowNotificationRule` |
+| `auto-imports/models.ts` + ORM proxies | `WorkflowRun`, `WorkflowRunEvent`, `WorkflowSecret`, `WorkflowStep`, `WorkflowStepAttempt`, `WorkflowTemplate` |
+| `auto-imports/models.ts` + ORM proxies | `WorkflowVariable`, `WorkflowVersion`, `WorkflowVersionJob`, `WorkflowVersionStep` |
+| `auto-imports/jobs.ts` | `AuditRefDriftJob`, `AutoscaleRunnersJob`, `CheckpointRepositoriesJob`, `CleanupAbandonedCartsJob`, `CollectCachesJob` |
+| `auto-imports/jobs.ts` | `DeliverWebhookJob`, `DispatchAbandonedCartRecoveryJob`, `DispatchScheduledWorkflowsJob`, `EndDueWaitsJob` |
+| `auto-imports/jobs.ts` | `EvaluateTestMonitorsJob`, `ExampleJob`, `ExampleTwoJob`, `ExpireArtifactsJob`, `ExpireJobLogsJob`, `ExpireTestHistoryJob` |
+| `auto-imports/jobs.ts` | `FailImpossibleJobsJob`, `GenerateStoragePreviewJob`, `ImportRepositoryJob`, `IndexCodeJob`, `IndexMirrorSearchJob` |
+| `auto-imports/jobs.ts` | `IndexRepositoryJob`, `Inspire`, `MeasureContributorsJob`, `MeasureLanguagesJob`, `MigrateBlobsJob`, `MirrorActionsJob` |
+| `auto-imports/jobs.ts` | `MirrorMetadataSyncJob`, `MirrorSweepJob`, `MirrorSyncJob`, `OptimizeStorageImageJob`, `ProcessPushJob`, `PruneAnalyticsEventsJob` |
+| `auto-imports/jobs.ts` | `PruneModelsJob`, `PruneQuarantinedFilesJob`, `PruneQueryLogsJob`, `PruneRetainedDataJob`, `PublishScheduledPagesJob` |
+| `auto-imports/jobs.ts` | `PurgeCdnJob`, `ReclaimLapsedLeasesJob`, `ReconcileWalJob`, `RelayOutboxJob`, `ReleaseEnvironmentWaitsJob` |
+| `auto-imports/jobs.ts` | `ReleaseExpiredHoldsJob`, `ReleaseStaleUpsellsJob`, `RepairJob`, `RepositoryMaintenanceJob`, `ResumeSleepingWorkflowsJob` |
+| `auto-imports/jobs.ts` | `RetryUnconfirmedRefundsJob`, `RollupDailyAnalyticsJob`, `ScanStagedUploadJob`, `ScanStorageFileJob`, `SendCampaignJob` |
+| `auto-imports/jobs.ts` | `SendDigestJob`, `SendEmailJob`, `SendMagicLinkJob`, `SendNotificationJob`, `SendPasswordResetEmailJob`, `SendWelcomeEmail` |
+| `auto-imports/jobs.ts` | `SnapshotRepositoriesJob`, `SyncGitHubAccountJob`, `SyncSearchIndexJob`, `TagStorageMediaJob`, `TranscodeStorageVideoJob` |
+| `auto-imports/jobs.ts` | `WakeSleepingRunsJob`, `WarnExpiringTokensJob` |
 | `auto-imports/controllers.ts` | `ComingSoonController`, `QueryController` |
 
 Platform globals keep their built-in meaning. Import colliding app exports explicitly.
@@ -57,7 +216,16 @@ read stacks-composables/BROWSER.md for signatures before using them.
 
 ### Runtime and compiler bindings
 
-`batch`, `cachedQuery`, `clearServerData`, `computed`, `configureFetch`, `defineStore`, `derived`, `drawer`, `effect`, `flushKeptState`, `forgetKeptState`, `goBack`, `goForward`, `inject`, `invalidateRoute`, `isDerived`, `isSignal`, `keptState`, `memo`, `modal`, `navigate`, `nextTick`, `onBeforeMount`, `onBeforeUnmount`, `onDestroy`, `onMount`, `onMounted`, `onUnmounted`, `peek`, `provide`, `reactive`, `ref`, `refDebounced`, `refresh`, `registerStoresClient`, `setKeptScope`, `setRouteParams`, `sharedRequest`, `state`, `stx`, `stxAlert`, `stxConfirm`, `toast`, `untrack`, `useAsync`, `useBroadcastStream`, `useClickOutside`, `useColorMode`, `useCookie`, `useCounter`, `useDark`, `useDebounce`, `useDebounceFn`, `useDebouncedValue`, `useDocumentVisibility`, `useEventListener`, `useFetch`, `useFocus`, `useHead`, `useId`, `useInterval`, `useLocalStorage`, `useMediaQuery`, `useModel`, `useMutation`, `useNativeDesktop`, `useOptimistic`, `usePreferredContrast`, `usePreferredDark`, `usePreferredLight`, `usePreferredReducedMotion`, `useQuery`, `useReactiveProp`, `useRef`, `useRoute`, `useRouteParam`, `useRouteParams`, `useScrollLock`, `useSearchParams`, `useSeoMeta`, `useSessionStorage`, `useSlots`, `useStore`, `useThrottle`, `useThrottleFn`, `useTimeout`, `useTimeoutFn`, `useToggle`, `useWebSocket`, `watch`, `watchEffect`, `watchMultiple`
+`batch`, `cachedQuery`, `clearServerData`, `computed`, `configureFetch`, `defineStore`, `derived`, `drawer`, `effect`, `flushKeptState`, `forgetKeptState`
+`goBack`, `goForward`, `inject`, `invalidateRoute`, `isDerived`, `isSignal`, `keptState`, `memo`, `modal`, `navigate`, `nextTick`, `onBeforeMount`
+`onBeforeUnmount`, `onDestroy`, `onMount`, `onMounted`, `onUnmounted`, `peek`, `provide`, `reactive`, `ref`, `refDebounced`, `refresh`, `registerStoresClient`
+`setKeptScope`, `setRouteParams`, `sharedRequest`, `state`, `stx`, `stxAlert`, `stxConfirm`, `toRaw`, `toast`, `untrack`, `useAsync`, `useAsyncData`
+`useBroadcastStream`, `useClickOutside`, `useColorMode`, `useCookie`, `useCounter`, `useDark`, `useDebounce`, `useDebounceFn`, `useDebouncedValue`
+`useDocumentVisibility`, `useEventListener`, `useEventSource`, `useFetch`, `useFocus`, `useHead`, `useId`, `useInterval`, `useLocalStorage`, `useMediaQuery`
+`useModel`, `useMutation`, `useNativeDesktop`, `useOptimistic`, `usePreferences`, `usePreferredContrast`, `usePreferredDark`, `usePreferredLight`
+`usePreferredReducedMotion`, `useQuery`, `useReactiveProp`, `useRef`, `useRoute`, `useRouteParam`, `useRouteParams`, `useScrollLock`, `useSearchParams`
+`useSeoMeta`, `useSessionStorage`, `useSlots`, `useStore`, `useStream`, `useThrottle`, `useThrottleFn`, `useTimeout`, `useTimeoutFn`, `useToast`, `useToggle`
+`useWebSocket`, `watch`, `watchEffect`, `watchMultiple`
 
 ### Compiler macros
 
@@ -68,4 +236,20 @@ read stacks-composables/BROWSER.md for signatures before using them.
 The installed STX compiler emits these helpers when it detects an authored call.
 Call them directly in the client script; do not assume an unused helper exists on window.
 
-`applyOfflineUpdate`, `broadcast`, `cacheMedia`, `calculateDistance`, `canNotify`, `clearCookies`, `clearFetchCache`, `clearOfflineData`, `clearStorage`, `copyToClipboard`, `createShareableFile`, `defineForm`, `getBatteryLevel`, `getCookie`, `getCurrentPosition`, `getStorageKeys`, `getStorageSize`, `getVoices`, `hasBattery`, `hasCameraPermission`, `hasGeolocationPermission`, `hasMicrophonePermission`, `hasNotificationPermission`, `hasResizeObserver`, `hexToHsl`, `hexToRgb`, `isBroadcastChannelSupported`, `isCharging`, `isDeviceMotionSupported`, `isDeviceOrientationSupported`, `isEventSourceSupported`, `isEyeDropperSupported`, `isInFullscreen`, `isMutationObserverSupported`, `isPermissionGranted`, `isSpeechRecognitionSupported`, `isSpeechSynthesisSupported`, `isWakeLockSupported`, `isWebSocketSupported`, `notify`, `onOfflineUpdateReady`, `parseCookies`, `pickColor`, `prefetch`, `removeCookie`, `requestMediaPermissions`, `requestMotionPermission`, `requestNotificationPermission`, `requestOrientationPermission`, `setCookie`, `share`, `shareCurrentPage`, `shareFiles`, `shareText`, `shareURL`, `shareWithFallback`, `speak`, `stopSpeaking`, `toggleFullscreen`, `useAmbientSound`, `useAnimationFrame`, `useAsyncData`, `useAttributeObserver`, `useAutoLogout`, `useAutoWakeLock`, `useBattery`, `useBreakpoint`, `useBreathPacer`, `useBroadcastChannel`, `useChannel`, `useChildListObserver`, `useClipboard`, `useColorHistory`, `useCompletion`, `useConditionalWakeLock`, `useCookies`, `useCopySelection`, `useDeviceMotion`, `useDeviceOrientation`, `useElementSize`, `useElementTextSelection`, `useElementVisibility`, `useEventSource`, `useEyeDropper`, `useFavicon`, `useForm`, `useFullscreen`, `useGeolocation`, `useGeolocationWatch`, `useHotkey`, `useIdle`, `useIdleState`, `useInfiniteScroll`, `useIntersectionObserver`, `useIntersectionObserverMultiple`, `useIsDesktop`, `useIsMobile`, `useIsTablet`, `useKeyPressed`, `useKeySequence`, `useKeyboard`, `useLastActive`, `useLazyLoad`, `useMeta`, `useMouse`, `useMouseInElement`, `useMutationObserver`, `useNetwork`, `useNotification`, `useOnline`, `useOutbox`, `useParallax`, `usePermission`, `usePermissions`, `usePointer`, `usePost`, `useResizeObserver`, `useResizeObserverMultiple`, `useSSE`, `useScroll`, `useSelectionPopup`, `useShare`, `useSpeechRecognition`, `useSpeechSynthesis`, `useStorage`, `useTextObserver`, `useTextSelection`, `useTitle`, `useVirtualList`, `useVisibility`, `useWakeLock`, `useWindowSize`
+`applyOfflineUpdate`, `broadcast`, `cacheMedia`, `calculateDistance`, `canNotify`, `clearCookies`, `clearFetchCache`, `clearOfflineData`, `clearStorage`
+`copyToClipboard`, `createShareableFile`, `defineForm`, `getBatteryLevel`, `getCookie`, `getCurrentPosition`, `getStorageKeys`, `getStorageSize`, `getVoices`
+`hasBattery`, `hasCameraPermission`, `hasGeolocationPermission`, `hasMicrophonePermission`, `hasNotificationPermission`, `hasResizeObserver`, `hexToHsl`
+`hexToRgb`, `isBroadcastChannelSupported`, `isCharging`, `isDeviceMotionSupported`, `isDeviceOrientationSupported`, `isEventSourceSupported`
+`isEyeDropperSupported`, `isInFullscreen`, `isMutationObserverSupported`, `isPermissionGranted`, `isSpeechRecognitionSupported`, `isSpeechSynthesisSupported`
+`isWakeLockSupported`, `isWebSocketSupported`, `notify`, `onOfflineUpdateReady`, `parseCookies`, `pickColor`, `prefetch`, `removeCookie`
+`requestMediaPermissions`, `requestMotionPermission`, `requestNotificationPermission`, `requestOrientationPermission`, `setCookie`, `share`, `shareCurrentPage`
+`shareFiles`, `shareText`, `shareURL`, `shareWithFallback`, `speak`, `stopSpeaking`, `toggleFullscreen`, `useAmbientSound`, `useAnimationFrame`
+`useAttributeObserver`, `useAutoLogout`, `useAutoWakeLock`, `useBattery`, `useBreakpoint`, `useBreathPacer`, `useBroadcastChannel`, `useChannel`
+`useChildListObserver`, `useClipboard`, `useClipboardImage`, `useColorHistory`, `useCompletion`, `useConditionalWakeLock`, `useCookies`, `useCopySelection`
+`useDeviceMotion`, `useDeviceOrientation`, `useElementSize`, `useElementTextSelection`, `useElementVisibility`, `useEyeDropper`, `useFavicon`, `useForm`
+`useFullscreen`, `useGeolocation`, `useGeolocationWatch`, `useHaptics`, `useHotkey`, `useIdle`, `useIdleState`, `useInfiniteScroll`, `useIntersectionObserver`
+`useIntersectionObserverMultiple`, `useIsDesktop`, `useIsMobile`, `useIsTablet`, `useKeyPressed`, `useKeySequence`, `useKeyboard`, `useKineticCamera`
+`useLastActive`, `useLazyLoad`, `useMeta`, `useMouse`, `useMouseInElement`, `useMutationObserver`, `useNetwork`, `useNotification`, `useOnline`, `useOutbox`
+`useParallax`, `usePermission`, `usePermissions`, `usePointer`, `usePost`, `useResizeObserver`, `useResizeObserverMultiple`, `useSSE`, `useScroll`
+`useSelectionPopup`, `useShare`, `useSpeechRecognition`, `useSpeechSynthesis`, `useStorage`, `useSuggestions`, `useTextObserver`, `useTextSelection`, `useTitle`
+`useVirtualList`, `useVisibility`, `useWakeLock`, `useWindowSize`

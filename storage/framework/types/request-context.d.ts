@@ -28,7 +28,7 @@ declare global {
    * value rather than throwing. Only those two servers install it: in a
    * process that started neither, `requestContext` is undefined.
    */
-  const requestContext: import('../core/config/src/request-context').StacksRequestContext
+  const requestContext: import('@stacksjs/config').StacksRequestContext
 
   /**
    * Query parameters injected onto the render context by the serve path.
@@ -45,6 +45,9 @@ declare global {
    * answers `{}` there instead.
    */
   const query: Record<string, string>
+
+  /** Path parameters for the current STX route, e.g. a file named [section].stx. */
+  const params: Record<string, string | undefined>
 
   /**
    * Cookies injected onto the render context by the serve path.

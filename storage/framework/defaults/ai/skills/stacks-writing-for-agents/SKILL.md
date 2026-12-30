@@ -1,6 +1,6 @@
 ---
 name: stacks-writing-for-agents
-description: Use when writing or editing any document an agent reads - a SKILL.md under app/Skills or storage/framework/defaults/ai/skills, the project AGENTS.md, or a reference file a skill points at. Covers context pointers, the information hierarchy, completion criteria, leading words, pruning, and the skill mechanics behind app/Skills and buddy setup:ai.
+description: Use when authoring SKILL.md, AGENTS.md, or agent docs - context pointers, progressive disclosure, leading words, pruning.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -13,7 +13,7 @@ project `AGENTS.md`, a doc reached by a pointer. The packaging differs, the
 writing does not. The same levers make each one predictable, because the agent
 takes the same *process* every run rather than producing the same output.
 
-Stacks ships 213 skills and expects projects to add their own under
+Stacks ships 230 skills and expects projects to add their own under
 `app/Skills/`, so this is the skill that keeps that set from turning to sludge.
 The Stacks-specific mechanics (frontmatter, invocation, the override model,
 what `buddy setup:ai` does with the result) are in
@@ -44,10 +44,15 @@ body:
   need to explain what a queue is.
 
 The bundled skills follow one shape, and yours should too: `Use when <situation>
-- <branch>, <branch>, <branch>. Covers <package> and <config file>.` The
-trailing `Covers` clause is doing pointer work, not decoration: it is how an
-agent holding a package name (`@stacksjs/cache`) or a path (`config/queue.ts`)
-finds the skill that owns it.
+- <branch>, <branch>, <branch>. Covers <config file or path>.` The trailing
+`Covers` clause is for an agent holding a path (`config/queue.ts`) or a package
+the name does not give away. `stacks-cache` already says `@stacksjs/cache`, so
+leave that out.
+
+Harnesses cap the whole listing: Claude Code stops at about 30,000 characters,
+counting every skill the developer has installed, and drops the rest without a
+word. Bundled descriptions share a 14,000-character budget that
+`core/skills/tests/budget.test.ts` enforces.
 
 ## The two loads
 
@@ -204,8 +209,13 @@ positive target so attention lands on what to do.
 
 - Every line changes behaviour versus the default.
 - Every meaning lives in exactly one place.
-- The description names distinct branches, front-loads the trigger, and carries
-  the `Covers` clause.
+- The description front-loads the trigger, stays under 140 characters for a
+  model-invoked skill, names the paths it covers, and parses as valid YAML.
+- Any skill setting `disable-model-invocation: true` also ships
+  `agents/openai.yaml` with `policy: allow_implicit_invocation: false` for
+  OpenAI Codex parity.
+- Heavy catalogs or deep references sit in `references/*.md` so `SKILL.md` stays
+  lean and progressive disclosure works across Claude, Codex, and Antigravity.
 - Nothing in the body restates what `buddy <command> --help` or a config file
   already says.
 - No em-dash anywhere in the file (the project-wide rule in `AGENTS.md`).

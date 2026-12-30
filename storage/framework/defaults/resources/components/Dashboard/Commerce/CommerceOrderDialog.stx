@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Select', '../UI/Textarea')
 <script client>
 import type {
   CommerceOrderRecord,
@@ -5,6 +6,7 @@ import type {
 } from '../../../../app/Actions/Dashboard/Commerce/commerce-order-records'
 import { minorToInput, moneyInputError, moneyInputStep, parseMoneyInput } from '@stacksjs/commerce/money'
 import { dashboardApi } from '../../../../functions/dashboard-api'
+import { parseDashboardDate } from '../../../../functions/dashboard-dates'
 import { formErrorMessages } from '../../../../functions/dashboard-form'
 
 const open = useReactiveProp('open', false)
@@ -17,7 +19,7 @@ const customerOptions = state<OrderCustomerOption[]>([])
 const customerMatches = state(0)
 const customerQuery = state('')
 let customerRequest = 0
-let customerTimer: ReturnType<typeof setTimeout> | null = null
+const searchCustomersSoon = useDebounce(() => { void loadCustomers(customerQuery().trim()) }, 250)
 const statuses = useReactiveProp('statuses', [] as string[])
 const orderTypes = useReactiveProp('orderTypes', [] as string[])
 const defaultCurrency = useReactiveProp('defaultCurrency', 'USD')
@@ -40,9 +42,26 @@ const estimatedDeliveryTime = state('')
 const appliedCouponId = state('')
 let hydrationKey = ''
 
+function localDateTimeInput(value: string): string {
+  if (!value)
+    return ''
+  const date = parseDashboardDate(value)
+  if (Number.isNaN(date.getTime()))
+    return ''
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+}
+
+function isoDateTimeValue(value: string): string | undefined {
+  if (!value)
+    return undefined
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
+}
+
 effect(() => {
   if (!open()) {
     hydrationKey = ''
+    searchCustomersSoon.cancel()
     return
   }
   const current = record()
@@ -66,8 +85,12 @@ effect(() => {
   orderType.set(current?.orderType || orderTypes()[0] || 'DELIVERY')
   deliveryAddress.set(current?.deliveryAddress || '')
   specialInstructions.set(current?.specialInstructions || '')
-  estimatedDeliveryTime.set(current?.estimatedDeliveryTime.slice(0, 16) || '')
+  estimatedDeliveryTime.set(localDateTimeInput(current?.estimatedDeliveryTime || ''))
   appliedCouponId.set(current?.appliedCouponId || '')
+})
+
+onDestroy(() => {
+  searchCustomersSoon.cancel()
 })
 
 /** The choices to show: the search results, with the order's own customer kept in. */
@@ -107,12 +130,6 @@ async function loadCustomers(term: string): Promise<void> {
   }
 }
 
-function searchCustomersSoon(): void {
-  if (customerTimer)
-    clearTimeout(customerTimer)
-  customerTimer = setTimeout(() => { void loadCustomers(customerQuery().trim()) }, 250)
-}
-
 function label(value: string): string {
   return value.replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, letter => letter.toUpperCase())
 }
@@ -131,7 +148,7 @@ function valid(): boolean {
   return Boolean(
     status().trim()
     && orderType().trim()
-    && currency().trim().length === 3
+    && /^[A-Z]{3}$/.test(currency().trim().toUpperCase())
     && validNumber(totalAmount(), true)
     && validNumber(taxAmount())
     && validNumber(discountAmount())
@@ -141,11 +158,12 @@ function valid(): boolean {
 }
 
 function submit(): void {
-  if (!valid())
+  if (busy() || !valid())
     return
+  const emptyValue = mode() === 'edit' ? null : undefined
   emit('submit', {
-    customerId: customerId() ? Number(customerId()) : undefined,
-    couponId: couponId() ? Number(couponId()) : undefined,
+    customerId: customerId() ? Number(customerId()) : emptyValue,
+    couponId: couponId() ? Number(couponId()) : emptyValue,
     status: status().trim(),
     totalAmount: parseMoneyInput(totalAmount(), currency()),
     currency: currency().trim().toUpperCase(),
@@ -154,10 +172,10 @@ function submit(): void {
     deliveryFee: minorAmount(deliveryFee()),
     tipAmount: minorAmount(tipAmount()),
     orderType: orderType().trim(),
-    deliveryAddress: deliveryAddress().trim() || undefined,
-    specialInstructions: specialInstructions().trim() || undefined,
-    estimatedDeliveryTime: estimatedDeliveryTime() || undefined,
-    appliedCouponId: appliedCouponId().trim() || undefined,
+    deliveryAddress: deliveryAddress().trim() || emptyValue,
+    specialInstructions: specialInstructions().trim() || emptyValue,
+    estimatedDeliveryTime: isoDateTimeValue(estimatedDeliveryTime()) ?? emptyValue,
+    appliedCouponId: appliedCouponId().trim() || emptyValue,
   })
 }
 
@@ -169,12 +187,13 @@ function errorMessages(): string[] {
 <Modal
   :isOpen="open()"
   :title="mode() === 'edit' ? 'Edit order' : 'Add order'"
-  description="Store fields and relationships declared by the native Order model."
+  description="The customer, totals and status."
   size="xl"
+  :closable="!busy()"
   @close="emit('close')"
 >
     <form id="order-form" @submit.prevent="submit">
-        <ul :if="errorMessages().length > 0" class="mb-5 p-3 space-y-1 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">
+        <ul :if="errorMessages().length > 0" role="alert" class="mb-5 p-3 space-y-1 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">
           <li :for="message in errorMessages()" :key="message">{{ message }}</li>
         </ul>
         <div class="grid gap-4 grid-cols-1 sm:grid-cols-2">

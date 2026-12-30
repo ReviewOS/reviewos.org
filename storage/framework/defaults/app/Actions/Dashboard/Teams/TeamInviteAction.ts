@@ -1,9 +1,11 @@
 import type { RequestInstance } from '@stacksjs/types'
 import { randomUUID } from 'node:crypto'
 import { Action } from '@stacksjs/actions/runtime'
+import { assertTeamSeatAvailable, TeamSeatLimitError } from '@stacksjs/auth/team-seats'
 import { db } from '@stacksjs/database/runtime'
-import { isUniqueViolation } from '@stacksjs/orm'
+import { isUniqueViolation, logActivity } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
+import { raw } from 'bun-query-builder'
 import { TeamStateConflictError, teamOperationalError } from '../../Teams/team-response'
 import { deliverTeamInvitation } from './team-invitation-delivery'
 import {
@@ -11,6 +13,7 @@ import {
   generateInvitationToken,
   hashInvitationToken,
   invitationExpiresAt,
+  invitationStatus,
   normalizeInvitationEmail,
   normalizeInvitationRole,
   parsePositiveId,
@@ -53,8 +56,7 @@ export default new Action({
         ? requesterId
         : null
 
-      created = await db.transaction(async (rawTrx) => {
-        const trx = rawTrx as unknown as typeof db
+      created = await db.transaction(async (trx) => {
         const team = await trx
           .selectFrom('teams')
           .where('id', '=', teamId)
@@ -64,15 +66,13 @@ export default new Action({
           return response.json({ message: 'Team not found.' }, 404)
 
         const [existingUser, pending] = await Promise.all([
-          trx
-            .selectFrom('users')
-            .where('email', '=', email)
+          trx.selectFrom('users')
+            .whereRaw(raw`LOWER(email) = ${email}`)
             .select(['id'])
             .executeTakeFirst(),
-          trx
-            .selectFrom('team_invitations')
+          trx.selectFrom('team_invitations')
             .where('team_id', '=', teamId)
-            .where('email', '=', email)
+            .whereRaw(raw`LOWER(email) = ${email}`)
             .where('status', '=', 'pending')
             .select(['id', 'expires_at', 'token_hash'])
             .executeTakeFirst(),
@@ -88,9 +88,15 @@ export default new Action({
             return response.json({ message: 'This person is already a member of the team.' }, 409)
         }
 
-        if (pending && new Date(String(pending.expires_at).replace(' ', 'T')).getTime() > Date.now()) {
+        if (pending && invitationStatus('pending', pending.expires_at) === 'pending') {
           return response.json({ message: 'A pending invitation already exists. Resend or revoke it from the invitation list.' }, 409)
         }
+        // A new invitation takes a seat until it is accepted or revoked, so it
+        // is counted against the plan's limit now (stacksjs/stacks#3590). One
+        // replacing an expired invitation for the same address takes that
+        // address's seat again, which the count already leaves out.
+        await assertTeamSeatAvailable(teamId, trx)
+
         if (pending) {
           const expired = await trx
             .updateTable('team_invitations')
@@ -133,6 +139,8 @@ export default new Action({
     catch (error) {
       if (error instanceof TeamStateConflictError)
         return response.json({ message: error.message }, 409)
+      if (error instanceof TeamSeatLimitError)
+        return response.json({ message: error.message, seats: error.usage }, 402)
       if (isUniqueViolation(error))
         return response.json({ message: 'A pending invitation already exists. Resend or revoke it from the invitation list.' }, 409)
       return teamOperationalError(error, 'The invitation could not be created.', 'TeamInviteAction.create', 500)
@@ -154,6 +162,16 @@ export default new Action({
     catch (error) {
       return teamOperationalError(error, 'Invitation created, but email delivery failed. You can retry it from the invitation list.', 'TeamInviteAction.delivery', 502)
     }
+
+    await logActivity({
+      type: 'team.member_invited',
+      description: `Invited ${email} as ${role}`,
+      subject: { type: 'TeamInvitation', id: created.id },
+      teamId,
+      properties: { email, role },
+    }).catch((error) => {
+      console.warn('[dashboard/teams] Non-fatal activity log failure after invite:', error)
+    })
 
     return response.json({
       invitation: {

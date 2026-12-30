@@ -1,8 +1,14 @@
+import process from 'node:process'
 import { authenticatedUser } from '@stacksjs/auth/middleware'
 import { HttpError } from '@stacksjs/error-handling'
 import { Middleware } from '@stacksjs/router'
 
 let rbacModule: typeof import('@stacksjs/auth/rbac') | undefined
+
+function isDevelopmentEnv(): boolean {
+  const env = (process.env.APP_ENV || process.env.NODE_ENV || '').trim().toLowerCase()
+  return env === 'development'
+}
 
 /**
  * Permission Middleware
@@ -24,9 +30,13 @@ export default new Middleware({
   priority: 3,
 
   async handle(request) {
-    const requiredPermissions = request._middlewareParams?.permission?.split(',').map((p: string) => p.trim()) || []
+    const requiredPermissions = (request._middlewareParams?.permission?.split(',') || [])
+      .map((p: string) => p.trim())
+      .filter(Boolean)
 
-    if (requiredPermissions.length === 0) return
+    if (requiredPermissions.length === 0) {
+      throw new HttpError(500, 'Permission middleware requires at least one permission parameter')
+    }
 
     const user = await authenticatedUser(request)
 
@@ -39,7 +49,10 @@ export default new Middleware({
     const hasRequired = await hasAnyPermission(user, requiredPermissions)
 
     if (!hasRequired) {
-      throw new HttpError(403, `User does not have any of the required permissions: ${requiredPermissions.join(', ')}`)
+      const message = isDevelopmentEnv()
+        ? `User does not have any of the required permissions: ${requiredPermissions.join(', ')}`
+        : 'Forbidden.'
+      throw new HttpError(403, message)
     }
   },
 })

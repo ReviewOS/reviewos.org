@@ -1,9 +1,10 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { config } from '@stacksjs/config'
-import { db, sqlDateTime } from '@stacksjs/database/runtime'
+import { db, lockRow, sqlDateTime } from '@stacksjs/database/runtime'
 import { refuse } from '@stacksjs/router'
 import { randomUUIDv7 } from 'bun'
 import { readCartCookie, writeCartCookie } from '../../Storefront/CartCookie'
+import { cartInteger, refreshCartTotals } from '../../Storefront/CartItems'
 import { storefrontCurrency } from '../../Storefront/StorefrontMoney'
 
 const CART_COOKIE = 'stacks_cart'
@@ -34,16 +35,19 @@ export default new Action({
   // The field was followed wherever it pointed, so a link could send a
   // shopper to any site after adding to the cart. The router follows only a
   // path of this application, and goes back to the form's page otherwise.
-  next: (_result: unknown, request: any) => String(request.get('redirect') ?? '') || '/cart',
+  next: (_result: unknown, request: RequestInstance) => String(request.get('redirect') ?? '') || '/cart',
 
-  async handle(request: any) {
+  async handle(request) {
     const slug = String(request.get('slug') ?? '').trim()
-    const quantity = Math.max(1, Math.min(99, Number(request.get('quantity') ?? 1) || 1))
+    const rawQty = request.get('quantity')
+    const quantity = rawQty === undefined ? 1 : cartInteger(rawQty)
+    if (!quantity || quantity > 99)
+      return refuse('Enter a whole quantity from 1 to 99.', { field: 'quantity' })
 
     if (!slug)
       return refuse('Choose a product to add.', { field: 'slug' })
 
-    const product = await (db as any)
+    const product = await db
       .selectFrom('products')
       .where('slug', '=', slug)
       // A boolean, not 1: PostgreSQL has no boolean = integer (#3005).
@@ -54,103 +58,91 @@ export default new Action({
     if (!product)
       return refuse('That product is no longer available.', { status: 404 })
 
-    // readCartCookie verifies the HMAC; tampered cookies return null
-    // and the action falls through to the "create new cart" branch as
-    // if no cookie were present. Legacy unsigned tokens are accepted
-    // once and re-signed on the next write below.
-    let token = readCartCookie(request, CART_COOKIE)
-    let cart = token
-      ? await (db as any).selectFrom('carts').where('session_token', '=', token).selectAll().executeTakeFirst()
-      : null
+    const token = readCartCookie(request, CART_COOKIE)
+    const result = await db.transaction(async (tx) => {
+      // Lock the cart before reading its lines, including when the product has no line yet.
+      const existingCart = token
+        ? await lockRow(tx, 'carts', { session_token: token, status: 'active' })
+        : null
+      let cart = existingCart
+      const newToken = existingCart ? null : randomUUIDv7()
+      if (newToken) {
+        await tx
+          .insertInto('carts')
+          .values({
+            status: 'active',
+            total_items: 0,
+            subtotal: 0,
+            total: 0,
+            // The store's currency: unit_price and the totals are minor units of it.
+            currency: storefrontCurrency(config.commerce?.currency),
+            session_token: newToken,
+            checkout_step: 'cart',
+            // The cart lasts as long as the cookie that finds it (#3017).
+            expires_at: sqlDateTime(new Date(Date.now() + COOKIE_OPTS.maxAge * 1000)),
+          })
+          .execute()
+        // Re-read by session_token: bun-query-builder's `returningAll()`
+        // returns metadata (lastInsertRowid) on sqlite rather than the
+        // full row, so we look up by newToken to grab a real id we can use
+        // for the cart_items FK.
+        cart = await tx
+          .selectFrom('carts')
+          .where('session_token', '=', newToken)
+          .selectAll()
+          .executeTakeFirst()
+      }
 
-    if (!cart) {
-      token = randomUUIDv7()
-      await (db as any)
-        .insertInto('carts')
-        .values({
-          status: 'active',
-          total_items: 0,
-          subtotal: 0,
-          total: 0,
-          // The store's currency: unit_price and the totals are minor units of it.
-          currency: storefrontCurrency(config.commerce?.currency),
-          session_token: token,
-          checkout_step: 'cart',
-          // The cart lasts as long as the cookie that finds it (#3017).
-          expires_at: sqlDateTime(new Date(Date.now() + COOKIE_OPTS.maxAge * 1000)),
-        })
-        .execute()
-      // Re-read by session_token: bun-query-builder's `returningAll()`
-      // returns metadata (lastInsertRowid) on sqlite rather than the
-      // full row, so we look up by token to grab a real id we can use
-      // for the cart_items FK.
-      cart = await (db as any)
-        .selectFrom('carts')
-        .where('session_token', '=', token)
+      if (!cart)
+        throw new Error('Could not load the new cart.')
+
+      // Look for an existing line for the same product to bump quantity.
+      const existingItem = await tx
+        .selectFrom('cart_items')
+        .where('cart_id', '=', cart.id)
+        .where('product_sku', '=', product.slug)
         .selectAll()
         .executeTakeFirst()
-      writeCartCookie(request, CART_COOKIE, token, COOKIE_OPTS)
-    }
-    else if (!(request.cookies?.get?.(CART_COOKIE) ?? '').includes('.')) {
-      // Re-sign legacy carts opportunistically so the next request
-      // round-trips with the HMAC variant. Cheap — one cookie set per
-      // legacy shopper, then never again.
-      writeCartCookie(request, CART_COOKIE, token!, COOKIE_OPTS)
-    }
 
-    // Look for an existing line for the same product to bump quantity.
-    const existingItem = await (db as any)
-      .selectFrom('cart_items')
-      .where('cart_id', '=', cart.id)
-      .where('product_sku', '=', product.slug)
-      .selectAll()
-      .executeTakeFirst()
+      if (existingItem) {
+        const newQty = Number(existingItem.quantity) + quantity
+        if (newQty > 99)
+          return null
+        const unitPrice = Number(product.price)
+        await tx
+          .updateTable('cart_items')
+          .set({
+            quantity: newQty,
+            unit_price: unitPrice,
+            total_price: newQty * unitPrice,
+          })
+          .where('id', '=', existingItem.id)
+          .execute()
+      }
+      else {
+        await tx
+          .insertInto('cart_items')
+          .values({
+            cart_id: cart.id,
+            quantity,
+            unit_price: Number(product.price),
+            total_price: quantity * Number(product.price),
+            product_name: product.name,
+            product_sku: product.slug,
+            product_image: product.image_url,
+          })
+          .execute()
+      }
 
-    if (existingItem) {
-      const newQty = Number(existingItem.quantity) + quantity
-      await (db as any)
-        .updateTable('cart_items')
-        .set({
-          quantity: newQty,
-          total_price: newQty * Number(existingItem.unit_price),
-        })
-        .where('id', '=', existingItem.id)
-        .execute()
-    }
-    else {
-      await (db as any)
-        .insertInto('cart_items')
-        .values({
-          cart_id: cart.id,
-          quantity,
-          unit_price: Number(product.price),
-          total_price: quantity * Number(product.price),
-          product_name: product.name,
-          product_sku: product.slug,
-          product_image: product.image_url,
-        })
-        .execute()
-    }
+      await refreshCartTotals(tx, cart.id)
+      return { cartId: cart.id, newToken }
+    })
 
-    await recomputeCartTotals(cart.id)
+    if (!result)
+      return refuse('Your cart can hold up to 99 of this item.', { field: 'quantity' })
+    if (result.newToken)
+      writeCartCookie(request, CART_COOKIE, result.newToken, COOKIE_OPTS)
 
-    return { ok: true, cart_id: cart.id }
+    return { ok: true, cart_id: result.cartId }
   },
 })
-
-async function recomputeCartTotals(cartId: number): Promise<void> {
-  const items = await (db as any)
-    .selectFrom('cart_items')
-    .where('cart_id', '=', cartId)
-    .selectAll()
-    .execute()
-
-  const totalItems = items.reduce((s: number, i: any) => s + Number(i.quantity), 0)
-  const subtotal = items.reduce((s: number, i: any) => s + Number(i.total_price || 0), 0)
-
-  await (db as any)
-    .updateTable('carts')
-    .set({ total_items: totalItems, subtotal, total: subtotal })
-    .where('id', '=', cartId)
-    .execute()
-}

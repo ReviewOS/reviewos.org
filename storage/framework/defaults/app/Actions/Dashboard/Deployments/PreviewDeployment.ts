@@ -1,7 +1,6 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { response } from '@stacksjs/router'
-import { dashboardOperationalError } from '../dashboard-response'
+import { dashboardOperationalError, requireDashboardAdmin } from '../dashboard-response'
 import { deploymentPreviewCommandArgs } from './deployment-input'
 import { runDeploymentPreview } from './deployment-preview'
 
@@ -11,11 +10,16 @@ export default new Action({
   method: 'POST',
   apiResponse: true,
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
+    const denied = await requireDashboardAdmin(request)
+    if (denied)
+      return denied
+
     let args: string[]
     try {
       args = deploymentPreviewCommandArgs({
-        environment: request.get('environment') || request.get('env'),
+        environment: request.get('environment'),
+        env: request.get('env'),
         domain: request.get('domain'),
       })
     }

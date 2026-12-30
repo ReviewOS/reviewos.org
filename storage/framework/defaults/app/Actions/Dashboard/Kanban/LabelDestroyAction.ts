@@ -1,6 +1,6 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database/runtime'
+import { kanbanId } from './kanban-input'
 import { kanbanActionError, kanbanError } from './kanban-response'
 
 /**
@@ -16,14 +16,13 @@ export default new Action({
   description: 'Hard-deletes a label and its card_labels pivot rows.',
   method: 'DELETE',
   apiResponse: true,
-  async handle(request: RequestInstance) {
-    const id = Number(request.getParam('id'))
-    if (!Number.isFinite(id) || id <= 0)
+  async handle(request) {
+    const id = kanbanId(request.getParam('id'))
+    if (!id)
       return kanbanError('Invalid label id', 400)
 
     try {
-      await db.transaction(async (rawTrx) => {
-        const qb = rawTrx as unknown as typeof db
+      await db.transaction(async (qb) => {
         await qb.deleteFrom('card_labels').where('label_id', '=', id).execute()
         await qb.deleteFrom('labels').where('id', '=', id).execute()
       })

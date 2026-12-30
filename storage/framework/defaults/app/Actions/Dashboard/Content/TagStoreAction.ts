@@ -1,6 +1,4 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
-import { db } from '@stacksjs/database/runtime'
 import { isUniqueViolation, transaction } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
 import { randomUUIDv7 } from 'bun'
@@ -17,7 +15,8 @@ export default new Action({
   name: 'TagStoreAction',
   description: 'Creates a CMS tag from the dashboard.',
   method: 'POST',
-  async handle(request: RequestInstance) {
+  model: 'Tag',
+  async handle(request) {
     const name = str(request.get('name')).trim()
     const description = str(request.get('description'))
     const slug = slugify(str(request.get('slug')) || name)
@@ -29,8 +28,7 @@ export default new Action({
       return response.json({ message: 'Slug could not be derived from the name; enter one.' }, 422)
 
     try {
-      const tag = await transaction(async (rawTrx) => {
-        const trx = rawTrx as unknown as typeof db
+      const tag = await transaction(async (trx) => {
         const duplicate = await trx
           .selectFrom('tags')
           .select(['id'])
@@ -52,7 +50,7 @@ export default new Action({
             description,
             created_at: now,
             updated_at: now,
-          } as any)
+          })
           // PostgreSQL reports no insert id without RETURNING (#3004).
           .returningAll()
           .executeTakeFirst()

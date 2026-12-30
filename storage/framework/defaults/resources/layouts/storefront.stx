@@ -25,17 +25,41 @@
  */
 
 const { verifyCartCookie } = require('../../app/Storefront/CartCookie')
-const { readStorefront } = require('../../app/Storefront/StorefrontDatabase')
+const { readStorefrontAsync } = require('../../app/Storefront/StorefrontDatabase')
+const { storefrontCurrency, storefrontMoney } = require('../../app/Storefront/StorefrontMoney')
+const { freeShippingThreshold } = require('../../app/Actions/Storefront/_shipping')
+const { config } = require('@stacksjs/config')
+
+// The one thing the bar can say about any store: the shipping rule it charges by.
+const currency = storefrontCurrency(config.commerce?.currency)
+const freeFrom = freeShippingThreshold(currency)
+const announcement = freeFrom > 0 ? `Free shipping on orders of ${storefrontMoney(freeFrom, currency)} or more` : 'Free shipping on every order'
 
 // The same signed cookie the cart page reads. When the cart cannot be read
 // the badge shows nothing, and the server log says why.
 const token = verifyCartCookie(requestContext.cookie('stacks_cart'))
 const cartCount = token
-  ? readStorefront('layouts/storefront.stx', 0, (db: import('bun:sqlite').Database) => {
-      const row = db.query<{ total_items: number | string | null }, [string]>(`SELECT total_items FROM carts WHERE session_token = ?1 AND status = 'active' LIMIT 1`).get(token)
+  ? await readStorefrontAsync('layouts/storefront.stx', 0, async (db: any) => {
+      const row = await db
+        .selectFrom('carts')
+        .select(['total_items'])
+        .where('session_token', '=', token)
+        .where('status', '=', 'active')
+        .limit(1)
+        .executeTakeFirst()
       return Number(row?.total_items) || 0
     })
   : 0
+
+const appUrl = (() => {
+  const raw = String(process.env.APP_URL || '').trim().replace(/\/$/, '')
+  if (!raw) return ''
+  return /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
+})()
+const currentPath = typeof requestContext !== 'undefined' && typeof requestContext.path === 'function'
+  ? requestContext.path()
+  : '/'
+const canonicalUrl = appUrl ? `${appUrl}${currentPath}` : currentPath
 </script>
 
 <!DOCTYPE html>
@@ -45,15 +69,23 @@ const cartCount = token
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>@yield('title', 'Stacks Store')</title>
   <meta name="description" content="@yield('description', 'A storefront powered by Stacks.')">
+  <link rel="canonical" href="@yield('canonical', canonicalUrl)">
+  <meta property="og:type" content="@yield('og_type', 'website')">
+  <meta property="og:title" content="@yield('title', 'Stacks Store')">
+  <meta property="og:description" content="@yield('description', 'A storefront powered by Stacks.')">
+  <meta property="og:url" content="@yield('canonical', canonicalUrl)">
+  <meta name="twitter:card" content="@yield('twitter_card', 'summary_large_image')">
+  <meta name="twitter:title" content="@yield('title', 'Stacks Store')">
+  <meta name="twitter:description" content="@yield('description', 'A storefront powered by Stacks.')">
   {{-- Constrain the SPA router to swap only <main>; @stacksjs/stx auto-
       injects __stxRouterConfig with container:'body', which would erase
       the header/footer on every navigation. STX_ROUTER_OPTIONS is checked
       last by the router's Object.assign, so this wins. --}}
-  <script>(window as Window & { STX_ROUTER_OPTIONS?: { container: string } }).STX_ROUTER_OPTIONS = { container: 'main' };</script>
+  <script>window.STX_ROUTER_OPTIONS = { container: 'main' };</script>
 </head>
 <body class="antialiased font-serif text-stone-900 bg-stone-50">
 
-  <AnnouncementBar />
+  <AnnouncementBar message="{{ announcement }}" />
 
   <Header :cartCount="cartCount" />
 

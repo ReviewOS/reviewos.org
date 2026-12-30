@@ -4,7 +4,7 @@ import { Campaign, EmailList } from '@stacksjs/orm'
 export type CampaignDeliveryOperation = 'send' | 'schedule' | 'cancel'
 
 export interface CampaignDeliveryContext {
-  campaign: any | null
+  campaign: Awaited<ReturnType<typeof Campaign.find>> | null
   activeMembers: number
   listStatus: string
 }
@@ -34,9 +34,15 @@ export async function loadCampaignDeliveryContext(id: number): Promise<CampaignD
   }
 }
 
-function value(record: any, ...keys: string[]): unknown {
+function value(record: unknown, ...keys: string[]): unknown {
+  if (!record || typeof record !== 'object')
+    return undefined
+  const getter = 'get' in record && typeof (record as { get?: unknown }).get === 'function'
+    ? (record as { get: (key: string) => unknown }).get.bind(record)
+    : null
+  const obj = record as Record<string, unknown>
   for (const key of keys) {
-    const result = typeof record?.get === 'function' ? record.get(key) : record?.[key]
+    const result = getter ? getter(key) : obj[key]
     if (result !== null && result !== undefined)
       return result
   }
@@ -48,7 +54,7 @@ function text(input: unknown): string {
 }
 
 export function validateCampaignDelivery(
-  campaign: any,
+  campaign: unknown,
   operation: CampaignDeliveryOperation,
   activeMembers = 0,
   listStatus = 'active',
@@ -68,16 +74,22 @@ export function validateCampaignDelivery(
 
   if (!['draft', 'scheduled', 'paused', 'failed'].includes(status))
     return `Campaigns in ${status || 'unknown'} status cannot enter delivery.`
-  if (!Number.isInteger(listId) || listId < 1)
+  const rawSegment = value(campaign, 'segment_definition', 'segmentDefinition')
+  const hasRecoverySegment = typeof rawSegment === 'string'
+    ? rawSegment.trim().length > 0 && rawSegment.trim() !== '{}' && rawSegment.trim() !== 'null'
+    : Boolean(rawSegment && typeof rawSegment === 'object')
+  if (!hasRecoverySegment && (!Number.isInteger(listId) || listId < 1))
     return 'Email campaigns require an email list.'
   if (!text(value(campaign, 'subject')).trim())
     return 'Email campaigns require a subject.'
   if (!text(value(campaign, 'template')).trim())
     return 'Email campaigns require a template name or raw HTML.'
-  if (listStatus !== 'active')
-    return 'Campaign delivery requires an active email list.'
-  if (activeMembers < 1)
-    return 'The selected email list has no active subscribers.'
+  if (!hasRecoverySegment) {
+    if (listStatus !== 'active')
+      return 'Campaign delivery requires an active email list.'
+    if (activeMembers < 1)
+      return 'The selected email list has no active subscribers.'
+  }
   return ''
 }
 

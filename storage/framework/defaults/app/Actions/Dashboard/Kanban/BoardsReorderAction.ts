@@ -1,6 +1,7 @@
 import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
-import { db } from '@stacksjs/database/runtime'
+import { db, getDatabaseDialect, sqlHelpers } from '@stacksjs/database/runtime'
+import { decimalInput } from './kanban-input'
 import { kanbanActionError, kanbanError } from './kanban-response'
 
 interface ReorderInput {
@@ -39,10 +40,13 @@ export default new Action({
     if (!Array.isArray(body.order) || body.order.length === 0) {
       return kanbanError('`order` must be a non-empty array of board ids.', 400)
     }
+    if (body.order.length > 200) {
+      return kanbanError('`order` cannot exceed 200 board ids.', 422)
+    }
     const ids: number[] = []
     for (const v of body.order) {
-      const n = Number(v)
-      if (!Number.isFinite(n) || n <= 0) {
+      const n = decimalInput(v)
+      if (!Number.isSafeInteger(n) || n <= 0) {
         return kanbanError('`order` contains an invalid id.', 400)
       }
       ids.push(n)
@@ -55,15 +59,39 @@ export default new Action({
     }
 
     try {
-      await db.transaction(async (rawTrx) => {
-        const qb = rawTrx as unknown as typeof db
+      const { param } = sqlHelpers(getDatabaseDialect())
+      const lock = getDatabaseDialect() === 'sqlite' ? '' : ' FOR UPDATE'
+      const reordered = await db.transaction(async (qb) => {
+        const placeholders = ids.map((_, index) => param(index + 1)).join(',')
+        const rows = await qb.unsafe(
+          `SELECT id FROM boards WHERE id IN (${placeholders}) AND archived = false ORDER BY id${lock}`,
+          ids,
+        ).execute() as Array<{ id: number }>
+        if (rows.length !== ids.length)
+          return false
+
+        const params: number[] = []
+        const cases: string[] = []
         for (let i = 0; i < ids.length; i++) {
-          await qb.updateTable('boards')
-            .set({ position: i })
-            .where('id', '=', ids[i])
-            .execute()
+          const idParam = param(params.length + 1)
+          params.push(ids[i]!)
+          const posParam = param(params.length + 1)
+          params.push(i)
+          cases.push(`WHEN ${idParam} THEN ${posParam}`)
         }
+        const inPlaceholders = ids.map((id) => {
+          const p = param(params.length + 1)
+          params.push(id)
+          return p
+        }).join(',')
+        await qb.unsafe(
+          `UPDATE boards SET position = CASE id ${cases.join(' ')} END WHERE id IN (${inPlaceholders})`,
+          params,
+        ).execute()
+        return true
       })
+      if (!reordered)
+        return kanbanError('A board was archived or deleted. Reload the board list and try again.', 409)
       return { reordered: ids.length }
     }
     catch (err) {

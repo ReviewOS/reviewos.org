@@ -1,9 +1,10 @@
+@import('../UI/Button', '../UI/Select', '../UI/ErrorBanner')
 <script client>
 import type {
   CommerceCustomerRecord,
   CommerceCustomerSummary,
 } from '../../../../app/Actions/Dashboard/Commerce/commerce-customer-records'
-import { DashboardApiError, dashboardApi } from '../../../../functions/dashboard-api'
+import { DashboardApiError, dashboardApi, dashboardDownload } from '../../../../functions/dashboard-api'
 import { useServerList } from '../../../../functions/dashboard-list'
 import { pushToast } from '../../../../functions/toasts'
 import { formatCurrency } from '@stacksjs/commerce/money'
@@ -93,16 +94,35 @@ function matchingLabel(): string {
 function metricCards(): Array<{ label: string, value: string, detail: string }> {
   const current = summary()
   return [
-    { label: 'Customers', value: String(current.total), detail: 'Persisted Customer records' },
+    { label: 'Customers', value: String(current.total), detail: 'All customers' },
     { label: 'Active', value: String(current.active), detail: `${current.inactive} inactive` },
     { label: 'Recorded spend', value: formatMoney(current.totalSpent), detail: 'Across all customers' },
     { label: 'Average spend', value: formatMoney(current.averageSpent), detail: `Configured in ${currency()}` },
   ]
 }
 
+const exporting = state(false)
+
 /** Every matching customer as CSV, built by the server, not just the page shown. */
 function exportHref(): string {
   return `/api/dashboard/commerce/customers/export?${params()}`
+}
+
+async function exportFiltered(): Promise<void> {
+  if (exporting())
+    return
+  exporting.set(true)
+  try {
+    await dashboardDownload(exportHref(), `customers-${new Date().toISOString().slice(0, 10)}.csv`)
+  }
+  catch (error) {
+    pushToast('error', 'Could not export customers', {
+      detail: error instanceof Error ? error.message : String(error),
+    })
+  }
+  finally {
+    exporting.set(false)
+  }
 }
 
 function loadCustomers(): Promise<void> {
@@ -133,12 +153,14 @@ function closeDialog(): void {
 }
 
 async function saveCustomer(payload: CustomerWritePayload): Promise<void> {
+  if (saving())
+    return
   const current = editingRecord()
   const editing = dialogMode() === 'edit' && current !== null
   saving.set(true)
   validationErrors.set({})
   try {
-    await dashboardApi(editing ? `/api/dashboard/commerce/customers/${current.id}` : '/api/dashboard/commerce/customers', {
+    await dashboardApi(editing ? `/api/dashboard/commerce/customers/${encodeURIComponent(String(current.id))}` : '/api/dashboard/commerce/customers', {
       method: editing ? 'PATCH' : 'POST',
       body: payload,
     })
@@ -178,11 +200,11 @@ function closeDelete(): void {
 
 async function deleteCustomer(): Promise<void> {
   const current = deletingRecord()
-  if (!current)
+  if (!current || deleting())
     return
   deleting.set(true)
   try {
-    await dashboardApi(`/api/dashboard/commerce/customers/${current.id}`, { method: 'DELETE' })
+    await dashboardApi(`/api/dashboard/commerce/customers/${encodeURIComponent(String(current.id))}`, { method: 'DELETE' })
     deletingRecord.set(null)
     detailsRecord.set(null)
     pushToast('success', 'Customer deleted', { detail: current.name })
@@ -204,15 +226,15 @@ onMount(() => {
 </script>
 
 <div class="flex flex-col gap-6">
-  <PageHeader title="Customers" description="Manage native Customer records, contact details, status, and recorded spend.">
+  <PageHeader title="Customers" description="Your customers, how to reach them, and what they have spent.">
   <div class="flex flex-wrap gap-2">
-    <Button variant="secondary" :loading="loading()" @click="loadCustomers()"><span :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>Refresh</Button>
-    <Button tag="a" variant="secondary" :href="exportHref()" download><span class="h-4 w-4 i-hugeicons-download-04"></span>Export filtered</Button>
-    <Button @click="openAdd()"><span class="h-4 w-4 i-hugeicons-add-01"></span>Add customer</Button>
+    <Button variant="secondary" :loading="loading()" @click="loadCustomers()"><span aria-hidden="true" :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>Refresh</Button>
+    <Button variant="secondary" :loading="exporting()" @click="exportFiltered()"><span :if="!exporting()" aria-hidden="true" class="h-4 w-4 i-hugeicons-download-04"></span>Export filtered</Button>
+    <Button @click="openAdd()"><span aria-hidden="true" class="h-4 w-4 i-hugeicons-add-01"></span>Add customer</Button>
   </div>
   </PageHeader>
 
-  <div :if="loadError()" class="p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ loadError() }}</div>
+  <ErrorBanner :message="loadError()" :loading="loading()" @retry="loadCustomers()" />
 
   <MetricCards label="Customer metrics" columns="grid-cols-2 lg:grid-cols-4" :items="metricCards()" />
 
