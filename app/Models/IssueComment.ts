@@ -28,7 +28,7 @@ export default defineModel({
     useSeeder: { count: 60 },
   },
 
-  morphTo: { name: 'commentable' },
+  morphTo: ['commentable'],
   belongsTo: [{ model: 'User', foreignKey: 'author_id' }],
 
   attributes: {

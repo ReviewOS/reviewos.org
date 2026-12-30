@@ -103,7 +103,7 @@ export async function pauseRun(input: { runId: number, actorId?: number | null, 
     .where('id', '=', input.runId)
     // Guarded on the state it was read at, so a run that finished in between is
     // not dragged back out of a conclusion by a button pressed a second late.
-    .where('state', '=', from)
+    .where('state', '=', from as any)
     .execute(), null)
 
   return rowsChanged(changed)

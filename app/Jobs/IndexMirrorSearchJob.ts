@@ -25,7 +25,7 @@ export default new Job({
       const rows = await db.selectFrom('issues').select([...ISSUE_COLUMNS])
         .where('repository_id', '=', repositoryId).where('number', 'in', batch).execute()
       const documents = await issueDocuments(rows)
-      if (documents.length) await engine.addDocuments(ISSUE_INDEX, documents)
+      if (documents.length) await engine.addDocuments(ISSUE_INDEX, documents as any[])
       indexed += documents.length
     }
 
@@ -33,7 +33,7 @@ export default new Job({
       const rows = await db.selectFrom('pull_requests').select([...PULL_COLUMNS])
         .where('repository_id', '=', repositoryId).where('number', 'in', batch).execute()
       const documents = await pullDocuments(rows)
-      if (documents.length) await engine.addDocuments(PULL_INDEX, documents)
+      if (documents.length) await engine.addDocuments(PULL_INDEX, documents as any[])
       indexed += documents.length
     }
 

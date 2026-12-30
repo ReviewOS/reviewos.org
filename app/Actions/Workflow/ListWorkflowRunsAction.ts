@@ -88,7 +88,7 @@ export default new Action({
       .where('repository_id', '=', repository.id)
 
     if (state && state !== 'all')
-      query = query.where('state', '=', state)
+      query = query.where('state', '=', state as any)
 
     // A branch rather than a ref, because that is what somebody types. The
     // full ref is still accepted, so a link built from an event works too.

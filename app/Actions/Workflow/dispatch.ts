@@ -1060,7 +1060,7 @@ async function supersede(
       .updateTable('workflow_runs')
       .set({ state: 'cancelling', conclusion_reason: supersededReason(group, runNumber) })
       .where('id', '=', Number(run.id))
-      .where('state', '=', String(run.state))
+      .where('state', '=', String(run.state) as any)
       .returning(['id'])
       .executeTakeFirst()
 
@@ -1117,7 +1117,7 @@ async function staleInGroup(client: Executor, input: {
     .where('state', 'in', ['queued', 'running', 'waiting', 'paused'])
     // A run still waiting for somebody's approval may never run at all, so it
     // is no reason to give this one up.
-    .where('approval_state', 'in', GROUP_PENDING_APPROVALS)
+    .where('approval_state', 'in', GROUP_PENDING_APPROVALS as any)
     .execute()
 
   const gitDir = lazyGitDir(client, input.repositoryId)
@@ -1314,7 +1314,7 @@ async function supersedePending(client: Executor, input: {
   query = input.everyOther ? query.where('id', '!=', input.newerThan) : query.where('id', '<', input.newerThan)
   const pending = await query
     .where('state', '=', 'waiting')
-    .where('approval_state', 'in', GROUP_PENDING_APPROVALS)
+    .where('approval_state', 'in', GROUP_PENDING_APPROVALS as any)
     .execute()
 
   const gitDir = lazyGitDir(client, input.repositoryId)
@@ -1494,7 +1494,7 @@ async function blockingRunInGroup(client: Executor, input: { repositoryId: numbe
     // nothing back, and a cancelling one is on its way out.
     .where('state', 'in', ['queued', 'running', 'waiting', 'paused'])
     // Nor does a run waiting for somebody's approval, which may never come.
-    .where('approval_state', 'in', GROUP_PENDING_APPROVALS)
+    .where('approval_state', 'in', GROUP_PENDING_APPROVALS as any)
     .orderBy('id')
     .executeTakeFirst()
 
@@ -1573,7 +1573,7 @@ export async function releaseGroup(repositoryId: number, group: string | null): 
     .where('repository_id', '=', repositoryId)
     .where('concurrency_group', '=', group)
     .where('state', '=', 'waiting')
-    .where('approval_state', 'in', GROUP_PENDING_APPROVALS)
+    .where('approval_state', 'in', GROUP_PENDING_APPROVALS as any)
     .orderBy('id', 'desc')
     .execute(), [] as any[])
 

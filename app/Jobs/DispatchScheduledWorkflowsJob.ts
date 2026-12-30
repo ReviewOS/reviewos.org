@@ -170,7 +170,7 @@ async function stamp(workflowId: number, expected: unknown, now: Date): Promise<
    */
   query = expected === null || expected === undefined
     ? query.whereNull('last_scheduled_at')
-    : query.where('last_scheduled_at', '=', expected)
+    : query.where('last_scheduled_at', '=', expected as any)
 
   const result: any = await query.execute()
 

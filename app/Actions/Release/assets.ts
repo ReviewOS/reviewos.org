@@ -342,7 +342,7 @@ export async function storeAssetUpload(
 export async function assetPathsOf(where: { releaseId?: number, repositoryId?: number }): Promise<string[]> {
   const { db } = await import('@stacksjs/database')
 
-  let query = db.selectFrom('release_assets').select(['release_assets.storage_path as storage_path'])
+  let query: any = db.selectFrom('release_assets').select(['release_assets.storage_path as storage_path'])
 
   if (where.releaseId)
     query = query.where('release_assets.release_id', '=', where.releaseId)
@@ -353,7 +353,7 @@ export async function assetPathsOf(where: { releaseId?: number, repositoryId?: n
 
   const rows = await query.execute()
 
-  return rows.map((row: any) => String(row.storage_path ?? '')).filter(path => path.length > 0)
+  return rows.map((row: any) => String(row.storage_path ?? '')).filter((path: string) => path.length > 0)
 }
 
 /**

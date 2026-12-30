@@ -139,7 +139,7 @@ export async function ownerVersionsFor(repositoryId: number, columns: readonly s
   const workflows = await rescue(() => db
     .selectFrom('workflows')
     .select(['id', 'selector'])
-    .where('owner_type', '=', String(repository.owner_type))
+    .where('owner_type', '=', String(repository.owner_type) as any)
     .where('owner_id', '=', Number(repository.owner_id))
     .whereNull('repository_id')
     .where('state', '=', 'active')

@@ -65,7 +65,7 @@ export async function credentialFor(userId: number, host: string, provider = 'gi
     .selectFrom('forge_credentials')
     .select(['id', 'sealed', 'remote_login', 'scopes'])
     .where('user_id', '=', userId)
-    .where('provider', '=', provider)
+    .where('provider', '=', provider as any)
     .where('host', '=', host)
     .executeTakeFirst()
 

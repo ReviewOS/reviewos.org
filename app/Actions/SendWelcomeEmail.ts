@@ -7,8 +7,8 @@ export default new Action({
   description: 'Sends a welcome email to newly registered users',
 
   async handle(request) {
-    const to = request.get('to')
-    const name = request.get('name') || 'there'
+    const to = request.get('to') as string
+    const name = (request.get('name') as string) || 'there'
 
     log.debug(`[action] Sending welcome email to ${to}`)
 

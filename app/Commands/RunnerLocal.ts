@@ -259,7 +259,7 @@ async function scopeOf(options: RunnerOptions): Promise<{ type: 'instance' | 're
   const repository = await db
     .selectFrom('repositories')
     .select(['id'])
-    .where('owner_type', '=', owner.type)
+    .where('owner_type', '=', owner.type as any)
     .where('owner_id', '=', owner.id)
     .where('name', '=', name)
     .executeTakeFirst()
