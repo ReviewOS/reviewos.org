@@ -91,7 +91,7 @@ export default new Action({
      * live ones is how somebody edits a file that is not there.
      */
     if (state && state !== 'all')
-      query = query.where('state', '=', state)
+      query = query.where('state', '=', state as any)
     else if (!state)
       query = query.where('state', '!=', 'removed')
 

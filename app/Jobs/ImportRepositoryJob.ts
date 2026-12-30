@@ -725,7 +725,7 @@ async function importReviews(progress: ImportProgress, context: StageContext): P
         .selectFrom('review_threads')
         .select(['id'])
         .where('pull_request_id', '=', Number(pull.id))
-        .where('external_id', '=', anchor)
+        .where('external_id', '=', anchor as any)
         .executeTakeFirst()
 
       const threadId = existing
@@ -744,7 +744,7 @@ async function importReviews(progress: ImportProgress, context: StageContext): P
           .selectFrom('review_comments')
           .select(['id'])
           .where('review_thread_id', '=', threadId)
-          .where('external_id', '=', String(comment.externalId))
+          .where('external_id', '=', String(comment.externalId) as any)
           .executeTakeFirst()
 
         if (seen)

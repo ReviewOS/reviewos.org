@@ -86,7 +86,7 @@ export async function recordCommitReferences(
       .where('subject_text', '=', short)
       .execute()
 
-    const already = new Set(existing.map(row => subjectKey(String(row.subject_type), row.subject_id)))
+    const already = new Set(existing.map(row => subjectKey(String(row.subject_type), Number(row.subject_id))))
     const entries: Parameters<typeof recordMany>[0] = []
     const recorded: number[] = []
 
@@ -233,7 +233,7 @@ export async function recordCrossReferences(
       .execute()
 
     const alreadyMentioned = new Set(outgoing.map(row => Number(row.reference_number)))
-    const alreadyReferenced = new Set(incoming.map(row => subjectKey(String(row.subject_type), row.subject_id)))
+    const alreadyReferenced = new Set(incoming.map(row => subjectKey(String(row.subject_type), Number(row.subject_id))))
 
     const entries: Parameters<typeof recordMany>[0] = []
     const recorded: number[] = []

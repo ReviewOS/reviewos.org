@@ -9,7 +9,7 @@ export default new Action({
   method: 'POST',
 
   async handle(request: RequestInstance) {
-    const result = await FrameworkLogout.handle(request) as Response
+    const result = await FrameworkLogout.handle(request as any) as Response
     const headers = new Headers(result.headers)
     headers.delete('Content-Length')
     headers.set('Cache-Control', 'no-store')

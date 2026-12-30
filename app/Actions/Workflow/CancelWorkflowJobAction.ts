@@ -113,7 +113,7 @@ export default new Action({
           .updateTable('workflow_jobs')
           .set({ state: 'cancelled', finished_at: now, condition_reason: reason })
           .where('id', '=', Number(job.id))
-          .where('state', '=', state)
+          .where('state', '=', state as any)
           .execute()
 
         cancelled += 1

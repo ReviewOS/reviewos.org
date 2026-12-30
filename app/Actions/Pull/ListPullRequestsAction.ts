@@ -115,7 +115,7 @@ export default new Action({
           .where('repository_id', '=', repository.id)
 
         if (state !== 'all')
-          query = query.where('state', '=', state)
+          query = query.where('state', '=', state as any)
 
         if (base)
           query = query.where('base_branch', '=', base)

@@ -66,7 +66,7 @@ export async function publishTemplate(input: TemplateInput): Promise<PublishOutc
   const existing = await db
     .selectFrom('workflow_templates')
     .select(['id'])
-    .where('owner_type', '=', input.ownerType)
+    .where('owner_type', '=', input.ownerType as any)
     .where('owner_id', '=', input.ownerId)
     .where('slug', '=', slug)
     .executeTakeFirst()
@@ -230,7 +230,7 @@ export async function templatesFor(ownerType: string, ownerId: number): Promise<
   return rescue(() => db
     .selectFrom('workflow_templates')
     .select(['id', 'slug', 'name', 'description', 'path', 'created_at'])
-    .where('owner_type', '=', ownerType)
+    .where('owner_type', '=', ownerType as any)
     .where('owner_id', '=', ownerId)
     .orderBy('id', 'desc')
     .limit(200)

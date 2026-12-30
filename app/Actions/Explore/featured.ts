@@ -84,7 +84,7 @@ export async function featured(): Promise<FeaturedRepository[]> {
       .selectFrom('repositories')
       .select(['id', 'name', 'description', 'stars_count', 'owner_type', 'owner_id'])
       .where('visibility', '=', 'public')
-      .where('name', 'in', names)
+      .where('name', 'in', names as any)
       .execute()
 
     const handles = await ownerHandles(db, rows)

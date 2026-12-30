@@ -123,7 +123,7 @@ async function conversationWindow(subject: ConversationSubject, context: Convers
   const focus = String(context.comment ?? (/^[1-9]\d*$/.test(context.picking) ? context.picking : ''))
   if (/^[1-9]\d{0,14}$/.test(focus) && subject.comments) {
     const target = await db.selectFrom('issue_comments').select(['id', 'created_at'])
-      .where('commentable_type', '=', subject.comments.type).where('commentable_id', '=', subject.comments.id)
+      .where('commentable_type', '=', subject.comments.type as any).where('commentable_id', '=', subject.comments.id)
       .where('id', '=', Number(focus)).executeTakeFirst()
     if (target) {
       const precedingComments = await comments().whereGroup((q: any) => q.where('created_at', '<', target.created_at)
@@ -153,7 +153,7 @@ export async function loadConversation(subject: ConversationSubject, context: Co
   const eventIds = pagination.data.filter((row: any) => row.kind === 'event').map((row: any) => Number(row.id))
   const pickerHref = (target: string): string => conversationPageHref(pagination.current_page, target).replace('#conversation', `#reactions-${target}`)
   const commentCount = subject.comments ? Number(await db.selectFrom('issue_comments')
-    .where('commentable_type', '=', subject.comments.type).where('commentable_id', '=', subject.comments.id).count()) : 0
+    .where('commentable_type', '=', subject.comments.type as any).where('commentable_id', '=', subject.comments.id).count()) : 0
 
   const commentRows: any[] = !subject.comments || !commentIds.length
     ? []
@@ -203,7 +203,7 @@ export async function loadConversation(subject: ConversationSubject, context: Co
     : await db
       .selectFrom('reactions')
       .select(['subject_type', 'subject_id', 'content', 'user_id'])
-      .where('subject_type', '=', subject.reactions.type)
+      .where('subject_type', '=', subject.reactions.type as any)
       .where('subject_id', '=', subject.reactions.id)
       .execute()
 

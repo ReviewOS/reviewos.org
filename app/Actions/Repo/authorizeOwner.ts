@@ -87,7 +87,7 @@ export async function authorizeOwnerRepositories(request: any, ability: Reposito
   const repositories = await rescue(() => db
     .selectFrom('repositories')
     .select(['id', 'name', 'visibility', 'owner_type', 'owner_id'])
-    .where('owner_type', '=', String(owner.type))
+    .where('owner_type', '=', String(owner.type) as any)
     .where('owner_id', '=', Number(owner.id))
     .limit(1000)
     .execute(), [])

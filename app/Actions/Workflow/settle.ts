@@ -625,7 +625,7 @@ async function recordRunState(runId: number, now: Date): Promise<string> {
       .where('id', '=', runId)
       // Guarded on the state it was read at, so a concurrent report cannot have
       // this one overwrite a conclusion with a staler one.
-      .where('state', '=', from)
+      .where('state', '=', from as any)
       .execute()
 
     // And whoever was waiting on this run from another one. Nothing else would
