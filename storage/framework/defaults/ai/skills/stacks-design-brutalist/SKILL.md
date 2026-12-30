@@ -1,6 +1,7 @@
 ---
 name: stacks-design-brutalist
-description: Use when a Stacks UI should feel industrial and brutalist - designing a data-heavy dashboard, portfolio, or editorial site that needs Swiss typography, sharp high contrast, rigid modular grids, monospace telemetry, and experimental analog-degradation effects. Composes with stacks-design-taste as an aesthetic preset built on stx + ts-css + composables.
+description: Use for industrial/brutalist UI preset (Swiss print, high contrast, rigid grids, telemetry) composing with stacks-design-taste in stx + ts-css.
+disable-model-invocation: true
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -8,7 +9,7 @@ allowed-tools: Read Edit Write Bash Grep Glob
 
 # Industrial / Brutalist UI (Stacks)
 
-**Related skills:** refines [`stacks-design-taste`](../stacks-design-taste/SKILL.md) (the flagship anti-slop skill) with an industrial/brutalist preset. Build with [`stacks-stx`](../stacks-stx/SKILL.md) (semantic templating, signals), [`stacks-ts-css`](../stacks-ts-css/SKILL.md) (utilities, custom rules, `gap-px` grids), and [`stacks-ui`](../stacks-ui/SKILL.md) (Craft + headless components). Full composable reference: [`stacks-composables`](../stacks-composables/SKILL.md).
+**Related skills:** refines [`stacks-design-taste`](../stacks-design-taste/SKILL.md) (the flagship anti-slop skill) with an industrial/brutalist preset. Build with [`stacks-stx`](../stacks-stx/SKILL.md) (semantic templating, signals), [`stacks-ts-css`](../stacks-ts-css/SKILL.md) (utilities, custom rules, `gap-px` grids), and `stacks-ui` (Craft + headless components). Full composable reference: `stacks-composables`.
 
 ## 1. Skill Meta
 Industrial brutalism and tactical telemetry interface engineering for Stacks apps. Advanced proficiency in architecting stx + ts-css interfaces that synthesize mid-century Swiss typographic design, industrial manufacturing manuals, and retro-futuristic aerospace/military terminal interfaces. This discipline requires absolute mastery over rigid modular grids, extreme typographic scale contrast, purely utilitarian color palettes, and the programmatic simulation of analog degradation (halftones, CRT scanlines, bitmap dithering). The objective is digital environments that project raw functionality, mechanical precision, and high data density, deliberately discarding conventional consumer UI patterns.

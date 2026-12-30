@@ -4,6 +4,14 @@ Being cited by an AI engine and being recommended by it are **two different outc
 
 Source note: the analysis and data in this reference draw on Lily Ray's (Amsive) 2026 study of B2B "best [category] software" queries, behavioral studies by Scrunch and SimilarWeb, and commentary by John-Henry Scherck (Growth Plays). The citation-mix taxonomy and decision rules are adapted (re-expressed and restructured) from Profound's MIT-licensed ai-citation-mix-strategist skill, credited.
 
+## Contents
+- [The Visibility Ladder](#the-visibility-ladder)
+- [The Self-Promotional Listicle Risk](#the-self-promotional-listicle-risk)
+- [What Earns Recommendations](#what-earns-recommendations)
+- [Reading the Citation Mix Before Picking Channels](#reading-the-citation-mix-before-picking-channels)
+- [What a Recommendation Is Worth](#what-a-recommendation-is-worth)
+- [Applying This](#applying-this)
+
 ---
 
 ## The Visibility Ladder
@@ -84,7 +92,7 @@ Diagnose with the granular classes; report to executives with the three roll-ups
 **Then follow the mix:**
 
 - **Engines already cite company sites, and yours lacks the facts:** strengthen owned content first. State specific, current facts on the page that should own them.
-- **Editorial or institutional sources dominate:** pursue earned coverage and analyst inclusion. The **stacks-marketing-link-building** skill turns the cited pages into a prospect list.
+- **Editorial or institutional sources dominate:** pursue earned coverage and analyst inclusion. The **link-building** skill turns the cited pages into a prospect list.
 - **Communities contribute materially:** participate where you can do it honestly and in your own name. Skip communities the engines don't cite.
 - **Competitor pages get cited:** read them for the facts and framing you're missing. Don't copy them.
 - **Engines disagree:** plan per engine. A blended average can hide opposite behavior.

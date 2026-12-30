@@ -2,6 +2,16 @@
 
 AARRR (Dave McClure's "pirate metrics") is the spine of every plan produced by this skill. This doc is the primer + the decision rules for when each stage gets prioritized.
 
+## Contents
+- [The five stages](#the-five-stages)
+- [Why AARRR for plan sequencing](#why-aarrr-for-plan-sequencing)
+- [Brand and content: not a stage, cross-cutting](#brand-and-content---not-a-stage-cross-cutting)
+- [Diagnosing the binding constraint: which AARRR stage is highest leverage?](#diagnosing-the-binding-constraint---which-aarrr-stage-is-highest-leverage)
+- [Stage-by-stage strategic patterns](#stage-by-stage-strategic-patterns)
+- [How to assign a move to a stage](#how-to-assign-a-move-to-a-stage)
+- [When the AARRR breakdown isn't equal](#when-the-aarrr-breakdown-isnt-equal)
+- [A note on the order of presentation](#a-note-on-the-order-of-presentation)
+
 ## The five stages
 
 | Stage | Question | Common metrics |
@@ -33,7 +43,7 @@ A common mistake: making "Brand" or "Content" the sixth bucket. They're not - th
 
 In the plan, brand/content shows up as the strategic frame (Section 2) and cross-cutting in Section 11's ops stack - never as its own AARRR section.
 
-## Diagnosing the binding constraint - which AARRR stage is highest leverage
+## Diagnosing the binding constraint - which AARRR stage is highest leverage?
 
 For every client, one or two AARRR stages will be the binding constraint. The plan sequences moves there first.
 

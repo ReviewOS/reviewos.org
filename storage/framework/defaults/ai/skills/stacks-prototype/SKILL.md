@@ -1,6 +1,7 @@
 ---
 name: stacks-prototype
-description: Use when a design question needs a runnable answer rather than an argument - does this state model hold up, what should this page look like, is this API shape right. Builds throwaway code that answers one question, either a single shareable HTML demo or several stx view variants.
+description: Use when a design question needs throwaway runnable code - a shareable HTML state-model demo or contrasting stx view variants.
+disable-model-invocation: true
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -19,12 +20,8 @@ Credit: adapted from Matt Pocock's `prototype` skill (MIT),
 Identify which question is being answered, from the user's prompt, the
 surrounding code, or by asking if the user is around:
 
-- **"Does this logic or state model feel right?"** goes to [LOGIC.md](LOGIC.md).
-  A single shareable HTML file, free-play buttons plus tabbed guided
-  walkthroughs, that pushes the state machine through cases that are hard to
-  reason about on paper and that a non-developer can drive.
-- **"What should this look like?"** goes to [UI.md](UI.md). Several radically
-  different stx variants of one view, switchable in the browser.
+- **"Does this logic or state model feel right?"** -> read [LOGIC.md](LOGIC.md).
+- **"What should this look like?"** -> read [UI.md](UI.md).
 
 The two branches produce very different artifacts, so getting this wrong wastes
 the whole prototype. If the question is genuinely ambiguous and the user is not

@@ -1,4 +1,4 @@
-@import('../UI/Table')
+@import('../UI/Table', '../UI/Button', '../UI/Card', '../UI/EmptyState', '../UI/ErrorBanner')
 
 <script client>
 // The Activity log: the application's audit trail, newest first.
@@ -62,7 +62,7 @@ function handleRowAction(payload: { action: string, row: Record<string, any> }):
 
 async function confirmDelete(): Promise<void> {
   const row = confirmingDelete()
-  if (!row)
+  if (!row || working())
     return
   working.set(true)
   try {
@@ -121,21 +121,29 @@ const COLUMNS = [
 
 const recordRows = derived(() => filteredRecords().map(record => ({ ...record, subject: formatSubject(record) })))
 
+let loadSeq = 0
+
 async function loadRecords(): Promise<void> {
+  const req = ++loadSeq
   loading.set(true)
   loadError.set('')
   try {
     const response = await fetchDashboardData<DashboardActivity>('activity')
+    if (req !== loadSeq)
+      return
     records.set(response.activities || [])
     stats.set(response.stats)
   }
   catch (error) {
+    if (req !== loadSeq)
+      return
     records.set([])
     stats.set({ total: 0 })
     loadError.set(error instanceof Error ? error.message : 'Activity Log could not be loaded.')
   }
   finally {
-    loading.set(false)
+    if (req === loadSeq)
+      loading.set(false)
   }
 }
 
@@ -146,14 +154,14 @@ onMount(() => {
 </script>
 
 <div class="flex flex-col gap-6">
-  <header class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+  <header data-dashboard-page-heading class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
     <div>
       <h1 class="font-bold text-2xl text-neutral-900 tracking-tight dark:text-white">Activity Log</h1>
-      <p class="mt-1 text-neutral-500 text-sm dark:text-neutral-400">Review the native application audit trail.</p>
+      <p class="mt-1 text-neutral-500 text-sm dark:text-neutral-400">What happened in your application, and who did it.</p>
     </div>
     <div class="flex flex-none gap-2 items-center">
       <Button variant="secondary" :loading="loading()" @click="loadRecords">
-        <span :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>
+        <span aria-hidden="true" :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>
         Refresh
       </Button>
     </div>
@@ -163,17 +171,15 @@ onMount(() => {
     <StatsCard title="Total Activity Log" icon="i-hugeicons-activity-03" iconBg="primary">
       <template #value>{{ statValue('total') }}</template>
     </StatsCard>
-    <StatsCard title="Last 24 Hours" icon="i-hugeicons-clock-01" iconBg="success">
+    <StatsCard title="Last 24 Hours" icon="i-hugeicons-clock-01" iconBg="primary">
       <template #value>{{ statValue('last24Hours') }}</template>
     </StatsCard>
-    <StatsCard title="Last 7 Days" icon="i-hugeicons-calendar-03" iconBg="info">
+    <StatsCard title="Last 7 Days" icon="i-hugeicons-calendar-03" iconBg="primary">
       <template #value>{{ statValue('last7Days') }}</template>
     </StatsCard>
   </div>
 
-  <div :if="loadError()" role="alert" class="px-4 py-3 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 rounded-lg dark:border-red-900">
-    {{ loadError() }}
-  </div>
+  <ErrorBanner :message="loadError()" :loading="loading()" @retry="loadRecords" />
 
   <Card padding="none">
     <div class="flex flex-col gap-3 items-start sm:flex-row sm:items-center sm:justify-between p-5 border-b border-neutral-200 dark:border-neutral-700">
@@ -184,16 +190,21 @@ onMount(() => {
       <div class="w-full sm:w-72"><SearchFilter v-model:searchValue="search" placeholder="Search activity log" ariaLabel="Search activity log" /></div>
     </div>
 
-    <div :if="loading()" class="flex items-center justify-center py-16 text-neutral-500 text-sm dark:text-neutral-400">
-      <span class="mr-2 h-5 w-5 animate-spin i-hugeicons-loading-03"></span>
-      Loading activity log...
-    </div>
-
-    <EmptyState :if="!loading() && !loadError() && filteredRecords().length === 0" icon="i-hugeicons-activity-03" :title="search() ? 'No matching records' : 'No activity has been recorded.'" :description="search() ? 'Try a different search term.' : 'New records will appear here automatically.'" />
-
-    <div :if="!loading() && filteredRecords().length > 0">
-      <Table :columns="COLUMNS" :data="recordRows()" paginated :page-size="25" :framed="false" :row-actions="rowActions()" action-label-key="description" @row-action="handleRowAction" />
-    </div>
+    <Table
+      :if="!loadError() || records().length > 0"
+      :columns="COLUMNS"
+      :data="recordRows()"
+      :loading="loading()"
+      :page-reset-key="search()"
+      paginated
+      :page-size="25"
+      :framed="false"
+      :row-actions="rowActions()"
+      action-label-key="description"
+      :empty-title="search() ? 'No matching records' : 'No activity has been recorded.'"
+      :empty-description="search() ? 'Try a different search term.' : 'New records will appear here automatically.'"
+      @row-action="handleRowAction"
+    />
   </Card>
 
   <ConfirmDialog
@@ -202,7 +213,7 @@ onMount(() => {
     :description="deleteDescription()"
     :busy="working()"
     :confirmLabel="working() ? 'Deleting' : 'Delete'"
-    @close="confirmingDelete.set(null)"
+    @close="!working() && confirmingDelete.set(null)"
     @confirm="confirmDelete"
   />
 </div>

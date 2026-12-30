@@ -1,0 +1,3 @@
+interface:
+  display_name: "Stacks Scaffolding"
+  short_description: "Scaffold code via buddy make:* generators and stx component, page, store, and layout templates."

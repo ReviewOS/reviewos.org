@@ -1,0 +1,5 @@
+interface:
+  display_name: "Stacks Marketing Copywriting"
+  short_description: "Write, rewrite, or improve marketing copy for any page, including homepage, landing pages, pricing pages."
+policy:
+  allow_implicit_invocation: false

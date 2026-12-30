@@ -3,6 +3,7 @@ import { applyDiscounts, discountLabel } from '@stacksjs/commerce/discounts/engi
 import { ruleFromDiscount } from '@stacksjs/commerce/discounts/rules'
 import { formatCurrency } from '@stacksjs/commerce/money'
 import { commerceIdentifier, commerceTimestamp, commerceValue } from './commerce-record'
+import { dateColumn, optionalWhole, promotionFlag, promotionIds, promotionInteger, promotionText, promotionTimestamp } from './promotion-fields'
 
 /**
  * Discounts as the dashboard shows and writes them (the Discount model,
@@ -96,12 +97,6 @@ export function emptyDiscountSummary(): DiscountSummary {
   }
 }
 
-/** `YYYY-MM-DD HH:MM:SS` (or a date) as the calendar day it names, or ''. */
-function day(value: unknown): string {
-  const text = value == null ? '' : String(value).trim()
-  return /^\d{4}-\d{2}-\d{2}/.test(text) ? text.slice(0, 10) : ''
-}
-
 function ids(list: readonly number[] | null | undefined): string[] {
   return (list ?? []).map(String)
 }
@@ -115,9 +110,9 @@ export function discountState(row: Pick<DiscountRow, 'is_active' | 'starts_at' |
   const active = row.is_active == null || row.is_active === true || row.is_active === 1 || String(row.is_active) === '1' || String(row.is_active) === 'true'
   if (!active)
     return 'disabled'
-  if (row.starts_at && String(row.starts_at) > now)
+  if (row.starts_at && promotionTimestamp(row.starts_at, 'starts_at') > now)
     return 'scheduled'
-  if (row.ends_at && String(row.ends_at) < now)
+  if (row.ends_at && promotionTimestamp(row.ends_at, 'ends_at') < now)
     return 'expired'
   if (row.usage_limit != null && Number(row.usage_count ?? 0) >= Number(row.usage_limit))
     return 'exhausted'
@@ -182,8 +177,8 @@ export function normalizeDiscountRecord(row: Record<string, unknown>, now: strin
     usageLimit: rule.usageLimit ?? null,
     usageCount: Number(rule.usageCount ?? 0),
     isActive: rule.isActive !== false,
-    startsAt: day(row.starts_at),
-    endsAt: day(row.ends_at),
+    startsAt: promotionTimestamp(row.starts_at, 'starts_at').slice(0, 10),
+    endsAt: promotionTimestamp(row.ends_at, 'ends_at').slice(0, 10),
     state: discountState(row as unknown as DiscountRow, now),
     label: discountLabel(rule, minor => formatCurrency(minor, currency)),
     appliesTo,
@@ -224,40 +219,20 @@ export type DiscountWriteResult =
   | { ok: true, data: Record<string, unknown> }
   | { ok: false, errors: Record<string, string> }
 
-function optionalWhole(value: unknown, field: string, errors: Record<string, string>, min = 0, max = Number.MAX_SAFE_INTEGER): number | null {
-  if (value === undefined || value === null || value === '')
+function targetJson(value: unknown, field: string, errors: Record<string, string>): string | null {
+  if (value == null)
     return null
-  const n = Number(value)
-  if (!Number.isSafeInteger(n) || n < min || n > max) {
-    errors[field] = max === Number.MAX_SAFE_INTEGER ? `must be a whole number of at least ${min}` : `must be a whole number from ${min} to ${max}`
+  if (typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['productIds', 'variantIds', 'categoryIds'].includes(key))) {
+    errors[field] = 'choose valid products, variants or categories'
     return null
   }
-  return n
-}
-
-function idList(value: unknown): number[] {
-  if (!Array.isArray(value))
-    return []
-  return [...new Set(value.map(Number).filter(n => Number.isSafeInteger(n) && n > 0))]
-}
-
-function targetJson(value: unknown): string | null {
-  const target = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>
-  const out = { productIds: idList(target.productIds), variantIds: idList(target.variantIds), categoryIds: idList(target.categoryIds) }
+  const target = value as Record<string, unknown>
+  const out = {
+    productIds: promotionIds(target.productIds, field, errors),
+    variantIds: promotionIds(target.variantIds, field, errors),
+    categoryIds: promotionIds(target.categoryIds, field, errors),
+  }
   return out.productIds.length || out.variantIds.length || out.categoryIds.length ? JSON.stringify(out) : null
-}
-
-function dateColumn(value: unknown, field: string, endOfDay: boolean, errors: Record<string, string>): string | null {
-  const text = value == null ? '' : String(value).trim()
-  if (!text)
-    return null
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(text) || Number.isNaN(Date.parse(text))) {
-    errors[field] = 'must be a date'
-    return null
-  }
-  // Stored like every timestamp here (UTC, `formatDate`): from the first
-  // second of the start day through the last second of the end day.
-  return `${text} ${endOfDay ? '23:59:59' : '00:00:00'}`
 }
 
 /**
@@ -267,22 +242,24 @@ function dateColumn(value: unknown, field: string, endOfDay: boolean, errors: Re
  */
 export function discountWriteData(payload: DiscountWritePayload): DiscountWriteResult {
   const errors: Record<string, string> = {}
-  const title = String(payload.title ?? '').trim()
+  const title = promotionText(payload.title, 'title', errors)
   if (!title)
-    errors.title = 'is required'
+    errors.title ??= 'is required'
   else if (title.length > 255)
     errors.title = 'must be 255 characters or fewer'
 
+  if (payload.method !== undefined && payload.method !== 'code' && payload.method !== 'automatic')
+    errors.method = 'must be automatic or code'
   const method = payload.method === 'code' ? 'code' : 'automatic'
-  const code = method === 'code' ? String(payload.code ?? '').trim().toUpperCase() : ''
+  const code = method === 'code' ? promotionText(payload.code, 'code', errors).toUpperCase() : ''
   if (method === 'code' && !code)
-    errors.code = 'is required for a discount code'
+    errors.code ??= 'is required for a discount code'
   else if (code.length > 64)
     errors.code = 'must be 64 characters or fewer'
   else if (code && !/^[A-Z0-9_-]+$/.test(code))
     errors.code = 'may use letters, digits, - and _ only'
 
-  const type = String(payload.type ?? '') as DiscountType
+  const type = promotionText(payload.type, 'type', errors) as DiscountType
   if (!(DISCOUNT_TYPES as readonly string[]).includes(type))
     errors.type = `must be one of ${DISCOUNT_TYPES.join(', ')}`
 
@@ -295,14 +272,16 @@ export function discountWriteData(payload: DiscountWritePayload): DiscountWriteR
   }
 
   const scope = payload.scope === 'product' || payload.scope === 'order' ? payload.scope : null
-  const target = targetJson(payload.target)
+  if (!scope && payload.scope != null && payload.scope !== '')
+    errors.scope = 'must be product or order'
+  const target = targetJson(payload.target, 'target', errors)
   if (scope === 'product' && !target && (type === 'percentage' || type === 'fixed_amount'))
     errors.target = 'choose the products it applies to'
 
   let tiers: string | null = null
   if (type === 'volume') {
     const list = Array.isArray(payload.tiers) ? payload.tiers : []
-    const parsed = list.map(t => ({ minQuantity: Number((t as any)?.minQuantity), percent: Number((t as any)?.percent) }))
+    const parsed = list.map(t => ({ minQuantity: promotionInteger(t?.minQuantity), percent: promotionInteger(t?.percent) }))
     if (parsed.length === 0)
       errors.tiers = 'add at least one tier'
     else if (parsed.some(t => !Number.isSafeInteger(t.minQuantity) || t.minQuantity < 1 || !Number.isSafeInteger(t.percent) || t.percent < 1 || t.percent > 100))
@@ -337,12 +316,12 @@ export function discountWriteData(payload: DiscountWritePayload): DiscountWriteR
     type,
     value,
     scope: type === 'percentage' || type === 'fixed_amount' ? scope : null,
-    per_item: type === 'fixed_amount' && payload.perItem === true,
+    per_item: type === 'fixed_amount' && promotionFlag(payload.perItem, 'perItem', errors),
     target: type === 'free_shipping' ? null : target,
     buy_quantity: buyQuantity,
-    buy_target: type === 'buy_x_get_y' ? targetJson(payload.buyTarget) : null,
+    buy_target: type === 'buy_x_get_y' ? targetJson(payload.buyTarget, 'buyTarget', errors) : null,
     get_quantity: getQuantity,
-    get_target: type === 'buy_x_get_y' ? targetJson(payload.getTarget) : null,
+    get_target: type === 'buy_x_get_y' ? targetJson(payload.getTarget, 'getTarget', errors) : null,
     get_percent: getPercent,
     max_applications: type === 'buy_x_get_y' ? optionalWhole(payload.maxApplications, 'maxApplications', errors, 1) : null,
     tiers,
@@ -350,11 +329,11 @@ export function discountWriteData(payload: DiscountWritePayload): DiscountWriteR
     minimum_subtotal: optionalWhole(payload.minimumSubtotal, 'minimumSubtotal', errors, 0),
     minimum_quantity: optionalWhole(payload.minimumQuantity, 'minimumQuantity', errors, 0),
     max_amount: type === 'free_shipping' ? null : optionalWhole(payload.maxAmount, 'maxAmount', errors, 1),
-    combines_with_product: combines.product === true,
-    combines_with_order: combines.order === true,
-    combines_with_shipping: combines.shipping === true,
+    combines_with_product: promotionFlag(combines.product, 'combinesWith.product', errors),
+    combines_with_order: promotionFlag(combines.order, 'combinesWith.order', errors),
+    combines_with_shipping: promotionFlag(combines.shipping, 'combinesWith.shipping', errors),
     usage_limit: optionalWhole(payload.usageLimit, 'usageLimit', errors, 1),
-    is_active: payload.isActive !== false,
+    is_active: promotionFlag(payload.isActive, 'isActive', errors, true),
     starts_at: startsAt,
     ends_at: endsAt,
   }

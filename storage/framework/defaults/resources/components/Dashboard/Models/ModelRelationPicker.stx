@@ -9,6 +9,7 @@
 // people, email) matches, and the arrow keys and Enter pick one.
 import type { ModelOption } from '../../../../functions/dashboard-model-record'
 import { fetchModelOptions } from '../../../../functions/dashboard-model-record'
+import { scrollElementIntoView } from '../../../../functions/search'
 
 const slug = useReactiveProp('slug', '')
 const value = useReactiveProp('value', '')
@@ -32,8 +33,16 @@ const active = state(0)
 // Answers can arrive out of order; only the latest search may fill the list.
 let asked = 0
 
+const searchInput = useRef<HTMLInputElement>('relationSearchInput')
 const inputId = derived(() => `${generatedId}-input`)
 const listId = derived(() => `${generatedId}-list`)
+const errorId = derived(() => `${generatedId}-error`)
+const hintId = derived(() => `${generatedId}-hint`)
+const describedBy = derived(() => error() ? errorId() : (hint() ? hintId() : null))
+
+function optionId(index: number): string {
+  return `${generatedId}-option-${index}`
+}
 const what = derived(() => (label() || 'record').toLowerCase())
 // No article to get wrong: the label above already says what is being chosen.
 const placeholder = derived(() => 'Search by name')
@@ -64,8 +73,17 @@ function optionClass(index: number): string {
 }
 
 /** Name the record the field already points at. */
+let described = 0
+let lastSlug = ''
 async function describeValue(): Promise<void> {
+  const currentSlug = slug()
   const id = String(value() ?? '')
+  const mine = ++described
+  if (currentSlug !== lastSlug) {
+    lastSlug = currentSlug
+    chosen.set(null)
+    options.set([])
+  }
   if (!id) {
     chosen.set(null)
     return
@@ -73,11 +91,15 @@ async function describeValue(): Promise<void> {
   if (chosen() && String(chosen()!.id) === id)
     return
   try {
-    const [option] = await fetchModelOptions(slug(), { ids: [id] })
+    const [option] = await fetchModelOptions(currentSlug, { ids: [id] })
+    if (mine !== described)
+      return
     // A record that is gone still shows as what the field holds, by its id.
     chosen.set(option ?? { id, label: `${label() || 'Record'} #${id}`, hint: 'This record no longer exists.' })
   }
   catch {
+    if (mine !== described)
+      return
     chosen.set({ id, label: `${label() || 'Record'} #${id}`, hint: '' })
   }
 }
@@ -141,17 +163,22 @@ function clear(): void {
   chosen.set(null)
   options.set([])
   emit('update:value', '')
+  void nextTick(() => searchInput.current?.focus())
 }
 
 function onKeydown(event: KeyboardEvent): void {
   if (event.key === 'ArrowDown') {
     event.preventDefault()
     open.set(true)
-    active.set(Math.min(active() + 1, Math.max(0, options().length - 1)))
+    const nextIndex = Math.min(active() + 1, Math.max(0, options().length - 1))
+    active.set(nextIndex)
+    void nextTick(() => scrollElementIntoView(optionId(nextIndex)))
   }
   else if (event.key === 'ArrowUp') {
     event.preventDefault()
-    active.set(Math.max(active() - 1, 0))
+    const nextIndex = Math.max(active() - 1, 0)
+    active.set(nextIndex)
+    void nextTick(() => scrollElementIntoView(optionId(nextIndex)))
   }
   else if (event.key === 'Enter') {
     // Never the form's submit: Enter in a search box picks from its list.
@@ -161,12 +188,17 @@ function onKeydown(event: KeyboardEvent): void {
       choose(option)
   }
   else if (event.key === 'Escape') {
-    open.set(false)
+    if (open()) {
+      event.preventDefault()
+      event.stopPropagation()
+      open.set(false)
+    }
   }
 }
 
 effect(() => {
-  // Also when the page sets the value after this mounts, as an edit form does.
+  // Also when the page sets the value or model slug after this mounts, as an edit form does.
+  slug()
   value()
   void describeValue()
 })
@@ -175,7 +207,7 @@ effect(() => {
 <div class="relative w-full" data-relation-picker>
   <label :if="label()" :for="inputId()" class="block mb-1.5 font-medium text-[13px] tracking-tight" :class="error() ? 'text-red-600 dark:text-red-400' : 'text-stone-600 dark:text-neutral-400'">
     <span :text="label()"></span>
-    <span :if="required()" class="ml-0.5 text-red-500">*</span>
+    <span :if="required()" class="ml-0.5 text-red-600 dark:text-red-400">*</span>
   </label>
 
   <input type="hidden" :name="name() || null" :value="value()">
@@ -202,6 +234,7 @@ effect(() => {
       <span aria-hidden="true" class="h-3.5 w-3.5 i-hugeicons-search-01"></span>
     </div>
     <input
+      ref="relationSearchInput"
       :id="inputId()"
       type="text"
       role="combobox"
@@ -209,6 +242,8 @@ effect(() => {
       aria-autocomplete="list"
       :aria-expanded="open() ? 'true' : 'false'"
       :aria-controls="listId()"
+      :aria-activedescendant="open() && options().length > 0 ? optionId(active()) : null"
+      :aria-describedby="describedBy()"
       :aria-invalid="error() ? 'true' : null"
       :aria-label="label() || null"
       :placeholder="placeholder()"
@@ -223,28 +258,38 @@ effect(() => {
 
     <div
       :if="open()"
-      :id="listId()"
-      role="listbox"
-      :aria-label="label() || 'Records'"
       class="absolute left-0 overflow-y-auto right-0 top-full z-30 mt-1 max-h-64 bg-white dark:bg-neutral-900 border border-stone-200 rounded-lg dark:border-white/15 shadow-lg"
     >
-      <button
-        :for="(option, index) in options()"
-        type="button"
-        role="option"
-        :aria-selected="index === active() ? 'true' : 'false'"
-        :class="optionClass(index)"
-        @mousedown.prevent="choose(option)"
+      <div
+        :id="listId()"
+        role="listbox"
+        :aria-label="label() || 'Records'"
       >
-        <span class="font-medium text-[13px] text-stone-900 truncate dark:text-neutral-100" :text="option.label"></span>
-        <span :if="option.hint" class="text-[12px] text-stone-500 truncate dark:text-neutral-400" :text="option.hint"></span>
-      </button>
-      <p :if="searching() && options().length === 0" class="px-3 py-2 text-[12px] text-stone-500 dark:text-neutral-400">Searching</p>
-      <p :if="!searching() && !failed() && options().length === 0" class="px-3 py-2 text-[12px] text-stone-500 dark:text-neutral-400" :text="emptyText()"></p>
-      <p :if="failed()" role="alert" class="px-3 py-2 text-[12px] text-red-600 dark:text-red-400" :text="failed()"></p>
+        <button
+          :for="(option, index) in options()" :key="option.id"
+          :id="optionId(index)"
+          type="button"
+          role="option"
+          tabindex="-1"
+          :aria-selected="index === active() ? 'true' : 'false'"
+          :class="optionClass(index)"
+          @mousedown.prevent
+          @click="choose(option)"
+        >
+          <span class="font-medium text-[13px] text-stone-900 truncate dark:text-neutral-100" :text="option.label"></span>
+          <span :if="option.hint" class="text-[12px] text-stone-500 truncate dark:text-neutral-400" :text="option.hint"></span>
+        </button>
+      </div>
+      <p :if="options().length >= 20" role="status" class="px-3 py-1.5 text-[11px] text-stone-500 dark:text-neutral-400 border-stone-100 border-t dark:border-white/10">Showing first 20 matches. Type to narrow results.</p>
+      <p :if="searching() && options().length === 0" role="status" class="px-3 py-2 text-[12px] text-stone-500 dark:text-neutral-400">Searching</p>
+      <p :if="!searching() && !failed() && options().length === 0" role="status" class="px-3 py-2 text-[12px] text-stone-500 dark:text-neutral-400" :text="emptyText()"></p>
+      <div :if="failed()" role="alert" class="flex gap-2 items-center justify-between px-3 py-2 text-[12px] text-red-600 dark:text-red-400">
+        <span :text="failed()"></span>
+        <button type="button" class="shrink-0 font-medium underline" @mousedown.prevent @click="search()">Try again</button>
+      </div>
     </div>
   </div>
 
-  <p :if="error()" class="mt-1.5 text-[12px] text-red-600 dark:text-red-400" :text="error()"></p>
-  <p :if="!error() && hint()" class="mt-1.5 text-[12px] text-stone-500 dark:text-neutral-400" :text="hint()"></p>
+  <p :if="error()" :id="errorId()" role="alert" class="mt-1.5 text-[12px] text-red-600 dark:text-red-400" :text="error()"></p>
+  <p :if="!error() && hint()" :id="hintId()" class="mt-1.5 text-[12px] text-stone-500 dark:text-neutral-400" :text="hint()"></p>
 </div>

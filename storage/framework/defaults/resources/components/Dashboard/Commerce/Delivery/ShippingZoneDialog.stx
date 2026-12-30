@@ -1,3 +1,4 @@
+@import('../../UI/Button', '../../UI/Select', '../../UI/Textarea')
 <script client>
 type SerializedList = string | string[] | null | undefined
 
@@ -36,15 +37,20 @@ function listTokens(value: SerializedList): string[] {
     return value.map(item => String(item).trim()).filter(Boolean)
   if (!value)
     return []
-  try {
-    const parsed = JSON.parse(value)
-    if (Array.isArray(parsed))
-      return parsed.map(item => String(item).trim()).filter(Boolean)
+  const trimmed = value.trim()
+  if (!trimmed)
+    return []
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (Array.isArray(parsed))
+        return parsed.map(item => String(item).trim()).filter(Boolean)
+    }
+    catch {
+      // Fall back to delimited token parsing when malformed JSON starts with '['.
+    }
   }
-  catch {
-    return value.split(/[\n,|;]+/).map(item => item.trim()).filter(Boolean)
-  }
-  return []
+  return trimmed.split(/[\n,|;]+/).map(item => item.trim()).filter(Boolean)
 }
 
 function serializedList(value: string): string {
@@ -70,6 +76,8 @@ effect(() => {
 })
 
 function submit(): void {
+  if (busy())
+    return
   const selectedMethodId = Number(methodId())
   const serializedCountries = serializedList(countries())
   const serializedRegions = serializedList(regions())
@@ -112,10 +120,11 @@ function submit(): void {
   :title="mode() === 'edit' ? 'Edit shipping zone' : 'Add shipping zone'"
   description="Separate list values with commas or new lines. Values are stored as normalized JSON arrays."
   size="lg"
+  :closable="!busy()"
   @close="emit('close')"
 >
     <form id="shipping-zone-form" @submit.prevent="submit()">
-        <div :if="error()" class="mb-5 p-3 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ error() }}</div>
+        <div :if="error()" role="alert" class="mb-5 p-3 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ error() }}</div>
 
         <div class="space-y-4">
           <div>

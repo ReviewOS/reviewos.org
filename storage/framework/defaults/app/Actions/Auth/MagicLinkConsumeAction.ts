@@ -1,8 +1,18 @@
 import { Action } from '@stacksjs/actions/runtime'
-import { Auth, authCookieForBrowserSession, resolveBrowserSessionPolicy, withMagicLink } from '@stacksjs/auth'
+import { Auth, authCookieForBrowserSession, createTwoFactorChallenge, getTwoFactorState, mfaEnrollmentPending, passkeySignInRefusal, passkeySignInRequired, passwordChangePending, resolveBrowserSessionPolicy, withMagicLink } from '@stacksjs/auth'
 import { config } from '@stacksjs/config'
-import { response } from '@stacksjs/router'
+import { getCurrentRequest, response } from '@stacksjs/router'
 import { schema } from '@stacksjs/validation/runtime'
+import { createCsrfCookie } from '@stacksjs/router/csrf'
+
+function csrfRequest(req?: unknown): Request {
+  if (req && typeof (req as Request).url === 'string' && typeof (req as Request).headers?.get === 'function')
+    return req as Request
+  const current = getCurrentRequest() as unknown as Request | undefined
+  if (current && typeof current.url === 'string' && typeof current.headers?.get === 'function')
+    return current
+  return new Request('http://localhost/')
+}
 
 export default new Action({
   name: 'MagicLinkConsumeAction',
@@ -16,18 +26,36 @@ export default new Action({
     },
   },
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     if (!config.auth.magicLink?.enabled)
       return response.notFound('Magic-link sign-in is not enabled')
 
     const policy = resolveBrowserSessionPolicy(false)
-    const consumed = await withMagicLink(String(request.get('token')), async grant => ({
-      grant,
-      result: await Auth.loginUsingId(grant.userId, {
-        expiresInMinutes: policy.expiresInMinutes,
-        withRefreshToken: policy.withRefreshToken,
-      }),
-    }))
+    const consumed = await withMagicLink(String(request.get('token')), async (grant) => {
+      // Enforce TOTP 2FA on magic-link sign-in just like password sign-in so
+      // an intercepted email link cannot bypass a user's second factor.
+      const { enabled: twoFactorEnabled } = await getTwoFactorState(grant.userId)
+      if (twoFactorEnabled) {
+        return {
+          kind: 'challenge' as const,
+          grant,
+          challengeToken: await createTwoFactorChallenge(grant.userId, { remembered: policy.remembered }),
+        }
+      }
+      // A link proves the first factor only. An account that must have a
+      // second factor, and whose one is a passkey, signs in with the passkey
+      // (stacksjs/stacks#3601).
+      if (await passkeySignInRequired(grant.userId))
+        return { kind: 'passkey' as const, grant }
+      return {
+        kind: 'login' as const,
+        grant,
+        result: await Auth.loginUsingId(grant.userId, {
+          expiresInMinutes: policy.expiresInMinutes,
+          withRefreshToken: policy.withRefreshToken,
+        }),
+      }
+    })
     if (!consumed.ok) {
       const messages: Record<string, string> = {
         invalid: 'That sign-in link is not valid.',
@@ -38,13 +66,33 @@ export default new Action({
       return response.unauthorized(messages[consumed.reason] ?? 'That sign-in link is not valid.')
     }
 
+    if (consumed.value.kind === 'passkey')
+      return response.json(passkeySignInRefusal(), { status: 403, headers: { 'Cache-Control': 'private, no-store', 'Pragma': 'no-cache' } })
+
+    if (consumed.value.kind === 'challenge') {
+      return response.json({
+        requires_two_factor: true,
+        challenge_token: consumed.value.challengeToken,
+        redirect_to: consumed.value.grant.redirectTo,
+      }, {
+        headers: {
+          'Cache-Control': 'private, no-store',
+          'Pragma': 'no-cache',
+        },
+      })
+    }
+
     // The same token pack + httpOnly cookie a password login issues, so
     // stxPageAuthMiddleware-gated pages treat passwordless users identically.
     const { grant, result } = consumed.value
     if (!result)
       return response.unauthorized('That sign-in link is not valid.')
+    // Signed in, and required to have a second factor it does not have yet
+    // (stacksjs/stacks#3601).
+    const enroll = await mfaEnrollmentPending(grant.userId)
+    const changePassword = await passwordChangePending(grant.userId)
 
-    return response.json({
+    const res = response.json({
       access_token: result.token,
       refresh_token: result.refreshToken,
       token_type: 'Bearer',
@@ -55,6 +103,16 @@ export default new Action({
         email: result.user?.email,
         name: result.user?.name,
       },
-    }, { headers: { 'Set-Cookie': authCookieForBrowserSession(result.token, result.expiresIn) } })
+      ...(enroll ? { mfa_enrollment_required: true } : {}),
+      ...(changePassword ? { password_change_required: true } : {}),
+    }, {
+      headers: {
+        'Set-Cookie': authCookieForBrowserSession(result.token, result.expiresIn),
+        'Cache-Control': 'private, no-store',
+        'Pragma': 'no-cache',
+      },
+    })
+    res.headers.append('Set-Cookie', createCsrfCookie(csrfRequest(request)))
+    return res
   },
 })

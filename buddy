@@ -6,6 +6,10 @@ PANTRY_LOCAL_BIN="${ROOT_DIR}/pantry/.bin"
 PANTRY_DIR="${ROOT_DIR}/pantry"
 USER_LOCAL_BIN="${HOME}/.local/bin"
 PANTRY_INSTALLER="${ROOT_DIR}/storage/framework/scripts/pantry-install"
+# The standalone shell uses the exact acquisition cohort; once Bun runs,
+# Buddy checks the caller's and project's declared SDK ranges.
+PANTRY_VERSION="${PANTRY_VERSION:-0.11.239}"
+PANTRY_VERSION="${PANTRY_VERSION#v}"
 PANTRY_BOOTSTRAP_TIMEOUT_SECONDS="${PANTRY_BOOTSTRAP_TIMEOUT_SECONDS:-600}"
 PANTRY_DEPENDENCIES_TIMEOUT_SECONDS="${PANTRY_DEPENDENCIES_TIMEOUT_SECONDS:-1200}"
 
@@ -48,51 +52,203 @@ if ! BUDDY_ENTRY=$(resolve_buddy_entry); then
   exit 1
 fi
 
+kill_descendants() {
+  (
+    parent_pid="$1"
+    signal_name="$2"
+    if ! command -v ps >/dev/null 2>&1; then
+      exit 0
+    fi
+    children=$(ps -o pid= --ppid "${parent_pid}" 2>/dev/null || {
+      command -v awk >/dev/null 2>&1 && ps -eo pid=,ppid= 2>/dev/null | awk -v p="${parent_pid}" '$2 == p { print $1 }'
+    } || true)
+    for child_pid in ${children}; do
+      kill_descendants "${child_pid}" "${signal_name}"
+      kill "-${signal_name}" "${child_pid}" 2>/dev/null || true
+    done
+  ) || true
+}
+
+ACTIVE_COMMAND_PID=""
+ACTIVE_WATCHDOG_PID=""
+TIMEOUT_FLAG=""
+WATCHDOG_READY=""
+VERSION_OUTPUT=""
+
+# Stop the active watchdog and wait for it.
+#
+# The TERM waits for the watchdog to acknowledge that its own TERM trap is in
+# place. A TERM that lands earlier can arrive while the forked subshell still
+# runs this shell's handler and is about to reset its traps: dash records the
+# signal, then drops it with the parent's trap, and the watchdog sleeps out
+# its whole timer (600 s by default) while this shell waits on it. That is
+# rare, needs the watched command to finish before the subshell is scheduled,
+# and hung a launcher test on a loaded CI runner.
+stop_watchdog() {
+  if [ -n "$WATCHDOG_READY" ]; then
+    while [ ! -s "$WATCHDOG_READY" ] && kill -0 "$ACTIVE_WATCHDOG_PID" 2>/dev/null; do :; done
+  fi
+  kill "$ACTIVE_WATCHDOG_PID" 2>/dev/null || true
+  wait "$ACTIVE_WATCHDOG_PID" 2>/dev/null || true
+  ACTIVE_WATCHDOG_PID=""
+}
+
+cleanup_command() {
+  if [ -n "$ACTIVE_WATCHDOG_PID" ]; then
+    stop_watchdog
+  fi
+  if [ -n "$ACTIVE_COMMAND_PID" ]; then
+    kill_descendants "$ACTIVE_COMMAND_PID" KILL
+    kill -KILL "$ACTIVE_COMMAND_PID" 2>/dev/null || true
+    wait "$ACTIVE_COMMAND_PID" 2>/dev/null || true
+    ACTIVE_COMMAND_PID=""
+  fi
+  if [ -n "$TIMEOUT_FLAG" ]; then
+    rm -f "$TIMEOUT_FLAG"
+    TIMEOUT_FLAG=""
+  fi
+  if [ -n "$WATCHDOG_READY" ]; then
+    rm -f "$WATCHDOG_READY"
+    WATCHDOG_READY=""
+  fi
+  if [ -n "$VERSION_OUTPUT" ]; then
+    rm -f "$VERSION_OUTPUT"
+    VERSION_OUTPUT=""
+  fi
+}
+trap cleanup_command 0
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 run_with_timeout() {
   timeout_seconds="$1"
   shift
-  timeout_flag="${TMPDIR:-/tmp}/buddy-timeout-$$"
-  rm -f "${timeout_flag}"
+  TIMEOUT_FLAG=$(mktemp "${TMPDIR:-/tmp}/buddy-timeout.XXXXXX") || return 1
+  WATCHDOG_READY=$(mktemp "${TMPDIR:-/tmp}/buddy-watchdog.XXXXXX") || return 1
 
   "$@" &
-  cmd_pid=$!
+  ACTIVE_COMMAND_PID=$!
 
   (
-    # Do not let the timer inherit the deployment lock or a caller's
-    # stdout/stderr pipe. If the
-    # watchdog shell is terminated after the command finishes, its sleep may
-    # briefly remain orphaned; inherited deploy descriptors would otherwise
-    # keep the release locked until the full timeout elapsed.
+    # The watchdog owns and reaps its timer; the parent owns this watchdog
+    # and the command. Neither timer may retain a deployment descriptor.
     exec 9>&-
-    sleep "${timeout_seconds}" </dev/null >/dev/null 2>&1
+    timer_pid=""
+    stop_timer() {
+      if [ -n "$timer_pid" ]; then
+        kill -KILL "$timer_pid" 2>/dev/null || true
+        wait "$timer_pid" 2>/dev/null || true
+      fi
+    }
+    trap stop_timer 0
+    trap 'exit 0' HUP INT TERM
+    # From here a TERM is handled by this subshell's own trap; see stop_watchdog.
+    printf 'ready\n' > "$WATCHDOG_READY"
+    wait_timer() {
+      # A stop between fork and $! publication must not exit with an
+      # unowned timer. Defer it until this shell knows which child to reap.
+      stop_requested=0
+      trap 'stop_requested=1' HUP INT TERM
+      sleep "$1" </dev/null >/dev/null 2>&1 &
+      timer_pid=$!
+      trap 'exit 0' HUP INT TERM
+      if [ "$stop_requested" = "1" ]; then
+        exit 0
+      fi
+      if wait "$timer_pid"; then
+        timer_pid=""
+      else
+        timer_pid=""
+        return 1
+      fi
+    }
+    wait_timer "$timeout_seconds" || exit 0
 
-    if kill -0 "${cmd_pid}" 2>/dev/null; then
+    if kill -0 "${ACTIVE_COMMAND_PID}" 2>/dev/null; then
       echo "Command timed out after ${timeout_seconds}s: $*" >&2
-      : > "${timeout_flag}"
-      kill "${cmd_pid}" 2>/dev/null || true
-      sleep 2
-      kill -9 "${cmd_pid}" 2>/dev/null || true
+      printf 'timed out\n' > "$TIMEOUT_FLAG"
+      kill_descendants "${ACTIVE_COMMAND_PID}" TERM
+      kill "${ACTIVE_COMMAND_PID}" 2>/dev/null || true
+      wait_timer 2 || exit 0
+      kill_descendants "${ACTIVE_COMMAND_PID}" KILL
+      kill -KILL "${ACTIVE_COMMAND_PID}" 2>/dev/null || true
     fi
   ) &
-  watchdog_pid=$!
+  ACTIVE_WATCHDOG_PID=$!
 
-  wait "${cmd_pid}"
-  status=$?
-
-  kill "${watchdog_pid}" 2>/dev/null || true
-  wait "${watchdog_pid}" 2>/dev/null || true
-
-  if [ -f "${timeout_flag}" ]; then
-    rm -f "${timeout_flag}"
-    return 124
+  if wait "$ACTIVE_COMMAND_PID"; then
+    command_status=0
+  else
+    command_status=$?
   fi
+  finished_pid="$ACTIVE_COMMAND_PID"
+  ACTIVE_COMMAND_PID=""
 
-  rm -f "${timeout_flag}"
-  return "${status}"
+  stop_watchdog
+
+  if [ -s "$TIMEOUT_FLAG" ]; then
+    kill_descendants "$finished_pid" KILL
+    command_status=124
+  fi
+  rm -f "$TIMEOUT_FLAG" "$WATCHDOG_READY"
+  TIMEOUT_FLAG=""
+  WATCHDOG_READY=""
+
+  return "$command_status"
+}
+
+# An existing Pantry on PATH may be any release in the pinned series at or
+# above the pin (`^X.Y.Z` within the same minor), which is what Buddy's declared
+# ts-pantry range accepts. A binary this script downloads must be the exact pin.
+pantry_version_matches() {
+  case "$1" in "pantry $PANTRY_VERSION"|"pantry $PANTRY_VERSION "*) return 0 ;; esac
+  [ "${2:-exact}" = compatible ] || return 1
+  have=${1#pantry }
+  [ "$have" != "$1" ] || return 1
+  have=${have%% *}
+  case "$have" in *[!0-9.]*|*.*.*.*|.*|*.|*..*) return 1 ;; *.*.*) ;; *) return 1 ;; esac
+  [ "${have%.*}" = "${PANTRY_VERSION%.*}" ] || return 1
+  [ "${have##*.}" -ge "${PANTRY_VERSION##*.}" ] 2>/dev/null
+}
+
+verify_pantry() {
+  # Run in this shell so interruption cleanup still owns the active probe.
+  VERSION_OUTPUT=$(mktemp "${TMPDIR:-/tmp}/buddy-pantry-version.XXXXXX") || return 1
+  if run_with_timeout "$PANTRY_BOOTSTRAP_TIMEOUT_SECONDS" pantry --version > "$VERSION_OUTPUT" 2>&1; then
+    probe_status=0
+  else
+    probe_status=$?
+  fi
+  actual=$(cat "$VERSION_OUTPUT")
+  rm -f "$VERSION_OUTPUT"
+  VERSION_OUTPUT=""
+  if [ "$probe_status" -ne 0 ]; then
+    printf 'Could not run pantry --version (exit %s). Pantry %s is required. Install it and put it first on PATH, then retry.\n%s\n' "$probe_status" "$PANTRY_VERSION" "$actual" >&2
+    return 1
+  fi
+  pantry_version_matches "$actual" "${1:-exact}" && return 0
+  if [ "${1:-exact}" = compatible ]; then
+    printf 'Pantry %s or a newer %s.x is required, but pantry --version returned: %s\nInstall a compatible version and put it first on PATH, then retry.\n' "$PANTRY_VERSION" "${PANTRY_VERSION%.*}" "$actual" >&2
+  else
+    printf 'Pantry %s is required, but pantry --version returned: %s\nInstall the required version and put it first on PATH, then retry.\n' "$PANTRY_VERSION" "$actual" >&2
+  fi
+  return 1
 }
 
 is_usable_bun() {
-  [ -x "$1" ] && sh -c '"$1" --version >/dev/null 2>&1' sh "$1" 2>/dev/null
+  [ -x "$1" ] && { "$1" --version >/dev/null 2>&1; } 2>/dev/null
+}
+
+# Zero-fork check for whether a directory exists and contains at least one entry.
+dir_has_entries() {
+  [ -d "$1" ] || return 1
+  for _entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    if [ -e "$_entry" ] || [ -L "$_entry" ]; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 # Run buddy with the correct PATH and NODE_PATH for pantry resolution.
@@ -130,7 +286,7 @@ run_buddy() {
   # it buys nothing; a directory with packages in it is the whole module root
   # for a pantry-installed app, and leaving it off is what makes `buddy` die on
   # `Cannot find module '@stacksjs/env'` from a preload.
-  if [ -d "${PANTRY_DIR}" ] && [ -n "$(ls -A "${PANTRY_DIR}" 2>/dev/null)" ]; then
+  if dir_has_entries "${PANTRY_DIR}"; then
     exec env PATH="${PANTRY_LOCAL_BIN}:${PATH}:${USER_LOCAL_BIN}" NODE_PATH="${ROOT_DIR}/node_modules:${PANTRY_DIR}${NODE_PATH:+:${NODE_PATH}}" "${BUN_CMD}" ${CONDITIONS} "${BUDDY_ENTRY}" "$@"
   fi
   exec env PATH="${PANTRY_LOCAL_BIN}:${PATH}:${USER_LOCAL_BIN}" "${BUN_CMD}" ${CONDITIONS} "${BUDDY_ENTRY}" "$@"
@@ -187,8 +343,12 @@ if ! command -v pantry >/dev/null 2>&1; then
   fi
 fi
 
-if command -v pantry >/dev/null 2>&1; then
-  run_with_timeout "${PANTRY_DEPENDENCIES_TIMEOUT_SECONDS}" pantry install || pantry_bootstrap_failed=1
+if [ "$pantry_bootstrap_failed" = "0" ] && command -v pantry >/dev/null 2>&1; then
+  if verify_pantry compatible; then
+    run_with_timeout "${PANTRY_DEPENDENCIES_TIMEOUT_SECONDS}" pantry install || pantry_bootstrap_failed=1
+  else
+    pantry_bootstrap_failed=1
+  fi
 else
   pantry_bootstrap_failed=1
 fi

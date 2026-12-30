@@ -2,6 +2,10 @@
 
 The best cold email does nothing if it lands in spam. Deliverability is set up before the first send and watched every week after. This reference covers the sending setup, the mailbox providers' rules, volume limits, warmup, monitoring, and when to stop.
 
+Contents: [the provider rules](#the-rules-from-google-yahoo-and-microsoft) · [sending setup](#sending-setup) · [warmup](#warmup) · [the email itself](#the-email-itself) · [verify before you send](#verify-before-you-send) · [monitoring](#monitoring) · [stop-loss rules](#stop-loss-rules) · [common mistakes](#common-mistakes) · [tools](#tools)
+
+Running campaigns day to day (inbox admission, daily caps, capacity against lead counts, stuck leads, refills, and the daily plumbing check) is in [sending-ops.md](sending-ops.md).
+
 Numbers here come mostly from sending-infrastructure vendors and mailbox providers' own guidelines. Mailbox providers change enforcement without notice, so treat the volume figures as starting points and let your own placement tests decide.
 
 ## The rules from Google, Yahoo, and Microsoft
@@ -36,6 +40,8 @@ Google's bulk-sender rules apply to mail sent to personal Gmail accounts, not to
 
 Example: 500 sends a day ≈ 20 mailboxes at 25 each ≈ 7-10 domains. Follow-ups count toward the daily volume.
 
+For small programs, the tighter defaults in [sending-ops.md](sending-ops.md) apply: start at 5-10 cold sends per mailbox, cap at 20, and keep the total across campaigns at or under mailboxes × 10.
+
 Plan for spares. Keep 10-20% extra domains warmed and idle, so a burned domain can be swapped out without stopping the program.
 
 ## Warmup
@@ -53,16 +59,50 @@ Warmup networks still help new mailboxes, but a mailbox whose only engagement is
 - **No link in the first email,** and at most one link in later ones. Never use link shorteners.
 - **Turn off open tracking.** Apple Mail Privacy Protection makes opens meaningless, and the tracking pixel itself is a spam signal. One large sender dataset found reply rates roughly doubled when open tracking was off. Measure replies instead.
 - **Turn off click tracking** unless you need it, and then only with a custom tracking domain.
-- **Under about 80 words** for the first email.
-- **Vary the copy.** Identical bodies across thousands of sends look like bulk mail. Segment-specific copy and real personalization fix this naturally. Keep spintax as a last resort.
-- **Opt-out line.** A plain-text line ("If this isn't relevant, reply 'no' and I won't follow up") plus your postal address in the signature. CAN-SPAM requires both; see the stacks-marketing-prospecting skill's compliance reference.
+- **35 to 50 words** for the first email, hard cap 75. AI inbox summaries read the subject and first 20 words, so those must read like a note from a colleague.
+- **Vary the copy.** Identical bodies across thousands of sends look like bulk mail. Segment-specific copy and real personalization do most of the work; spintax on every email covers the rest (see below).
+- **Opt-out line.** A plain-text line ("If this isn't relevant, reply 'no' and I won't follow up") plus your postal address in the signature. CAN-SPAM requires both; in the EU, Germany and Italy additionally require the recipient's prior consent for the send itself. See the prospecting skill's compliance reference.
+
+## Spam-word lint
+
+Run a mechanical check on every step and variant before launch. Search the copy, subject lines included, for literal triggers and replace them:
+
+| Avoid | Plain swap |
+|-------|------------|
+| "free" | "on the house," "no charge," or describe the work: "happy to run 100 rows for you" |
+| "guaranteed," "100%" | State what actually happened: "cut it to 2 days for a team your size" |
+| "risk-free" | "if it's not useful, just ignore it" |
+| "act now," "limited time" | Drop it. Cold email has no deadline |
+| "click here" | No link in Email 1; later, name the thing: "the sample is here: [link]" |
+
+**Write numbers casually:** "100k," not "100,000"; "2x," not "200%." Formal figures and percent signs read like ad copy.
+
+The lint catches the obvious words; it doesn't make salesy copy safe. If a sentence needs a trigger word to work, rewrite the sentence.
+
+## Spintax hygiene
+
+Use spintax on every campaign email, not as a last resort. Rotate:
+
+- **Greeting:** `{Hi|Hey|Hello} {{firstName}},`
+- **Phrasing** of one or two sentences, with the meaning unchanged
+- **CTA wording,** keeping the same ask: `{Worth a look?|Worth a quick look?|Open to a look?}`
+- **Sign-off:** `{Thanks|Cheers|Best},`
+- **Subject line** on high-volume sends, keeping every variant inside the subject rules
+
+Every variant must still pass the spam-word lint and read naturally on its own. Spin wording, never the facts or the offer, or the variant slots stop meaning one thing.
+
+**Test before launch.** Send a test of every step and variant to yourself (Gmail and Outlook if you can) and check:
+
+- Every spintax bracket opens and closes; no `{` or `|` shows in the delivered email
+- Every `{{firstName}}` and `{{companyName}}` renders, or has a fallback that reads cleanly ("Hi there," not "Hi ,")
+- Line breaks, the opt-out line, and the postal address survive
 
 ## Verify before you send
 
 Bounces are the fastest way to damage a domain. Keep them under 2% per campaign; under 1% is best in class. A single day with several percent bounces can trigger a review at Google.
 
 - Verify every list before upload, and re-verify anything older than about a week.
-- Handle catch-all domains with a policy. See the stacks-marketing-prospecting skill's sourcing and enrichment reference.
+- Handle catch-all domains with a policy. See the prospecting skill's sourcing and enrichment reference.
 - Pause any campaign automatically when its bounce rate passes 2%.
 
 ## Monitoring
@@ -86,7 +126,8 @@ Decide these before launch and enforce them automatically where your tool allows
 | Inbox placement below ~70% on a mailbox or domain | Pull it from rotation, return it to warmup, investigate |
 | Spam complaints approaching 0.1% | Pause, cut volume, review targeting and copy |
 | Domain appears on a major blocklist | Stop sending from it; delist or retire it |
-| Reply rate under ~1% after 300+ sends | Stop the campaign; the targeting or offer is wrong, and more volume makes it worse |
+| Human reply rate under ~1% after 300+ sends, or no positives once a cohort has finished step 2 | Stop the campaign; the targeting or offer is wrong, and more volume makes it worse. See [readout-and-sample-size.md](readout-and-sample-size.md) for the keep, extend, and kill rules |
+| Warmup score under 90 on a mailbox | Pull it from campaigns and return it to warmup |
 
 ## Common mistakes
 
@@ -108,4 +149,4 @@ Decide these before launch and enforce them automatically where your tool allows
 | DMARC monitoring | EasyDMARC, dmarcian, Valimail |
 | List verification | Bouncer, MillionVerifier, NeverBounce, Truelist, ZeroBounce, and others |
 
-Setup guides: [tools registry](https://github.com/coreyhaines31/marketingskills/blob/96798cf38736ecdba015a1d2b0521b0c8f8f41dd/tools/REGISTRY.md).
+Setup guides: [tools registry](https://github.com/coreyhaines31/marketingskills/blob/main/tools/REGISTRY.md).

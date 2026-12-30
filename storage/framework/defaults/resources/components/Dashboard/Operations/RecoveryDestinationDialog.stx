@@ -1,5 +1,7 @@
+@import('../UI/Button', '../UI/Select')
 <script client>
 import type { RecoveryDestinationInput } from '../../../../functions/operations'
+import { pushToast } from '../../../../functions/toasts'
 
 const open = useReactiveProp('isOpen', false)
 const busy = useReactiveProp('busy', false)
@@ -21,12 +23,40 @@ const lockDays = state('0')
 const allowPrivate = state(false)
 const forcePathStyle = state(false)
 
+function resetForm(): void {
+  name.set('')
+  provider.set('aws_s3')
+  bucket.set('')
+  endpoint.set('')
+  prefix.set('stacks')
+  region.set('')
+  accessKeyId.set('')
+  secretAccessKey.set('')
+  sessionToken.set('')
+  encryption.set('provider')
+  encryptionKey.set('')
+  lockDays.set('0')
+  allowPrivate.set(false)
+  forcePathStyle.set(false)
+}
+
+effect(() => {
+  if (!open())
+    resetForm()
+})
+
 function close(): void {
   if (!busy())
     emit('close')
 }
 
 function submit(): void {
+  if (busy())
+    return
+  if (!/^\d+$/.test(lockDays()) || Number(lockDays()) > 36_500) {
+    pushToast('error', 'Enter a whole number from 0 to 36500 for immutable retention days.')
+    return
+  }
   emit('save', {
     name: name().trim(),
     provider: provider(),
@@ -78,7 +108,7 @@ function submit(): void {
 
     <div class="grid gap-4 sm:grid-cols-2">
       <Select v-model:value="encryption" id="recovery-destination-encryption" label="Encryption" placeholder="" :options="[{ value: 'provider', label: 'Provider managed' }, { value: 'client_side', label: 'Client side' }, { value: 'both', label: 'Both' }]" />
-      <Input v-model:value="lockDays" id="recovery-destination-lock" label="Immutable retention days" type="number" min="0" max="36500" step="1" inputmode="numeric" />
+      <Input v-model:value="lockDays" id="recovery-destination-lock" label="Immutable retention days" type="number" min="0" max="36500" :required="true" step="1" inputmode="numeric" />
     </div>
     <div :if="encryption() !== 'provider'">
       <Input v-model:value="encryptionKey" id="recovery-destination-key" label="Client encryption key" type="password" :minLength="32" autocomplete="new-password" :required="true" hint="At least 32 characters. Keep an independent recovery copy outside this control plane." />

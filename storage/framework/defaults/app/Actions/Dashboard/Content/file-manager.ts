@@ -3,7 +3,13 @@ import { statfs } from 'node:fs/promises'
 import { posix } from 'node:path'
 import type { JobName } from '@stacksjs/queue'
 import type { FilenameStrategy, StorageAdapter, StorageManager, UploadedFileLike, Visibility } from '@stacksjs/storage'
-import { Storage } from '@stacksjs/storage'
+import type { RequestInstance } from '@stacksjs/types'
+import { config } from '@stacksjs/config'
+import { response as routerResponse } from '@stacksjs/router'
+import { isMalwareRefusal, MalwareDetectedError, Storage } from '@stacksjs/storage'
+import { requireDashboardAdmin } from '../dashboard-response'
+import type { MalwareScanResult } from '@stacksjs/malware'
+import { scanEnabled } from '@stacksjs/malware'
 import type { StorageItemMetadata, StorageItemTask, StorageMetadataStore, StorageTaskKind, StorageTaskState } from './file-metadata'
 import {
   aggregateTaskState,
@@ -22,6 +28,7 @@ import {
   variantsPathFor,
 } from './file-metadata'
 import { databaseMetadataStore } from './file-metadata-store'
+import type { DeferredTask } from './file-scan'
 import { isUnmigratedTable } from '../Models/model-migration'
 import { claimedContentType, hasPreview, previewPathFor, previewPlanFor, previewUrlFor } from './file-preview'
 
@@ -30,9 +37,24 @@ const DEFAULT_MAX_ENTRIES = 1000
 const MAX_PATH_LENGTH = 2048
 const MAX_COMPONENT_LENGTH = 255
 const STAT_CONCURRENCY = 24
+/** Upper bound on files touched in one folder rename, duplicate, or visibility pass. */
+const MAX_DIRECTORY_MUTATION_ENTRIES = 1_000
 /** Bounds on what a caller may attach, so one file cannot fill the tag table. */
 const MAX_TAGS = 32
 const MAX_TAG_LENGTH = 60
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+/** Active web content must never be uploaded to a web-served public disk. */
+const BLOCKED_PUBLIC_EXTENSIONS = new Set([
+  '.html', '.htm', '.xhtml', '.shtml', '.svg', '.svgz',
+  '.xml', '.xsl', '.xslt',
+  '.js', '.mjs', '.cjs', '.jsx', '.php', '.phtml', '.asp', '.aspx', '.jsp', '.swf',
+])
+const BLOCKED_PUBLIC_MIMES = new Set([
+  'text/html', 'application/xhtml+xml', 'image/svg+xml',
+  'application/xml', 'text/xml', 'application/xslt+xml',
+  'text/javascript', 'application/javascript', 'application/x-javascript',
+  'application/x-httpd-php',
+])
 
 export interface DashboardFileNode {
   id: string
@@ -143,6 +165,151 @@ function normalizeListedPath(path: string): string {
   return path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/')
 }
 
+async function readLeadingBytes(file: UploadedFileLike, maxBytes = 512): Promise<Uint8Array | null> {
+  const candidate = file as UploadedFileLike & {
+    buffer?: Uint8Array | ArrayBuffer
+    data?: Uint8Array | ArrayBuffer
+    content?: Uint8Array | ArrayBuffer | string
+    slice?: (start?: number, end?: number) => Blob
+    arrayBuffer?: () => Promise<ArrayBuffer>
+  }
+  const raw = candidate.buffer ?? candidate.data ?? candidate.content
+  if (raw instanceof Uint8Array)
+    return raw.subarray(0, Math.min(raw.byteLength, maxBytes))
+  if (raw instanceof ArrayBuffer)
+    return new Uint8Array(raw, 0, Math.min(raw.byteLength, maxBytes))
+  if (typeof raw === 'string')
+    return new TextEncoder().encode(raw.slice(0, maxBytes))
+  if (typeof candidate.slice === 'function') {
+    const chunk = candidate.slice(0, maxBytes)
+    if (chunk && typeof chunk.arrayBuffer === 'function')
+      return new Uint8Array(await chunk.arrayBuffer())
+  }
+  return null
+}
+
+function measureKnownFileBytes(file: UploadedFileLike): number {
+  const candidate = file as UploadedFileLike & {
+    size?: number
+    buffer?: Uint8Array | ArrayBuffer
+    data?: Uint8Array | ArrayBuffer
+    content?: Uint8Array | ArrayBuffer | string
+  }
+  const sizes: number[] = []
+  if (typeof candidate.size === 'number' && Number.isFinite(candidate.size))
+    sizes.push(candidate.size)
+  for (const raw of [candidate.buffer, candidate.data, candidate.content]) {
+    if (raw instanceof Uint8Array || raw instanceof ArrayBuffer)
+      sizes.push(raw.byteLength)
+    else if (typeof raw === 'string')
+      sizes.push(Buffer.byteLength(raw))
+  }
+  return sizes.length > 0 ? Math.max(...sizes) : 0
+}
+
+const ACTIVE_WEB_SIGNATURE_RE = /^\s*(?:<!doctype\s+html\b|<html\b|<head\b|<body\b|<script\b|<svg\b|<\?xml\b|<\?php\b|<iframe\b|<object\b|<embed\b)/i
+
+function assertPublicDiskSafeBytes(
+  selected: { name: string, public: boolean },
+  head: Uint8Array | null,
+  options: { visibility?: Visibility, field?: string } = {},
+): void {
+  const isPublicTarget = selected.public || selected.name === 'public' || options.visibility === 'public'
+  if (!isPublicTarget || !head || head.byteLength === 0)
+    return
+
+  // Strip UTF-8 BOM if present before inspecting leading markup signatures.
+  const slice = head.byteLength >= 3 && head[0] === 0xEF && head[1] === 0xBB && head[2] === 0xBF
+    ? head.subarray(3)
+    : head
+  const text = new TextDecoder('utf-8', { fatal: false }).decode(slice)
+  if (ACTIVE_WEB_SIGNATURE_RE.test(text)) {
+    const field = options.field ?? 'files'
+    throw new DashboardFileError(
+      'Active web content (HTML, SVG, XML, or script markup) is not allowed on a public disk or with public visibility.',
+      422,
+      { [field]: 'Active HTML, SVG, and script files cannot be served publicly.' },
+    )
+  }
+}
+
+async function assertPublicDiskSafeContent(
+  selected: { name: string, public: boolean },
+  file: UploadedFileLike,
+  options: { visibility?: Visibility, field?: string } = {},
+): Promise<void> {
+  const isPublicTarget = selected.public || selected.name === 'public' || options.visibility === 'public'
+  if (!isPublicTarget)
+    return
+
+  const head = await readLeadingBytes(file, 512)
+  assertPublicDiskSafeBytes(selected, head, options)
+}
+
+async function readStoredLeadingBytes(adapter: StorageAdapter, targetPath: string, limit = 512): Promise<Uint8Array | null> {
+  try {
+    if (typeof adapter.readToBuffer === 'function') {
+      const buf = await adapter.readToBuffer(targetPath)
+      return buf.byteLength > limit ? buf.subarray(0, limit) : buf
+    }
+    if (typeof adapter.read === 'function') {
+      const raw = await adapter.read(targetPath)
+      if (typeof raw === 'string')
+        return new TextEncoder().encode(raw.slice(0, limit))
+      if (raw instanceof Uint8Array)
+        return raw.subarray(0, limit)
+    }
+  }
+  catch {
+    return null
+  }
+  return null
+}
+
+async function assertStoredFileSafeForPublic(
+  selected: { name: string, public: boolean, adapter: StorageAdapter },
+  targetPath: string,
+  options: { visibility?: Visibility, field?: string } = {},
+): Promise<void> {
+  const isPublicTarget = selected.public || selected.name === 'public' || options.visibility === 'public'
+  if (!isPublicTarget)
+    return
+
+  let mime: string | undefined
+  try {
+    if (typeof selected.adapter.mimeType === 'function')
+      mime = await selected.adapter.mimeType(targetPath)
+  }
+  catch {
+    mime = undefined
+  }
+  assertPublicDiskSafeFilename(selected, targetPath, { ...options, mime })
+  const head = await readStoredLeadingBytes(selected.adapter, targetPath, 512)
+  assertPublicDiskSafeBytes(selected, head, options)
+}
+
+function assertPublicDiskSafeFilename(
+  selected: { name: string, public: boolean },
+  filePath: string,
+  options: { mime?: string, visibility?: Visibility, field?: string } = {},
+): void {
+  const isPublicTarget = selected.public || selected.name === 'public' || options.visibility === 'public'
+  if (!isPublicTarget)
+    return
+
+  const trimmed = filePath.trim().toLowerCase()
+  const ext = posix.extname(trimmed)
+  const fileMime = (options.mime ?? '').split(';')[0]!.trim().toLowerCase()
+  if (BLOCKED_PUBLIC_EXTENSIONS.has(ext) || (fileMime && BLOCKED_PUBLIC_MIMES.has(fileMime))) {
+    const field = options.field ?? 'files'
+    throw new DashboardFileError(
+      `Active web files (${ext || fileMime}) are not allowed on a public disk or with public visibility.`,
+      422,
+      { [field]: 'Active HTML, SVG, and script files cannot be served publicly.' },
+    )
+  }
+}
+
 function containsHiddenComponent(path: string): boolean {
   return path.split('/').some(component => component.startsWith('.'))
 }
@@ -168,8 +335,8 @@ export function normalizeDashboardFilePath(value: unknown, options: { allowEmpty
     throw new DashboardFileError('Path contains a control character.', 422, { path: 'Control characters are not allowed.' })
 
   const components = path.split('/')
-  if (components.some(component => !component || component === '.' || component === '..'))
-    throw new DashboardFileError('Path contains an invalid segment.', 422, { path: 'Empty and traversal segments are not allowed.' })
+  if (components.some(component => !component || component === '.' || component === '..' || component.startsWith('.')))
+    throw new DashboardFileError('Path contains a hidden or invalid segment.', 422, { path: 'Empty, hidden, and traversal segments are not allowed.' })
   if (components.some(component => component.length > MAX_COMPONENT_LENGTH))
     throw new DashboardFileError(`Path segments must not exceed ${MAX_COMPONENT_LENGTH} characters.`, 422, { path: 'A path segment is too long.' })
 
@@ -196,8 +363,44 @@ export function normalizeDashboardFileName(value: unknown): string {
   return name
 }
 
+/**
+ * Quarantine disks hold malware evidence and are managed exclusively through
+ * Security -> Quarantine (admin-only, with re-scan and audit controls). They
+ * must never be exposed via the CMS file manager.
+ */
+export function isReservedQuarantineDisk(name: string): boolean {
+  const normalized = name.trim().toLowerCase()
+  if (normalized === 'quarantine')
+    return true
+  const configured = (config as { malware?: { quarantine?: { disk?: string } } })?.malware?.quarantine?.disk
+  return typeof configured === 'string' && configured.trim().toLowerCase() === normalized
+}
+
+/**
+ * Enforce disk access policy for HTTP file-manager endpoints:
+ * - Quarantine disks are never accessible through `/api/dashboard/files*`.
+ * - Non-public (private) disks require dashboard administrator privileges even
+ *   when `/cms` is delegated to a non-admin role.
+ */
+export async function requireDashboardFileDiskAccess(
+  request: RequestInstance,
+  requestedDisk: unknown,
+  manager: Manager = Storage,
+): Promise<Response | null> {
+  const name = typeof requestedDisk === 'string' && requestedDisk.trim() ? requestedDisk.trim() : DEFAULT_DISK
+  if (isReservedQuarantineDisk(name))
+    return routerResponse.json({ message: `Storage disk "${name}" is restricted to Security -> Quarantine.` }, 403)
+  const diskConfig = manager.getDiskConfig(name)
+  const isPublic = name === DEFAULT_DISK || diskConfig?.visibility === 'public'
+  if (!isPublic)
+    return await requireDashboardAdmin(request)
+  return null
+}
+
 function resolveDisk(manager: Manager, requested: unknown) {
   const name = typeof requested === 'string' && requested.trim() ? requested.trim() : DEFAULT_DISK
+  if (isReservedQuarantineDisk(name))
+    throw new DashboardFileError(`Storage disk "${name}" is restricted to Security -> Quarantine.`, 403)
   const configured = manager.getConfiguredDisks()
   if (!configured.includes(name))
     throw new DashboardFileError(`Storage disk "${name}" is not configured.`, 404)
@@ -370,7 +573,7 @@ export async function readListingMetadata(
 }
 
 export async function getDashboardFileSnapshot(
-  options: { disk?: string, maxEntries?: number } = {},
+  options: { disk?: string, maxEntries?: number, allowPrivateDisks?: boolean } = {},
   manager: Manager = Storage,
   store: StorageMetadataStore = databaseMetadataStore,
 ): Promise<DashboardFileSnapshot> {
@@ -559,10 +762,13 @@ export async function getDashboardFileSnapshot(
 
   return {
     disk: selected.name,
-    disks: manager.getConfiguredDisks().map((name) => {
-      const config = manager.getDiskConfig(name)
-      return { name, public: config?.visibility === 'public' }
-    }),
+    disks: manager.getConfiguredDisks()
+      .filter(name => !isReservedQuarantineDisk(name))
+      .map((name) => {
+        const config = manager.getDiskConfig(name)
+        return { name, public: config?.visibility === 'public' }
+      })
+      .filter(entry => options.allowPrivateDisks !== false || entry.public || entry.name === DEFAULT_DISK),
     root,
     stats,
     truncated,
@@ -654,6 +860,7 @@ export async function renameDashboardFile(
     throw new DashboardFileError(`An item named "${name}" already exists.`, 409, { name: 'Choose a different name.' })
 
   if (await selected.adapter.fileExists(from)) {
+    assertPublicDiskSafeFilename(selected, to, { field: 'name' })
     await selected.adapter.moveFile(from, to)
     // After the move, so a failed move does not leave the metadata describing a
     // path with no file at it.
@@ -670,15 +877,31 @@ export async function renameDashboardFile(
   const files: string[] = []
   for await (const entry of selected.adapter.list(from, { deep: true })) {
     const path = normalizeListedPath(String(entry.path))
-    if (entry.type === 'file' && path)
+    if (entry.type === 'file' && path) {
       files.push(path)
+      if (files.length > MAX_DIRECTORY_MUTATION_ENTRIES) {
+        throw new DashboardFileError(
+          `Directories with more than ${MAX_DIRECTORY_MUTATION_ENTRIES} files cannot be renamed in one request.`,
+          422,
+          { path: 'Too many files in directory.' },
+        )
+      }
+    }
   }
 
-  for (const file of files) {
-    // `list` may answer absolute-from-root or relative-to-`from` paths
-    // depending on the adapter; both end with the part that has to be kept.
-    const relative = file.startsWith(`${from}/`) ? file.slice(from.length + 1) : file
-    await selected.adapter.moveFile(file.startsWith(`${from}/`) ? file : `${from}/${relative}`, `${to}/${relative}`)
+  if (files.length === 0) {
+    // An empty directory has no files to trigger implicit parent creation;
+    // explicitly create the destination before removing the source so the
+    // empty folder is not silently deleted.
+    await selected.adapter.createDirectory(to)
+  }
+  else {
+    await mapInBatches(files, STAT_CONCURRENCY, async (file) => {
+      // `list` may answer absolute-from-root or relative-to-`from` paths
+      // depending on the adapter; both end with the part that has to be kept.
+      const relative = file.startsWith(`${from}/`) ? file.slice(from.length + 1) : file
+      await selected.adapter.moveFile(file.startsWith(`${from}/`) ? file : `${from}/${relative}`, `${to}/${relative}`)
+    })
   }
 
   // An empty source is what is left, and it should not be: a rename leaves one
@@ -724,6 +947,7 @@ export async function setDashboardFileVisibility(
   const visibility = input.visibility as Visibility
 
   if (await selected.adapter.fileExists(path)) {
+    await assertStoredFileSafeForPublic(selected, path, { visibility, field: 'visibility' })
     await selected.adapter.changeVisibility(path, visibility)
     return { path, visibility, type: 'file', changed: 1 }
   }
@@ -731,18 +955,30 @@ export async function setDashboardFileVisibility(
   if (!(await selected.adapter.directoryExists(path)))
     throw new DashboardFileError(`Storage item "${path}" was not found.`, 404)
 
-  let changed = 0
+  const targets: string[] = []
   for await (const entry of selected.adapter.list(path, { deep: true })) {
     if (entry.type !== 'file')
       continue
     const listed = normalizeListedPath(String(entry.path))
     if (!listed)
       continue
-    await selected.adapter.changeVisibility(listed.startsWith(`${path}/`) ? listed : `${path}/${listed}`, visibility)
-    changed++
+    const targetPath = listed.startsWith(`${path}/`) ? listed : `${path}/${listed}`
+    await assertStoredFileSafeForPublic(selected, targetPath, { visibility, field: 'visibility' })
+    targets.push(targetPath)
+    if (targets.length > MAX_DIRECTORY_MUTATION_ENTRIES) {
+      throw new DashboardFileError(
+        `Directories with more than ${MAX_DIRECTORY_MUTATION_ENTRIES} files cannot change visibility in one request.`,
+        422,
+        { path: 'Too many files in directory.' },
+      )
+    }
   }
 
-  return { path, visibility, type: 'directory', changed }
+  await mapInBatches(targets, STAT_CONCURRENCY, async (targetPath) => {
+    await selected.adapter.changeVisibility(targetPath, visibility)
+  })
+
+  return { path, visibility, type: 'directory', changed: targets.length }
 }
 
 /**
@@ -813,6 +1049,7 @@ export async function duplicateDashboardFile(
     throw new DashboardFileError(`An item named "${name}" already exists.`, 409, { name: 'Choose a different name.' })
 
   if (await selected.adapter.fileExists(from)) {
+    assertPublicDiskSafeFilename(selected, to, { field: 'name' })
     await selected.adapter.copyFile(from, to)
     // The star and tags come with the copy. A duplicate that silently lost them
     // reads as the copy having half-failed.
@@ -829,14 +1066,28 @@ export async function duplicateDashboardFile(
   const files: string[] = []
   for await (const entry of selected.adapter.list(from, { deep: true })) {
     const listed = normalizeListedPath(String(entry.path))
-    if (entry.type === 'file' && listed)
+    if (entry.type === 'file' && listed) {
       files.push(listed.startsWith(`${from}/`) ? listed : `${from}/${listed}`)
+      if (files.length > MAX_DIRECTORY_MUTATION_ENTRIES) {
+        throw new DashboardFileError(
+          `Directories with more than ${MAX_DIRECTORY_MUTATION_ENTRIES} files cannot be duplicated in one request.`,
+          422,
+          { path: 'Too many files in directory.' },
+        )
+      }
+    }
   }
 
-  for (const file of files) {
-    const destination = `${to}/${file.slice(from.length + 1)}`
-    await selected.adapter.copyFile(file, destination)
-    await followCopy(store, selected.name, file, destination)
+  if (files.length === 0) {
+    await selected.adapter.createDirectory(to)
+  }
+  else {
+    await mapInBatches(files, STAT_CONCURRENCY, async (file) => {
+      const destination = `${to}/${file.slice(from.length + 1)}`
+      assertPublicDiskSafeFilename(selected, destination, { field: 'name' })
+      await selected.adapter.copyFile(file, destination)
+      await followCopy(store, selected.name, file, destination)
+    })
   }
 
   // The folder's own record, separately: it is not among the files copied.
@@ -985,11 +1236,19 @@ export type TaskDispatcher = (job: JobName, payload: Record<string, unknown>) =>
  * at runtime for a file nobody is watching.
  */
 const TASK_JOBS = {
+  scan: 'ScanStorageFileJob',
   optimize: 'OptimizeStorageImageJob',
   transcode: 'TranscodeStorageVideoJob',
   tag: 'TagStorageMediaJob',
   preview: 'GenerateStoragePreviewJob',
 } as const satisfies Record<StorageTaskKind, JobName>
+
+/** A task the scan job dispatches once the file is clean (stacksjs/stacks#3327). */
+export type { DeferredTask as DeferredStorageTask } from './file-scan'
+
+function payloadFor(kind: StorageTaskKind, disk: string, path: string, videoProfile?: Record<string, unknown>): Record<string, unknown> {
+  return { disk, path, ...(kind === 'transcode' ? { profile: videoProfile } : {}) }
+}
 
 const queueDispatcher: TaskDispatcher = async (job, payload) => {
   const { Jobs } = await import('@stacksjs/queue')
@@ -1016,7 +1275,18 @@ const queueDispatcher: TaskDispatcher = async (job, payload) => {
  * queued.
  */
 export async function dispatchDashboardFileTasks(
-  input: { disk?: string, path: unknown, contentType?: string, videoProfile?: Record<string, unknown>, only?: readonly StorageTaskKind[] },
+  input: {
+    disk?: string
+    path: unknown
+    contentType?: string
+    videoProfile?: Record<string, unknown>
+    only?: readonly StorageTaskKind[]
+    /**
+     * The verdict `Storage.put` already reached for these bytes. Recorded as
+     * the scan task directly, so the upload path does not scan twice.
+     */
+    scanned?: MalwareScanResult
+  },
   manager: Manager = Storage,
   store: StorageMetadataStore = databaseMetadataStore,
   dispatch: TaskDispatcher = queueDispatcher,
@@ -1026,6 +1296,8 @@ export async function dispatchDashboardFileTasks(
 
   const preview = previewPlanFor(claimedContentType(path, input.contentType))
   const applicable: StorageTaskKind[] = [
+    // Every file is scanned, whatever its type: malware is not only media.
+    ...(scanEnabled('fileManager') ? ['scan' as const] : []),
     ...tasksForContentType(input.contentType),
     ...(preview ? ['preview' as const] : []),
   ]
@@ -1037,20 +1309,51 @@ export async function dispatchDashboardFileTasks(
   if (runnable.length === 0)
     return []
 
-  return await dispatchTasks(
+  const skipReason = (kind: StorageTaskKind): string | undefined =>
+    kind === 'preview' && preview && 'skip' in preview ? preview.skip : undefined
+  const rest = runnable.filter(kind => kind !== 'scan')
+  const recorded: StorageItemTask[] = []
+
+  if (runnable.includes('scan')) {
+    if (input.scanned?.verdict === 'clean') {
+      // Scanned on the way in: record it, then run the rest straight away.
+      const now = new Date().toISOString()
+      const scan: StorageItemTask = { kind: 'scan', state: 'done', attempts: 1, startedAt: now, finishedAt: now }
+      await store.writeTask(selected.name, path, scan)
+      recorded.push(scan)
+    }
+    else {
+      // The other kinds wait for the scan: recorded as queued now, dispatched
+      // by the scan job on a clean verdict, skipped on a detection.
+      const deferred: DeferredTask[] = []
+      for (const kind of rest) {
+        const reason = skipReason(kind)
+        const task: StorageItemTask = reason !== undefined
+          ? { kind, state: 'skipped', attempts: 0, error: reason, finishedAt: new Date().toISOString() }
+          : { kind, state: 'queued', attempts: 0 }
+        await store.writeTask(selected.name, path, task)
+        if (reason === undefined)
+          deferred.push({ kind, job: TASK_JOBS[kind], payload: payloadFor(kind, selected.name, path, input.videoProfile) })
+        recorded.push(task)
+      }
+      const scanTasks = await dispatchTasks(store, selected.name, path, ['scan'], async () => {
+        await dispatch(TASK_JOBS.scan, { disk: selected.name, path, then: deferred })
+      })
+      return [...scanTasks, ...recorded]
+    }
+  }
+
+  const dispatched = await dispatchTasks(
     store,
     selected.name,
     path,
-    runnable,
+    rest,
     async (kind) => {
-      await dispatch(TASK_JOBS[kind], {
-        disk: selected.name,
-        path,
-        ...(kind === 'transcode' ? { profile: input.videoProfile } : {}),
-      })
+      await dispatch(TASK_JOBS[kind], payloadFor(kind, selected.name, path, input.videoProfile))
     },
-    kind => kind === 'preview' && preview && 'skip' in preview ? preview.skip : undefined,
+    skipReason,
   )
+  return [...recorded, ...dispatched]
 }
 
 /**
@@ -1065,14 +1368,78 @@ export async function dispatchDashboardFileTasks(
  * been deleted is a 404 rather than a job that fails minutes later in a worker
  * log nobody reads.
  */
+const ALLOWED_VIDEO_CONTAINERS = new Set(['mp4', 'webm'])
+const ALLOWED_VIDEO_CODECS = new Set(['h264', 'h265', 'vp8', 'vp9', 'av1', 'mpeg1', 'mpeg2', 'mpeg4', 'theora', 'mjpeg', 'prores', 'dnxhd', 'unknown'])
+const ALLOWED_VIDEO_AUDIO_CODECS = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac', 'alac', 'ac3', 'eac3', 'dts', 'pcm_s16le', 'pcm_s16be', 'pcm_s24le', 'pcm_s24be', 'pcm_s32le', 'pcm_s32be', 'pcm_f32le', 'pcm_f32be', 'pcm_f64le', 'pcm_f64be', 'pcm_mulaw', 'pcm_alaw', 'unknown'])
+
+export function validateVideoProfile(raw: unknown): Record<string, unknown> | undefined {
+  if (raw === undefined || raw === null)
+    return undefined
+  if (typeof raw !== 'object' || Array.isArray(raw))
+    throw new DashboardFileError('Video profile must be an object.', 422, { profile: 'Send an object with positive width and height.' })
+
+  const candidate = raw as Record<string, unknown>
+  const width = candidate.width
+  const height = candidate.height
+  if (typeof width !== 'number' || !Number.isFinite(width) || width <= 0 || width > 16_384)
+    throw new DashboardFileError('Video profile width must be a positive number up to 16384.', 422, { profile: 'Provide a valid positive width.' })
+  if (typeof height !== 'number' || !Number.isFinite(height) || height <= 0 || height > 16_384)
+    throw new DashboardFileError('Video profile height must be a positive number up to 16384.', 422, { profile: 'Provide a valid positive height.' })
+
+  const sanitized: Record<string, unknown> = { width, height }
+  if (candidate.duration !== undefined) {
+    if (typeof candidate.duration !== 'number' || !Number.isFinite(candidate.duration) || candidate.duration <= 0 || candidate.duration > 604_800)
+      throw new DashboardFileError('Video profile duration must be a positive number.', 422, { profile: 'Provide a valid positive duration.' })
+    sanitized.duration = candidate.duration
+  }
+  if (candidate.frameRate !== undefined) {
+    if (typeof candidate.frameRate !== 'number' || !Number.isFinite(candidate.frameRate) || candidate.frameRate <= 0 || candidate.frameRate > 240)
+      throw new DashboardFileError('Video profile frameRate must be between 0 and 240.', 422, { profile: 'Provide a valid frameRate.' })
+    sanitized.frameRate = candidate.frameRate
+  }
+  if (candidate.container !== undefined) {
+    if (typeof candidate.container !== 'string' || !ALLOWED_VIDEO_CONTAINERS.has(candidate.container))
+      throw new DashboardFileError('Video profile container must be mp4 or webm.', 422, { profile: 'Choose mp4 or webm.' })
+    sanitized.container = candidate.container
+  }
+  if (candidate.videoCodec !== undefined) {
+    if (typeof candidate.videoCodec !== 'string' || !ALLOWED_VIDEO_CODECS.has(candidate.videoCodec))
+      throw new DashboardFileError('Video profile videoCodec is invalid.', 422, { profile: 'Provide a supported videoCodec.' })
+    sanitized.videoCodec = candidate.videoCodec
+  }
+  if (candidate.audioCodec !== undefined) {
+    if (typeof candidate.audioCodec !== 'string' || !ALLOWED_VIDEO_AUDIO_CODECS.has(candidate.audioCodec))
+      throw new DashboardFileError('Video profile audioCodec is invalid.', 422, { profile: 'Provide a supported audioCodec.' })
+    sanitized.audioCodec = candidate.audioCodec
+  }
+  if (candidate.videoBitrate !== undefined) {
+    if (typeof candidate.videoBitrate !== 'number' || !Number.isFinite(candidate.videoBitrate) || candidate.videoBitrate <= 0 || candidate.videoBitrate > 500_000_000)
+      throw new DashboardFileError('Video profile videoBitrate must be a positive number.', 422, { profile: 'Provide a valid videoBitrate.' })
+    sanitized.videoBitrate = candidate.videoBitrate
+  }
+  if (candidate.hasAudio !== undefined) {
+    if (typeof candidate.hasAudio !== 'boolean')
+      throw new DashboardFileError('Video profile hasAudio must be a boolean.', 422, { profile: 'Provide a boolean for hasAudio.' })
+    sanitized.hasAudio = candidate.hasAudio
+  }
+  if (candidate.hdr !== undefined) {
+    if (typeof candidate.hdr !== 'boolean')
+      throw new DashboardFileError('Video profile hdr must be a boolean.', 422, { profile: 'Provide a boolean for hdr.' })
+    sanitized.hdr = candidate.hdr
+  }
+
+  return sanitized
+}
+
 export async function reprocessDashboardFile(
-  input: { disk?: string, path: unknown, kinds?: unknown, videoProfile?: Record<string, unknown> },
+  input: { disk?: string, path: unknown, kinds?: unknown, videoProfile?: unknown },
   manager: Manager = Storage,
   store: StorageMetadataStore = databaseMetadataStore,
   dispatch: TaskDispatcher = queueDispatcher,
 ): Promise<{ path: string, tasks: StorageItemTask[] }> {
   const selected = resolveDisk(manager, input.disk)
   const path = normalizeDashboardFilePath(input.path)
+  const videoProfile = validateVideoProfile(input.videoProfile)
 
   let only: StorageTaskKind[] | undefined
   if (input.kinds !== undefined && input.kinds !== null) {
@@ -1096,7 +1463,7 @@ export async function reprocessDashboardFile(
       disk: selected.name,
       path,
       contentType: await selected.adapter.mimeType(path),
-      videoProfile: input.videoProfile,
+      videoProfile,
       only,
     },
     manager,
@@ -1121,22 +1488,66 @@ export async function uploadDashboardFiles(
 ): Promise<Array<{ path: string, url: string, size: number, tasks: StorageItemTask[] }>> {
   const selected = resolveDisk(manager, input.disk)
   const directory = normalizeDashboardFilePath(input.path ?? '', { allowEmpty: true })
-  const uploaded: Array<{ path: string, url: string, size: number, tasks: StorageItemTask[] }> = []
+  const uploaded: Array<{ path: string, url: string, size: number, tasks: StorageItemTask[], scanned?: MalwareScanResult }> = []
 
   try {
     for (const file of input.files) {
+      const fileName = String(file.name ?? file.originalName ?? '').trim()
+      const fileMime = String(file.mimeType ?? file.mimetype ?? '')
+      assertPublicDiskSafeFilename(selected, fileName, { mime: fileMime, field: 'files' })
+      const knownSize = measureKnownFileBytes(file)
+      if (knownSize > MAX_UPLOAD_BYTES) {
+        throw new DashboardFileError(
+          'Each file must be 10 MB or smaller.',
+          422,
+          { files: 'A selected file exceeds 10 MB.' },
+        )
+      }
+      await assertPublicDiskSafeContent(selected, file, { field: 'files' })
       const result = await manager.put(file, {
         disk: selected.name,
         dir: directory,
         filename: input.filename ?? 'original',
         overwrite: false,
       })
-      uploaded.push({ path: result.path, url: result.url, size: result.size, tasks: [] })
+      if (result.size > MAX_UPLOAD_BYTES) {
+        await selected.adapter.deleteFile(result.path).catch(() => {})
+        throw new DashboardFileError(
+          'Each file must be 10 MB or smaller.',
+          422,
+          { files: 'A selected file exceeds 10 MB.' },
+        )
+      }
+      uploaded.push({ path: result.path, url: result.url, size: result.size, tasks: [], scanned: result.scan })
     }
   }
   catch (error) {
     const rollback = await Promise.allSettled(uploaded.map(file => selected.adapter.deleteFile(file.path)))
     const rollbackFailed = rollback.some(result => result.status === 'rejected')
+    if (isMalwareRefusal(error)) {
+      // Storage.put refused the file before writing it (and quarantined it on
+      // a detection). Record the failed scan against the path it would have
+      // had, so the Files page and the task table show why it is missing.
+      if (error instanceof MalwareDetectedError && error.intendedPath) {
+        const intended = error.intendedPath.slice(error.intendedPath.indexOf(':') + 1)
+        const now = new Date().toISOString()
+        await store.writeTask(selected.name, intended, {
+          kind: 'scan',
+          state: 'failed',
+          attempts: 1,
+          startedAt: now,
+          finishedAt: now,
+          error: `Malware detected: ${error.signature ?? error.result.verdict}${error.quarantineId ? ` (quarantine ${error.quarantineId})` : ''}`,
+        }).catch(() => {})
+      }
+      throw new DashboardFileError(
+        error instanceof MalwareDetectedError
+          ? `${error.message}${uploaded.length ? ' No files from this upload were kept.' : ''}`
+          : error.message,
+        error.status as ResponseStatus,
+        { files: error instanceof MalwareDetectedError ? 'Remove the rejected file and try again.' : 'Try the upload again shortly.' },
+      )
+    }
     if (error instanceof Error && error.message.startsWith('File already exists:')) {
       throw new DashboardFileError(
         rollbackFailed
@@ -1169,6 +1580,7 @@ export async function uploadDashboardFiles(
         disk: selected.name,
         path: file.path,
         contentType: await selected.adapter.mimeType(file.path).catch(() => undefined),
+        scanned: file.scanned,
       },
       manager,
       store,
@@ -1176,5 +1588,5 @@ export async function uploadDashboardFiles(
     )
   }
 
-  return uploaded
+  return uploaded.map(({ path, url, size, tasks }) => ({ path, url, size, tasks }))
 }

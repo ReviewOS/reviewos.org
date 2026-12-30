@@ -1,5 +1,10 @@
-import { db } from '@stacksjs/database/runtime'
+import { db, getDatabaseDialect } from '@stacksjs/database/runtime'
+import { lowerLike } from '../Content/content-list'
 import type { NotificationDeliveryRow } from './notification-delivery'
+
+function escapeLikePattern(value: string): string {
+  return value.replace(/[!%_]/g, char => `!${char}`)
+}
 
 export const DELIVERY_CHANNELS = ['email', 'sms', 'chat', 'database', 'push', 'broadcast'] as const
 export const DELIVERY_STATUSES = ['sent', 'delivered', 'failed', 'pending'] as const
@@ -23,6 +28,8 @@ export interface DeliveryHistoryPage {
   rows: NotificationDeliveryRow[]
   /** How many rows match, across every page, as the database counted them. */
   total: unknown
+  /** Clamped page actually queried. */
+  page: number
 }
 
 /**
@@ -41,34 +48,44 @@ export interface DeliveryHistoryPage {
  * page instead of whatever the database returns that time.
  */
 export async function readDeliveryHistory(query: DeliveryHistoryQuery): Promise<DeliveryHistoryPage> {
-  const applyFilters = (chain: any): any => {
-    let filtered = chain
+  const filteredDeliveries = () => {
+    let filtered = db.selectFrom('notification_deliveries')
     if (query.channel)
       filtered = filtered.where('channel', '=', query.channel)
     if (query.status)
       filtered = filtered.where('status', '=', query.status)
     if (query.search) {
-      const pattern = `%${query.search}%`
-      filtered = filtered.whereGroup((group: any) => {
-        for (const [index, column] of DELIVERY_SEARCH_COLUMNS.entries())
-          group = index === 0 ? group.whereILike(column, pattern) : group.orWhereILike(column, pattern)
+      const pattern = `%${escapeLikePattern(query.search.toLowerCase())}%`
+      const dialect = getDatabaseDialect()
+      const castType = dialect === 'mysql' ? 'CHAR' : 'TEXT'
+      // One fragment per column, grouped: a `db` builder's whereRaw binds
+      // nothing, so the pattern is inlined as an escaped literal (lowerLike).
+      filtered = filtered.whereGroup((group) => {
+        for (const [index, column] of DELIVERY_SEARCH_COLUMNS.entries()) {
+          const match = lowerLike(`COALESCE(CAST(${column} AS ${castType}), '')`, pattern)
+          group = index === 0 ? group.whereRaw(match) : group.orWhereRaw(match)
+        }
         return group
       })
     }
     return filtered
   }
 
-  let rowsQuery = applyFilters(db.selectFrom('notification_deliveries').selectAll())
+  const countRow = await filteredDeliveries()
+    .select(db.fn.count('id').as('count'))
+    .executeTakeFirst() as { count: number | string } | undefined
+  const totalCount = Number(countRow?.count ?? 0)
+  const totalPages = Math.max(1, Math.ceil((Number.isSafeInteger(totalCount) && totalCount > 0 ? totalCount : 0) / query.perPage))
+  const effectivePage = Math.min(Math.max(1, query.page), totalPages)
+
+  let rowsQuery = filteredDeliveries().selectAll()
     .orderBy(query.sort, query.direction)
   if (query.sort !== 'id')
     rowsQuery = rowsQuery.orderBy('id', query.direction)
 
-  const [countRow, rows] = await Promise.all([
-    applyFilters(db.selectFrom('notification_deliveries').select(db.fn.count('id').as('count'))).executeTakeFirst() as Promise<{ count: number | string } | undefined>,
-    rowsQuery
-      .limit(query.perPage)
-      .offset((query.page - 1) * query.perPage)
-      .execute() as Promise<NotificationDeliveryRow[]>,
-  ])
-  return { rows, total: countRow?.count ?? 0 }
+  const rows = await rowsQuery
+    .limit(query.perPage)
+    .offset((effectivePage - 1) * query.perPage)
+    .execute() as unknown as NotificationDeliveryRow[]
+  return { rows, total: countRow?.count ?? 0, page: effectivePage }
 }

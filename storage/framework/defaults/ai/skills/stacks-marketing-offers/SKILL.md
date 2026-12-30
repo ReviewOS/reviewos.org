@@ -1,6 +1,7 @@
 ---
 name: stacks-marketing-offers
 description: Use when the user wants to design, construct, or improve an offer - the thing they actually sell - including value framing, bonus stacking, guarantee design, scarcity/urgency, naming, and payment structure. Covers marketing planning and its Stacks implementation.
+disable-model-invocation: true
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -13,7 +14,7 @@ Read [the shared Stacks workflow](../stacks-marketing/WORKFLOW.md), then
 only for the branch the playbook routes to.
 
 This ports `offers` from
-[coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills/tree/96798cf38736ecdba015a1d2b0521b0c8f8f41dd/skills/offers).
+[coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills/tree/52e78c716af775e50b80f72025413872aa0b09b5/skills/offers).
 [NOTICE.md](NOTICE.md) records the snapshot and [LICENSE](LICENSE) retains the
 upstream MIT notice.
 

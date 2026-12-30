@@ -7,8 +7,12 @@ const align = useReactiveProp('align', 'left' as DropdownAlign)
 const width = useReactiveProp('width', 'auto' as DropdownWidth)
 const disabled = useReactiveProp('disabled', false)
 const isOpen = state(requestedOpen())
-const root = useRef('dropdownRoot')
-const menu = useRef('dropdownMenu')
+const root = useRef<HTMLElement>('dropdownRoot')
+const triggerWrap = useRef<HTMLElement>('dropdownTrigger')
+const menu = useRef<HTMLElement>('dropdownMenu')
+const dropdownId = useId('dropdown')
+const triggerId = `${dropdownId}-trigger`
+const menuId = `${dropdownId}-menu`
 const emit = defineEmits(['update:open', 'open', 'close'])
 
 const widthClasses: Record<DropdownWidth, string> = {
@@ -23,7 +27,16 @@ effect(() => {
   isOpen.set(requestedOpen())
 })
 
-function setOpen(next: boolean): void {
+function menuItems(): HTMLElement[] {
+  return [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled]):not([aria-disabled="true"])') ?? [])]
+}
+
+function focusTrigger(): void {
+  const target = triggerWrap.current?.querySelector<HTMLElement>('button, a, [tabindex]') ?? triggerWrap.current
+  target?.focus()
+}
+
+function setOpen(next: boolean, restoreFocus = false, focusTarget: 'first' | 'last' = 'first'): void {
   if (disabled() && next)
     return
   if (isOpen() === next)
@@ -31,12 +44,83 @@ function setOpen(next: boolean): void {
   isOpen.set(next)
   emit('update:open', next)
   emit(next ? 'open' : 'close')
-  if (next)
-    void nextTick(() => menu.current?.focus())
+  if (next) {
+    void nextTick(() => {
+      const items = menuItems()
+      if (items.length > 0)
+        (focusTarget === 'last' ? items[items.length - 1] : items[0]).focus()
+      else
+        menu.current?.focus()
+    })
+  }
+  else if (restoreFocus) {
+    void nextTick(() => focusTrigger())
+  }
 }
 
 function toggle(): void {
   setOpen(!isOpen())
+}
+
+function handleTriggerKeydown(event: KeyboardEvent): void {
+  if (disabled())
+    return
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault()
+    if (!isOpen())
+      setOpen(true, false, event.key === 'ArrowUp' ? 'last' : 'first')
+  }
+}
+
+function handleMenuKeydown(event: KeyboardEvent): void {
+  if (!isOpen())
+    return
+  if (event.key === 'Tab') {
+    setOpen(false)
+    return
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    setOpen(false, true)
+    return
+  }
+  const items = menuItems()
+  if (items.length === 0)
+    return
+  const activeItem = (event.target as HTMLElement | null)?.closest<HTMLElement>('[role="menuitem"]')
+  const currentIndex = activeItem ? items.indexOf(activeItem) : -1
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    items[currentIndex < 0 ? 0 : (currentIndex + 1) % items.length].focus()
+  }
+  else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    items[currentIndex < 0 ? items.length - 1 : (currentIndex - 1 + items.length) % items.length].focus()
+  }
+  else if (event.key === 'Home') {
+    event.preventDefault()
+    items[0].focus()
+  }
+  else if (event.key === 'End') {
+    event.preventDefault()
+    items[items.length - 1].focus()
+  }
+}
+
+function handleRootEscape(event: KeyboardEvent): void {
+  if (!isOpen())
+    return
+  event.preventDefault()
+  event.stopPropagation()
+  setOpen(false, true)
+}
+
+function handleMenuClick(event: MouseEvent): void {
+  const item = (event.target as HTMLElement | null)?.closest<HTMLElement>('[role="menuitem"]')
+  if (!item || item.hasAttribute('disabled') || item.getAttribute('aria-disabled') === 'true')
+    return
+  setOpen(false)
 }
 
 function menuClass(): string {
@@ -45,27 +129,42 @@ function menuClass(): string {
 }
 
 useClickOutside(root, () => setOpen(false))
+
+effect(() => {
+  const triggerEl = triggerWrap.current?.querySelector<HTMLElement>('button, a, [tabindex]')
+  if (!triggerEl)
+    return
+  if (!triggerEl.id)
+    triggerEl.id = triggerId
+  triggerEl.setAttribute('aria-haspopup', 'menu')
+  triggerEl.setAttribute('aria-expanded', String(isOpen()))
+  triggerEl.setAttribute('aria-controls', menuId)
+})
 </script>
 
-<div ref="dropdownRoot" class="inline-block relative text-left" @keydown.escape="setOpen(false)">
-  <button
-    type="button"
-    class="contents disabled:opacity-50 disabled:cursor-not-allowed"
-    :aria-expanded="String(isOpen())"
-    aria-haspopup="menu"
-    :disabled="disabled()"
+<div ref="dropdownRoot" class="inline-block relative text-left" @keydown.escape="handleRootEscape($event)">
+  <div
+    ref="dropdownTrigger"
+    class="inline-flex"
+    :class="disabled() ? 'opacity-50 pointer-events-none' : ''"
     @click="toggle"
+    @keydown="handleTriggerKeydown"
   >
     <slot name="trigger" />
-  </button>
+  </div>
 
   <div
     :if="isOpen()"
+    :id="menuId"
+    :aria-labelledby="triggerId"
     ref="dropdownMenu"
+    data-dashboard-overlay="popover"
     role="menu"
     tabindex="-1"
     class="absolute z-50 mt-1.5 py-1 bg-white/95 dark:bg-neutral-800/95 border border-black/10 rounded-lg dark:border-white/10 focus:outline-none shadow-black/10 shadow-lg dark:shadow-black/30 backdrop-blur-xl backdrop-saturate-150 origin-top"
     :class="menuClass()"
+    @keydown="handleMenuKeydown"
+    @click="handleMenuClick"
   >
     <slot />
   </div>

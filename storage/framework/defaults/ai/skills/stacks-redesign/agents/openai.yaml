@@ -1,0 +1,3 @@
+interface:
+  display_name: "Stacks Redesign"
+  short_description: "Auditing and upgrading an existing Stacks UI."

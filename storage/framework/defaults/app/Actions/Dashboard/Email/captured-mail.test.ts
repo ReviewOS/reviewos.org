@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +13,14 @@ async function temporaryDirectory(): Promise<string> {
   temporaryDirectories.push(directory)
   return directory
 }
+
+// The log driver's in-memory capture is process-wide, and `bun test` runs many
+// files in one process: any earlier file that sent mail through the default
+// driver (the team invitation resend, for one) leaves its messages here.
+// Start every case from an empty capture rather than assume nobody sent any.
+beforeEach(() => {
+  LogEmailDriver.reset()
+})
 
 afterEach(async () => {
   LogEmailDriver.reset()
@@ -140,4 +148,86 @@ describe('captured dashboard mail', () => {
     await expect(showCapturedMail('disk:../secret.html', directory))
       .rejects.toThrow('one HTML filename')
   })
+})
+
+function capture(body: string, sender = 'sender@example.test'): string {
+  return `<!--
+  Captured by @stacksjs/email log driver at 2026-07-29T12:00:00.000Z
+  From:    ${sender}
+  To:      reader@example.test
+  Subject: Update
+-->
+${body}\n`
+}
+
+it('keeps separate captures sent to the same recipient within one millisecond', async () => {
+  const directory = await temporaryDirectory()
+  await writeFile(join(directory, 'first.html'), capture('<p>First</p>'))
+  await writeFile(join(directory, 'second.html'), capture('<p>Second</p>'))
+  const { messages } = await listCapturedMail(directory)
+  expect(messages.map(message => message.preview).sort()).toEqual(['First', 'Second'])
+})
+
+it('reports a blank sender instead of taking the To line as the sender', async () => {
+  const directory = await temporaryDirectory()
+  await writeFile(join(directory, 'blank.html'), capture('<p>Hello</p>', ''))
+  const { messages, problems } = await listCapturedMail(directory)
+  expect(messages).toEqual([])
+  expect(problems[0]?.reason).toContain('missing required message headers')
+})
+
+it('recognizes HTML containing only multi-letter tags', async () => {
+  const directory = await temporaryDirectory()
+  await writeFile(join(directory, 'page.html'), capture('<main>Update</main>'))
+  expect((await showCapturedMail('disk:page.html', directory))?.hasHtml).toBe(true)
+})
+
+it('keeps disk ids and both body alternatives as the memory buffer rotates', async () => {
+  const directory = await temporaryDirectory()
+  const previous = process.env.LOG_MAIL_DIR
+  try {
+    process.env.LOG_MAIL_DIR = directory
+    const driver = new LogEmailDriver()
+    const address = { from: { address: 'sender@example.test' }, to: 'reader@example.test' }
+    await driver.send({ ...address, subject: 'Earlier', text: 'Earlier' })
+    await driver.send({ ...address, subject: 'Update', html: '<main>Update</main>', text: 'Plain version' })
+    const { messages } = await listCapturedMail(directory)
+    expect(messages).toHaveLength(2)
+    const listed = messages.find(message => message.subject === 'Update')!
+    expect(listed).toMatchObject({ source: 'disk', hasText: true })
+    const shifted = LogEmailDriver.captured().slice(1)
+    const buffer = spyOn(LogEmailDriver, 'captured').mockReturnValue(shifted)
+    try {
+      expect(await showCapturedMail(listed.id, directory)).toMatchObject({ id: listed.id, text: 'Plain version' })
+      buffer.mockReturnValue([])
+      expect(await showCapturedMail(listed.id, directory)).toMatchObject({ id: listed.id, html: '<main>Update</main>' })
+    }
+    finally {
+      buffer.mockRestore()
+    }
+  }
+  finally {
+    if (previous === undefined) delete process.env.LOG_MAIL_DIR
+    else process.env.LOG_MAIL_DIR = previous
+  }
+})
+
+it('preserves literal angle brackets and entities in plain-text previews', async () => {
+  const directory = await temporaryDirectory()
+  const previous = process.env.LOG_MAIL_DIR
+  try {
+    process.env.LOG_MAIL_DIR = directory
+    const text = '5 < 8 and 10 > 3\n&amp;'
+    await new LogEmailDriver().send({
+      from: { address: 'sender@example.test' }, to: 'reader@example.test', subject: 'Comparison', text,
+    })
+    const { messages } = await listCapturedMail(directory)
+    expect(messages).toHaveLength(1)
+    expect(messages[0]?.preview).toBe('5 < 8 and 10 > 3 &amp;')
+    expect((await showCapturedMail(messages[0]!.id, directory))?.text).toBe(text)
+  }
+  finally {
+    if (previous === undefined) delete process.env.LOG_MAIL_DIR
+    else process.env.LOG_MAIL_DIR = previous
+  }
 })

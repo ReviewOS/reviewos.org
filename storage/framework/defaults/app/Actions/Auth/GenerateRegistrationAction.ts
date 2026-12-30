@@ -1,12 +1,13 @@
 import { Action } from '@stacksjs/actions/runtime'
-import { generateRegistrationOptions, getUserPasskeys, passkeyDescriptors, storeWebAuthnChallenge } from '@stacksjs/auth'
+import { generateRegistrationOptions, getUserPasskeys, passkeyDescriptors, registrationOptionsToJSON, storeWebAuthnChallenge } from '@stacksjs/auth'
 import { config } from '@stacksjs/config'
+import { hasFullAccountAccess } from './token-request'
 
 export default new Action({
   name: 'PasskeyRegistrationAction',
   description: 'Generate Passkey Registration Options',
   method: 'POST',
-  async handle(request: RequestInstance) {
+  async handle(request) {
     // Enrolling a passkey attaches a new login credential to an
     // account — the identity MUST come from the caller's own
     // authenticated session, never a client-supplied `email` field.
@@ -18,6 +19,8 @@ export default new Action({
 
     if (!user)
       return Response.json({ error: 'Unauthorized' }, { status: 401 })
+    if (!await hasFullAccountAccess(request))
+      return Response.json({ error: 'A scoped token cannot enroll passkeys.' }, { status: 403 })
 
     const userPasskeys = await getUserPasskeys(user.id as number)
     const userEmail = user.email ?? ''
@@ -53,6 +56,7 @@ export default new Action({
     // stacksjs/stacks#1866.
     await storeWebAuthnChallenge(user.id as number, options.challenge, 'registration')
 
-    return options
+    // JSON has no byte arrays: the challenge and the handle go as base64url.
+    return registrationOptionsToJSON(options)
   },
 })

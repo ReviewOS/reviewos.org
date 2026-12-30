@@ -48,32 +48,92 @@ export async function addProject(path: string): Promise<SwitcherProject> {
 }
 
 /**
- * Tell the server this page is still open. A dashboard started in the
- * background stops itself when nothing has asked it for anything in a while,
- * and a page that is only being read asks for nothing.
- */
-function reportAlive(): void {
-  void fetch('/__buddy/alive', { credentials: 'same-origin' }).catch(() => {})
-}
-
-/**
  * Go to another project's dashboard. Its home page, not the page the user is
  * on: a record, a setting or a whole section here may not exist there.
  */
 export function goToProject(url: string): void {
-  window.location.assign(new URL('/', url).href)
+  const parsed = new URL('/', url)
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+    throw new Error('Project dashboard URL must use http or https.')
+  window.location.assign(parsed.href)
+}
+
+export interface KeepAliveOptions {
+  /** Called once the server fails consecutive health pings. */
+  onOffline?: (consecutiveFailures: number) => void
+  /** Called when a ping succeeds after being offline. */
+  onOnline?: () => void
+  /** Consecutive failed pings before reporting offline (defaults to 2). */
+  failureThreshold?: number
 }
 
 /**
  * Report in every `everyMs` until the returned function is called. A no-op
  * when the server does not ask for it.
  */
-export function keepAlive(everyMs: number | null): () => void {
+export function keepAlive(everyMs: number | null, options: KeepAliveOptions = {}): () => void {
   if (!everyMs || everyMs <= 0)
     return () => {}
 
-  const timer = setInterval(reportAlive, everyMs)
-  return () => clearInterval(timer)
+  const threshold = Math.max(1, options.failureThreshold ?? 2)
+  let consecutiveFailures = 0
+  let offline = false
+  let stopped = false
+
+  let active: AbortController | undefined
+  const ping = async (): Promise<void> => {
+    if (stopped || (typeof document !== 'undefined' && document.hidden))
+      return
+    active?.abort()
+    const controller = new AbortController()
+    active = controller
+    // Leave time to report a stalled connection before the next check.
+    const timeout = setTimeout(() => controller.abort(), everyMs * 0.8)
+    controller.signal.addEventListener('abort', () => clearTimeout(timeout), { once: true })
+    let ok = false
+    try {
+      const response = await fetch('/__buddy/alive', { credentials: 'same-origin', signal: controller.signal })
+      ok = response.ok
+    }
+    catch {
+      // Network failures and timeouts count like non-success responses.
+    }
+    finally {
+      clearTimeout(timeout)
+    }
+    if (stopped || active !== controller)
+      return
+    active = undefined
+    if (ok) {
+      const wasOffline = offline
+      consecutiveFailures = 0
+      offline = false
+      if (wasOffline)
+        options.onOnline?.()
+      return
+    }
+    consecutiveFailures++
+    if (!offline && consecutiveFailures >= threshold) {
+      offline = true
+      options.onOffline?.(consecutiveFailures)
+    }
+  }
+
+  const timer = setInterval(ping, everyMs)
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && !document.hidden)
+      ping()
+  }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function')
+    document.addEventListener('visibilitychange', onVisibilityChange)
+
+  return () => {
+    stopped = true
+    active?.abort()
+    clearInterval(timer)
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function')
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+  }
 }
 
 /**
@@ -82,18 +142,22 @@ export function keepAlive(everyMs: number | null): () => void {
  * off, which is the only part that tells two projects apart.
  */
 export function projectLocation(path: string): string {
-  const cut = path.lastIndexOf('/')
-  return cut > 0 ? path.slice(0, cut) : path
+  const trimmed = path.replace(/[\\/]+$/, '')
+  const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  if (cut === 0 || (cut === 2 && /^[A-Za-z]:/.test(trimmed)))
+    return trimmed.slice(0, cut + 1)
+  return cut > 0 ? trimmed.slice(0, cut) : path
 }
 
 /** The projects whose name or path contains every word typed. */
 export function filterProjects(projects: SwitcherProject[], query: string): SwitcherProject[] {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const normalize = (text: string) => text.toLowerCase().replaceAll('\\', '/')
+  const words = normalize(query).split(/\s+/).filter(Boolean)
   if (words.length === 0)
     return projects
 
   return projects.filter((project) => {
-    const haystack = `${project.name} ${project.path}`.toLowerCase()
+    const haystack = normalize(`${project.name} ${project.path}`)
     return words.every(word => haystack.includes(word))
   })
 }

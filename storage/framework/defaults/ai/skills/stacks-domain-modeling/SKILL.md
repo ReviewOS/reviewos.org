@@ -1,6 +1,6 @@
 ---
 name: stacks-domain-modeling
-description: Use when building or sharpening a Stacks project's domain language - challenging a fuzzy or overloaded term, naming a model or event, writing or editing CONTEXT.md, or recording an architecture decision as an ADR under docs/adr/.
+description: Use when naming models/events, clarifying overloaded terms, editing CONTEXT.md/GLOSSARY.md, or recording ADRs under docs/adr/.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -31,7 +31,7 @@ than putting every bounded context into one glossary. Keep definitions about
 domain meaning; specs and ADRs hold implementation decisions. The updated
 glossary-only template is [GLOSSARY-FORMAT.md](GLOSSARY-FORMAT.md).
 
-Most repos have a single context:
+Most repos have a single [bounded context](https://martinfowler.com/bliki/BoundedContext.html), in the DDD sense:
 
 ```
 /
@@ -63,6 +63,12 @@ but you seem to mean Y. Which is it?"
 When a term is vague or overloaded, propose a precise canonical one. "You are
 saying account. Do you mean the Customer or the User? Those are different
 things, and this project already has a `User` model."
+
+### Qualify generic nouns
+
+When a generic noun (action, event, status, type) would mean two things in one
+context, qualify it with the concept that owns it: **Message Action**, not
+**Action**. Across contexts, leave it bare: the context already qualifies it.
 
 ### Discuss concrete scenarios
 

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Stacks Retro"
+  short_description: "Turn session friction and git history into concrete environment improvements (AGENTS.md, skills, checks)."
+policy:
+  allow_implicit_invocation: false

@@ -1,6 +1,4 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
-import { db } from '@stacksjs/database/runtime'
 import { transaction } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
 import { dashboardOperationalError } from '../dashboard-response'
@@ -16,7 +14,8 @@ export default new Action({
   name: 'CategoryStoreAction',
   description: 'Creates a CMS category from the dashboard.',
   method: 'POST',
-  async handle(request: RequestInstance) {
+  model: 'Categorizable',
+  async handle(request) {
     const name = str(request.get('name')).trim()
     const description = str(request.get('description'))
     const slug = slugify(str(request.get('slug')) || name)
@@ -28,8 +27,7 @@ export default new Action({
       return response.json({ message: 'Slug could not be derived from the name; enter one.' }, 422)
 
     try {
-      const category = await transaction(async (rawTrx) => {
-        const trx = rawTrx as unknown as typeof db
+      const category = await transaction(async (trx) => {
         const duplicate = await trx
           .selectFrom('categorizables').where('categorizable_type', '=', 'posts')
           .select(['id'])
@@ -52,7 +50,7 @@ export default new Action({
             categorizable_id: 0,
             created_at: now,
             updated_at: now,
-          } as any)
+          })
           // PostgreSQL reports no insert id without RETURNING (#3004).
           .returningAll()
           .executeTakeFirst()

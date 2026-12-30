@@ -1,3 +1,5 @@
+import type { Faker, ModelOwnership, StacksModelStatic } from '@stacksjs/orm'
+import type { InferredEnumValidator, NumberValidatorType, StringValidatorType, TimestampValidatorType } from '@stacksjs/validation/runtime'
 import { customerOwnership, defineModel } from '@stacksjs/orm'
 import { schema } from '@stacksjs/validation/runtime'
 
@@ -11,7 +13,7 @@ import { schema } from '@stacksjs/validation/runtime'
  * last release it unlocks (`updatesUntil`, null for every release), how many
  * devices and seats it covers, and the purchase it was issued for.
  */
-export default defineModel({
+const definition = {
   name: 'LicenseKey',
   table: 'license_keys',
   primaryKey: 'id',
@@ -20,9 +22,10 @@ export default defineModel({
   // Rows belong to the caller's customer record, one hop from the user
   // (stacksjs/stacks#2375). Without this the generated writes are reachable by
   // any authenticated caller for any row.
-  ownership: customerOwnership(),
+  ownership: customerOwnership() as ModelOwnership,
 
   traits: {
+    gdpr: { subject: { via: 'Customer' }, erasure: 'anonymize', basis: 'contract', purpose: 'Software license issuance and activation' },
     useUuid: true,
     useTimestamps: true,
     useSearch: {
@@ -39,6 +42,7 @@ export default defineModel({
     useApi: {
       uri: 'license-keys',
       middleware: ['auth'],
+      routes: ['index', 'show'],
     },
 
     observe: true,
@@ -53,12 +57,12 @@ export default defineModel({
       order: 1,
       fillable: true,
       validation: {
-        rule: schema.string().matches(/^[A-Z0-9]{4}(?:-[A-Z0-9]{4}){4}$/).required(),
+        rule: schema.string().matches(/^[A-Z0-9]{4}(?:-[A-Z0-9]{4}){4}$/).required() as StringValidatorType,
         message: {
           matches: 'License key must be in the format XXXX-XXXX-XXXX-XXXX-XXXX',
         },
       },
-      factory: (faker) => {
+      factory: (faker: Faker): string => {
         const generateBlock = () => faker.string.alphanumeric({ length: 4, casing: 'upper' })
         return `${generateBlock()}-${generateBlock()}-${generateBlock()}-${generateBlock()}-${generateBlock()}`
       },
@@ -68,9 +72,9 @@ export default defineModel({
       order: 2,
       fillable: true,
       validation: {
-        rule: schema.enum(['Standard License', 'Premium License', 'Enterprise License']).required(),
+        rule: schema.enum(['Standard License', 'Premium License', 'Enterprise License']).required() as InferredEnumValidator<'Standard License' | 'Premium License' | 'Enterprise License'>,
       },
-      factory: faker => faker.helpers.arrayElement(['Standard License', 'Premium License', 'Enterprise License']),
+      factory: (faker: Faker): string => faker.helpers.arrayElement(['Standard License', 'Premium License', 'Enterprise License']),
     },
 
     // Null for a license that never ends: standard and lifetime are owned
@@ -80,12 +84,12 @@ export default defineModel({
       fillable: true,
       nullable: true,
       validation: {
-        rule: schema.timestamp(),
+        rule: schema.timestamp() as TimestampValidatorType,
         message: {
           timestamp: 'Expiry date must be a valid timestamp',
         },
       },
-      factory: (faker) => {
+      factory: (faker: Faker): string => {
         const date = faker.date.future()
         return date.toISOString().slice(0, 19).replace('T', ' ')
       },
@@ -96,9 +100,9 @@ export default defineModel({
       order: 4,
       fillable: true,
       validation: {
-        rule: schema.enum(['active', 'inactive', 'unassigned', 'revoked', 'refunded']),
+        rule: schema.enum(['active', 'inactive', 'unassigned', 'revoked', 'refunded']) as InferredEnumValidator<'active' | 'inactive' | 'unassigned' | 'revoked' | 'refunded'>,
       },
-      factory: faker => faker.helpers.arrayElement(['active', 'inactive', 'unassigned']),
+      factory: (faker: Faker): string => faker.helpers.arrayElement(['active', 'inactive', 'unassigned']),
     },
 
     /** What was bought: a year of updates, every update, or seats for a team. */
@@ -107,9 +111,9 @@ export default defineModel({
       order: 5,
       fillable: true,
       validation: {
-        rule: schema.enum(['standard', 'lifetime', 'team']),
+        rule: schema.enum(['standard', 'lifetime', 'team']) as InferredEnumValidator<'standard' | 'lifetime' | 'team'>,
       },
-      factory: () => 'standard',
+      factory: (): string => 'standard',
     },
 
     /**
@@ -121,7 +125,7 @@ export default defineModel({
       fillable: true,
       nullable: true,
       validation: {
-        rule: schema.timestamp(),
+        rule: schema.timestamp() as TimestampValidatorType,
       },
     },
 
@@ -131,7 +135,7 @@ export default defineModel({
       order: 7,
       fillable: true,
       validation: {
-        rule: schema.number().min(1),
+        rule: schema.number().min(1) as NumberValidatorType,
       },
     },
 
@@ -141,7 +145,7 @@ export default defineModel({
       order: 8,
       fillable: true,
       validation: {
-        rule: schema.number().min(1),
+        rule: schema.number().min(1) as NumberValidatorType,
       },
     },
 
@@ -152,7 +156,7 @@ export default defineModel({
       nullable: true,
       personal: true,
       validation: {
-        rule: schema.string().max(254),
+        rule: schema.string().max(254) as StringValidatorType,
       },
     },
 
@@ -167,7 +171,7 @@ export default defineModel({
       nullable: true,
       unique: true,
       validation: {
-        rule: schema.string().max(255),
+        rule: schema.string().max(255) as StringValidatorType,
       },
     },
 
@@ -177,7 +181,7 @@ export default defineModel({
       fillable: true,
       nullable: true,
       validation: {
-        rule: schema.string().max(255),
+        rule: schema.string().max(255) as StringValidatorType,
       },
     },
 
@@ -187,7 +191,7 @@ export default defineModel({
       fillable: true,
       nullable: true,
       validation: {
-        rule: schema.string().max(64),
+        rule: schema.string().max(64) as StringValidatorType,
       },
     },
 
@@ -197,7 +201,7 @@ export default defineModel({
       fillable: true,
       nullable: true,
       validation: {
-        rule: schema.number().min(0),
+        rule: schema.number().min(0) as NumberValidatorType,
       },
     },
 
@@ -207,7 +211,7 @@ export default defineModel({
       order: 14,
       fillable: true,
       validation: {
-        rule: schema.number().min(0),
+        rule: schema.number().min(0) as NumberValidatorType,
       },
     },
 
@@ -216,7 +220,7 @@ export default defineModel({
       fillable: true,
       nullable: true,
       validation: {
-        rule: schema.string().max(3),
+        rule: schema.string().max(3) as StringValidatorType,
       },
     },
 
@@ -225,7 +229,7 @@ export default defineModel({
       fillable: true,
       nullable: true,
       validation: {
-        rule: schema.timestamp(),
+        rule: schema.timestamp() as TimestampValidatorType,
       },
     },
   },
@@ -233,4 +237,8 @@ export default defineModel({
   dashboard: {
     highlight: true,
   },
-} as const)
+} as const
+
+const LicenseKeyModel: StacksModelStatic<typeof definition> = defineModel(definition)
+
+export default LicenseKeyModel

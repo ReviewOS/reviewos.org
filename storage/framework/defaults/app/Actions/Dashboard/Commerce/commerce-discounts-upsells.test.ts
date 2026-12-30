@@ -5,9 +5,9 @@ import type { CommerceSqlRunner } from './commerce-sql'
 import type { DiscountListQuery } from './commerce-discount-list'
 import type { UpsellListQuery } from './commerce-upsell-list'
 import { parseDiscountListQuery, readDiscountPage } from './commerce-discount-list'
-import { parseUpsellListQuery, readUpsellDetail, readUpsellPage } from './commerce-upsell-list'
-import { discountWriteData } from './discount-records'
-import { upsellWriteData } from './upsell-offer-records'
+import { parseUpsellListQuery, readUpsellDetail, readUpsellPage, saveUpsellOffer } from './commerce-upsell-list'
+import { discountWriteData, normalizeDiscountRecord } from './discount-records'
+import { normalizeUpsellOfferRecord, upsellWriteData } from './upsell-offer-records'
 
 /**
  * The Discounts and Upsells dashboard pages' server side, against each
@@ -133,6 +133,9 @@ async function exercise(runner: CommerceSqlRunner, dialect: Dialect) {
     ['100', 'accepted', 'Crew Socks'],
   ])
   expect(await readUpsellDetail(404, 25, runner, dialect, NOW)).toBeNull()
+
+  const missing = await saveUpsellOffer(null, { name: 'Bundle', productIds: [1, 90], triggerProductIds: [91] }, runner, dialect)
+  expect(missing).toMatchObject({ ok: false, status: 422, errors: { productIds: 'no product with id 90', triggerProductIds: 'no product with id 91' } })
 }
 
 describe('list queries', () => {
@@ -226,3 +229,59 @@ for (const dialect of ['postgres', 'mysql'] as const) {
     }
   }, 60_000)
 }
+
+test('malformed restrictions cannot turn into unrestricted promotions', () => {
+  const discount = { title: 'Bundle', type: 'buy_x_get_y', buyQuantity: 2, getQuantity: 1, getPercent: 100 }
+  for (const key of ['target', 'buyTarget', 'getTarget']) {
+    for (const target of [{ productIds: [1, false] }, { categoryIds: '7' }, { variantIds: [-1] }, { products: [1] }, []])
+      expect(discountWriteData({ ...discount, [key]: target })).toMatchObject({ ok: false, errors: { [key]: expect.any(String) } })
+  }
+  const offer = { name: 'Add socks', productIds: [1] }
+  for (const key of ['productIds', 'triggerProductIds']) {
+    for (const list of [[true], [1, [2]], ['0x10'], 'broken'])
+      expect(upsellWriteData({ ...offer, [key]: list })).toMatchObject({ ok: false, errors: { [key]: expect.any(String) } })
+  }
+})
+
+test('promotion activation and eligibility must match the submitted values', () => {
+  const discount = { title: 'Winter', type: 'fixed_amount', value: 250 }
+  const offer = { name: 'Winter', productIds: [1] }
+  expect(discountWriteData({ ...discount, method: 'coupon', code: 'ONLY' })).toMatchObject({ ok: false, errors: { method: expect.any(String) } })
+  expect(discountWriteData({ ...discount, scope: 'products' })).toMatchObject({ ok: false, errors: { scope: expect.any(String) } })
+  for (const isActive of ['false', '0', 0, false]) {
+    expect(discountWriteData({ ...discount, isActive })).toMatchObject({ ok: true, data: { is_active: false } })
+    expect(upsellWriteData({ ...offer, isActive })).toMatchObject({ ok: true, data: { is_active: false } })
+  }
+  expect(discountWriteData({ ...discount, perItem: 'true', combinesWith: { shipping: '1' } })).toMatchObject({ ok: true, data: { per_item: true, combines_with_shipping: true } })
+  expect(upsellWriteData({ ...offer, isActive: 'maybe' })).toMatchObject({ ok: false, errors: { isActive: expect.any(String) } })
+})
+
+test('promotion values and limits cannot be coerced into different amounts', () => {
+  for (const value of [true, [100], '0x50', '1e2', '1.00000000000000001']) {
+    expect(discountWriteData({ title: 'Sale', type: 'percentage', value })).toMatchObject({ ok: false, errors: { value: expect.any(String) } })
+    expect(discountWriteData({ title: 'Sale', type: 'volume', tiers: [{ percent: value, minQuantity: 3 }] })).toMatchObject({ ok: false, errors: { tiers: expect.any(String) } })
+    expect(upsellWriteData({ name: 'Sale', productIds: [2], discountPercent: value, minQuantity: value, priority: value })).toMatchObject({
+      ok: false, errors: { discountPercent: expect.any(String), minQuantity: expect.any(String), priority: expect.any(String) },
+    })
+  }
+})
+
+test('promotion records preserve UTC dates and status when drivers return timestamps', () => {
+  const now = '2026-11-16 12:00:00'
+  const dates = { id: 7, created_at: NOW, starts_at: new Date('2026-11-15T23:59:00Z'), ends_at: new Date('2026-11-16T12:00:00Z') }
+  const discount = { ...dates, title: 'Sale', type: 'percentage', value: 30 }
+  const offer = { ...dates, name: 'Sale', product_ids: '[2]' }
+  expect(normalizeDiscountRecord(discount, now)).toMatchObject({ startsAt: '2026-11-15', endsAt: '2026-11-16', state: 'active' })
+  expect(normalizeUpsellOfferRecord(offer, now, new Map())).toMatchObject({ startsAt: '2026-11-15', endsAt: '2026-11-16', state: 'running' })
+  expect(normalizeDiscountRecord(discount, '2026-11-16 12:00:01').state).toBe('expired')
+  expect(normalizeUpsellOfferRecord(offer, '2026-11-16 12:00:01', new Map()).state).toBe('ended')
+})
+
+test('promotion dialogs report field errors for non-text labels, codes and dates', () => {
+  expect(discountWriteData({ title: {}, method: 'code', code: ['ONLY'], type: ['percentage'], value: 5, startsAt: ['2026-11-16'] })).toMatchObject({
+    ok: false, errors: { title: expect.any(String), code: expect.any(String), type: expect.any(String), startsAt: expect.any(String) },
+  })
+  expect(upsellWriteData({ name: 1, headline: {}, message: false, productIds: [1], endsAt: [] })).toMatchObject({
+    ok: false, errors: { name: expect.any(String), headline: expect.any(String), message: expect.any(String), endsAt: expect.any(String) },
+  })
+})

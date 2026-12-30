@@ -1,0 +1,54 @@
+<script server>
+import { dashboardBrand } from '@stacksjs/defaults/resources/functions/dashboard/brand'
+
+/**
+ * The app's logo, or its name where it gave no logo, above the card on the
+ * signed-out pages.
+ */
+export const brand = dashboardBrand()
+</script>
+
+<a
+  href="/"
+  data-dashboard-brand
+  aria-label="{{ brand.name }}"
+>
+  @if(brand.logo)
+    <img
+      data-dashboard-brand-light
+      src="{{ brand.logo }}"
+      alt=""
+    />
+    <img
+      data-dashboard-brand-dark
+      src="{{ brand.logoDark }}"
+      alt=""
+    />
+  @else
+    <span>{{ brand.name }}</span>
+  @endif
+</a>
+
+<style>
+[data-dashboard-brand] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--stx-fg, light-dark(#171717, #fafafa));
+  font-size: 1.125rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+[data-dashboard-brand] img {
+  width: auto;
+  max-width: 100%;
+  height: 1.75rem;
+}
+[data-dashboard-brand] [data-dashboard-brand-dark],
+.dark [data-dashboard-brand] [data-dashboard-brand-light] {
+  display: none;
+}
+.dark [data-dashboard-brand] [data-dashboard-brand-dark] {
+  display: block;
+}
+</style>

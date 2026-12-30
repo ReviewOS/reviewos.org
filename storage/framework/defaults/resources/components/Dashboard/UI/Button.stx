@@ -12,10 +12,15 @@ interface ButtonProps {
   iconOnly?: boolean
   tag?: 'button' | 'a'
   href?: string
-  download?: string
+  /** As on `<a download>`: bare to keep the server's file name, or the name to save under. */
+  download?: string | boolean
   target?: string
   rel?: string
   ariaLabel?: string
+  ariaCurrent?: string
+  ariaHasPopup?: string
+  ariaExpanded?: string
+  ariaControls?: string
   /** Hover text. An icon-only button shows its `ariaLabel` when this is unset. */
   title?: string
   type?: string
@@ -52,14 +57,14 @@ const iconOnlySizes = {
 }
 
 const buttonClass = [
-  'inline-flex items-center justify-center',
+  'inline-flex items-center justify-center whitespace-nowrap',
   'font-medium tracking-tight',
   'transition-all duration-150',
   'select-none',
   'focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-0',
-  'disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none aria-disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:pointer-events-none',
+  'disabled:opacity-55 disabled:cursor-not-allowed aria-disabled:opacity-55 aria-disabled:cursor-not-allowed aria-disabled:pointer-events-none disabled:aria-busy:opacity-100 aria-disabled:aria-busy:opacity-100',
   'active:scale-[0.98]',
-  interaction === 'toggle'
+  interaction === 'toggle' && variant !== 'primary'
     ? 'aria-pressed:text-blue-700 dark:aria-pressed:text-blue-300 aria-pressed:bg-blue-50 dark:aria-pressed:bg-blue-950/40 aria-pressed:border-blue-200 dark:aria-pressed:border-blue-900'
     : '',
   customClass,
@@ -70,13 +75,16 @@ const buttonClass = [
 ].filter(Boolean).join(' ')
 </script>
 <script client>
-import { buttonVariantToggles } from '../../../../functions/dashboard-button'
+import { buttonStateToggles } from '../../../../functions/dashboard-button'
 
-// A bound `:variant` changes after the server render; the toggles move the
-// colour with it (stacksjs/stacks#3180).
+// Bound `:variant` and `:size` props can change after the server render (or
+// arrive through wrapper components like CopyButton); the toggles keep colour
+// and height in sync without stacking stale utility classes (stacksjs/stacks#3180).
 const liveVariant = useReactiveProp('variant', 'primary')
+const liveSize = useReactiveProp('size', 'md')
 const liveCallerClass = useReactiveProp('class', '')
-const variantToggles = derived(() => buttonVariantToggles(liveVariant(), liveCallerClass()))
+const liveIconOnly = useReactiveProp('iconOnly', false)
+const variantToggles = derived(() => buttonStateToggles(liveVariant(), liveSize(), liveIconOnly(), liveCallerClass()))
 const liveDisabled = useReactiveProp('disabled', false)
 const liveLoading = useReactiveProp('loading', false)
 const livePressed = useReactiveProp('pressed', false)
@@ -88,7 +96,6 @@ const liveType = useReactiveProp('type', 'button')
 const liveForm = useReactiveProp('form', '')
 const liveAriaLabel = useReactiveProp('ariaLabel', '')
 const liveTitle = useReactiveProp('title', '')
-const liveIconOnly = useReactiveProp('iconOnly', false)
 /**
  * What a pointer sees on hover. An icon-only button has no visible words, so
  * its accessible label doubles as the tooltip: a row of eye, pencil and trash
@@ -108,23 +115,50 @@ function hoverTitle(): string | undefined {
  */
 const liveAriaHasPopup = useReactiveProp('ariaHasPopup', '')
 const liveAriaExpanded = useReactiveProp('ariaExpanded', '')
+const liveAriaControls = useReactiveProp('ariaControls', '')
+const liveAriaCurrent = useReactiveProp('ariaCurrent', '')
+
+function downloadAttr(): string | undefined {
+  const value = liveDownload() as string | boolean
+  if (value === true)
+    return ''
+  return value ? String(value) : undefined
+}
+
+function relAttr(): string | undefined {
+  if (liveRel())
+    return liveRel()
+  return liveTarget() === '_blank' ? 'noopener noreferrer' : undefined
+}
+
+function spaLinkAttr(): string | undefined {
+  if (liveDisabled() || liveLoading() || liveTarget() || downloadAttr() !== undefined)
+    return undefined
+  const hrefValue = String(liveHref() || '')
+  if (hrefValue.startsWith('/') && !hrefValue.startsWith('//') && !hrefValue.startsWith('/api/') && !hrefValue.startsWith('/__'))
+    return ''
+  return undefined
+}
 </script>
 @if(tag === 'a' || (href && href.length > 0))
     <a
       :href="liveDisabled() || liveLoading() ? undefined : liveHref()"
-      :download="liveDownload() || undefined"
+      :data-stx-link="spaLinkAttr()"
+      :download="downloadAttr()"
       :aria-label="liveAriaLabel() || undefined"
+      :aria-current="liveAriaCurrent() || undefined"
       :title="hoverTitle()"
       class="{{ buttonClass }}"
-        :class="variantToggles()"
+      :class="variantToggles()"
+      :data-dashboard-button="liveVariant()"
       :target="liveTarget() || undefined"
-      :rel="liveRel() || undefined"
+      :rel="relAttr()"
       :aria-busy="liveLoading() ? 'true' : 'false'"
       :aria-disabled="liveDisabled() || liveLoading() ? 'true' : 'false'"
       :tabindex="liveDisabled() || liveLoading() ? -1 : undefined"
     >
       <template :if="liveLoading()">
-        <span aria-hidden="true" class="animate-spin h-3.5 w-3.5 i-hugeicons-loading-03 {{ iconOnly ? '' : '-ml-0.5 mr-1.5' }}"></span>
+        <span aria-hidden="true" class="shrink-0 h-3.5 w-3.5 motion-safe:animate-spin i-hugeicons-loading-03 {{ iconOnly ? '' : '-ml-0.5 mr-1.5' }}"></span>
       </template>
       <slot />
     </a>
@@ -134,15 +168,20 @@ const liveAriaExpanded = useReactiveProp('ariaExpanded', '')
         :type="liveType()"
         :form="liveForm() || undefined"
         class="{{ buttonClass }}"
-        :class="variantToggles()"
+      :class="variantToggles()"
+      :data-dashboard-button="liveVariant()"
         :aria-label="liveAriaLabel() || undefined"
+        :aria-current="liveAriaCurrent() || undefined"
         :title="hoverTitle()"
+        :aria-haspopup="liveAriaHasPopup() || undefined"
+        :aria-expanded="liveAriaExpanded() || undefined"
+        :aria-controls="liveAriaControls() || undefined"
         :aria-busy="liveLoading() ? 'true' : 'false'"
         :aria-pressed="String(livePressed())"
         :disabled="liveDisabled() || liveLoading()"
       >
         <template :if="liveLoading()">
-          <span aria-hidden="true" class="animate-spin h-3.5 w-3.5 i-hugeicons-loading-03 {{ iconOnly ? '' : '-ml-0.5 mr-1.5' }}"></span>
+          <span aria-hidden="true" class="shrink-0 h-3.5 w-3.5 motion-safe:animate-spin i-hugeicons-loading-03 {{ iconOnly ? '' : '-ml-0.5 mr-1.5' }}"></span>
         </template>
         <slot />
       </button>
@@ -151,16 +190,19 @@ const liveAriaExpanded = useReactiveProp('ariaExpanded', '')
         :type="liveType()"
         :form="liveForm() || undefined"
         class="{{ buttonClass }}"
-        :class="variantToggles()"
+      :class="variantToggles()"
+      :data-dashboard-button="liveVariant()"
         :aria-label="liveAriaLabel() || undefined"
+        :aria-current="liveAriaCurrent() || undefined"
         :title="hoverTitle()"
         :aria-haspopup="liveAriaHasPopup() || undefined"
         :aria-expanded="liveAriaExpanded() || undefined"
+        :aria-controls="liveAriaControls() || undefined"
         :aria-busy="liveLoading() ? 'true' : 'false'"
         :disabled="liveDisabled() || liveLoading()"
       >
         <template :if="liveLoading()">
-          <span aria-hidden="true" class="animate-spin h-3.5 w-3.5 i-hugeicons-loading-03 {{ iconOnly ? '' : '-ml-0.5 mr-1.5' }}"></span>
+          <span aria-hidden="true" class="shrink-0 h-3.5 w-3.5 motion-safe:animate-spin i-hugeicons-loading-03 {{ iconOnly ? '' : '-ml-0.5 mr-1.5' }}"></span>
         </template>
         <slot />
       </button>

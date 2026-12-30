@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Select', '../UI/ErrorBanner')
 <script client>
 import type {
   CommerceProductRecord,
@@ -5,7 +6,7 @@ import type {
   ProductOption,
   ProductWritePayload,
 } from '../../../../app/Actions/Dashboard/Commerce/commerce-product-records'
-import { DashboardApiError, dashboardApi } from '../../../../functions/dashboard-api'
+import { DashboardApiError, dashboardApi, dashboardDownload } from '../../../../functions/dashboard-api'
 import { useServerList } from '../../../../functions/dashboard-list'
 import { pushToast } from '../../../../functions/toasts'
 
@@ -100,7 +101,7 @@ function matchingLabel(): string {
 function metricCards(): Array<{ label: string, value: string, detail: string }> {
   const current = summary()
   return [
-    { label: 'Products', value: String(current.total), detail: 'Persisted Product records' },
+    { label: 'Products', value: String(current.total), detail: 'All products' },
     { label: 'Available', value: String(current.available), detail: 'Enabled for commerce' },
     { label: 'Unavailable', value: String(current.unavailable), detail: 'Not currently offered' },
     { label: 'Out of stock', value: String(current.outOfStock), detail: 'Zero recorded inventory' },
@@ -108,9 +109,28 @@ function metricCards(): Array<{ label: string, value: string, detail: string }> 
   ]
 }
 
+const exporting = state(false)
+
 /** Every matching product as CSV, built by the server, not just the page shown. */
 function exportHref(): string {
   return `/api/dashboard/commerce/products/export?${params()}`
+}
+
+async function exportFiltered(): Promise<void> {
+  if (exporting())
+    return
+  exporting.set(true)
+  try {
+    await dashboardDownload(exportHref(), `products-${new Date().toISOString().slice(0, 10)}.csv`)
+  }
+  catch (error) {
+    pushToast('error', 'Could not export products', {
+      detail: error instanceof Error ? error.message : String(error),
+    })
+  }
+  finally {
+    exporting.set(false)
+  }
 }
 
 function loadProducts(): Promise<void> {
@@ -140,12 +160,14 @@ function closeDialog(): void {
 }
 
 async function saveProduct(payload: ProductWritePayload): Promise<void> {
+  if (saving())
+    return
   const current = editingRecord()
   const editing = dialogMode() === 'edit' && current !== null
   saving.set(true)
   validationErrors.set({})
   try {
-    await dashboardApi(editing ? `/api/dashboard/commerce/products/${current.id}` : '/api/dashboard/commerce/products', {
+    await dashboardApi(editing ? `/api/dashboard/commerce/products/${encodeURIComponent(String(current.id))}` : '/api/dashboard/commerce/products', {
       method: editing ? 'PATCH' : 'POST',
       body: payload,
     })
@@ -167,7 +189,7 @@ async function saveProduct(payload: ProductWritePayload): Promise<void> {
 }
 
 function viewProduct(record: CommerceProductRecord): void {
-  navigate(`/commerce/products/${record.id}`)
+  navigate(`/commerce/products/${encodeURIComponent(String(record.id))}`)
 }
 
 function openDelete(record: CommerceProductRecord): void {
@@ -181,11 +203,11 @@ function closeDelete(): void {
 
 async function deleteProduct(): Promise<void> {
   const current = deletingRecord()
-  if (!current)
+  if (!current || deleting())
     return
   deleting.set(true)
   try {
-    await dashboardApi(`/api/dashboard/commerce/products/${current.id}`, { method: 'DELETE' })
+    await dashboardApi(`/api/dashboard/commerce/products/${encodeURIComponent(String(current.id))}`, { method: 'DELETE' })
     deletingRecord.set(null)
     pushToast('success', 'Product deleted', { detail: current.name })
     await loadProducts()
@@ -206,15 +228,15 @@ onMount(() => {
 </script>
 
 <div class="flex flex-col gap-6">
-  <PageHeader title="Products" description="Manage native Product records, commerce availability, inventory, and relationships.">
+  <PageHeader title="Products" description="Your products, their stock and whether they are for sale.">
   <div class="flex flex-wrap gap-2">
-    <Button variant="secondary" :loading="loading()" @click="loadProducts()"><span :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>Refresh</Button>
-    <Button tag="a" variant="secondary" :href="exportHref()" download><span class="h-4 w-4 i-hugeicons-download-04"></span>Export filtered</Button>
-    <Button @click="openAdd()"><span class="h-4 w-4 i-hugeicons-add-01"></span>Add product</Button>
+    <Button variant="secondary" :loading="loading()" @click="loadProducts()"><span aria-hidden="true" :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>Refresh</Button>
+    <Button variant="secondary" :loading="exporting()" @click="exportFiltered()"><span :if="!exporting()" aria-hidden="true" class="h-4 w-4 i-hugeicons-download-04"></span>Export filtered</Button>
+    <Button @click="openAdd()"><span aria-hidden="true" class="h-4 w-4 i-hugeicons-add-01"></span>Add product</Button>
   </div>
   </PageHeader>
 
-  <div :if="loadError()" class="p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ loadError() }}</div>
+  <ErrorBanner :message="loadError()" :loading="loading()" @retry="loadProducts()" />
 
   <MetricCards label="Product metrics" columns="grid-cols-2 lg:grid-cols-5" :items="metricCards()" />
 

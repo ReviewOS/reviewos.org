@@ -1,4 +1,3 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { notify } from '@stacksjs/notifications'
 import { response } from '@stacksjs/router'
@@ -25,10 +24,18 @@ export default new Action({
     },
   },
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const to = String(request.get('to') || '').trim()
-    const subject = String(request.get('subject') || '').trim()
+    const rawSubject = String(request.get('subject') || '')
+    const subject = rawSubject.trim()
     const body = String(request.get('body') || '').trim()
+
+    if (!subject)
+      return response.json({ message: 'A subject is required and may not exceed 255 characters.' }, 422)
+    if (/[\r\n]/.test(rawSubject))
+      return response.json({ message: 'Email subject cannot contain newline characters.' }, 422)
+    if (!body)
+      return response.json({ message: 'A message body is required.' }, 422)
 
     let result
     try {

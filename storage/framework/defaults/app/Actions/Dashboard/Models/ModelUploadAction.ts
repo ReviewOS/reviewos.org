@@ -1,4 +1,3 @@
-import type { RequestInstance } from '@stacksjs/types'
 import type { UploadedFileLike } from '@stacksjs/storage'
 import { Action } from '@stacksjs/actions/runtime'
 import { response } from '@stacksjs/router'
@@ -38,7 +37,7 @@ export default new Action({
   description: 'Stores the file chosen for one of a model\'s upload fields and returns its address.',
   method: 'POST',
   apiResponse: true,
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const resolved = await resolveWritableModel(request.getParam('slug'))
     if ('error' in resolved)
       return response.json({ message: resolved.error }, resolved.status)
@@ -60,8 +59,13 @@ export default new Action({
       return response.json({ message: 'The file must be 10 MB or smaller.', fields: { [field.name]: 'The file must be 10 MB or smaller.' } }, 422)
     // By what the file is, not what it was sent as: its first bytes say.
     const bytes = await uploadedBytes(file)
+    if (bytes && bytes.byteLength > MODEL_UPLOAD_BYTES)
+      return response.json({ message: 'The file must be 10 MB or smaller.', fields: { [field.name]: 'The file must be 10 MB or smaller.' } }, 422)
     if (!uploadAccepts(field.accept, { type: file.mimeType ?? file.mimetype, name: file.name ?? file.originalName, bytes })) {
-      const message = `${field.label} takes ${describeAccept(field.accept ?? '')}.`
+      const acceptList = (field.accept ?? '').trim()
+      const message = acceptList
+        ? `${field.label} takes ${describeAccept(acceptList)}.`
+        : `${field.label} does not allow active web files (HTML, SVG, XML, or scripts).`
       return response.json({ message, fields: { [field.name]: message } }, 422)
     }
 
@@ -74,7 +78,10 @@ export default new Action({
       })
       if (!stored)
         throw new Error('The upload answered with no file.')
-      return response.json({ url: stored.url, path: stored.path, size: stored.size }, 201)
+      // `scan` is the malware scan's state (stacksjs/stacks#3327): `done` once
+      // the bytes were checked on the way in, `queued` while a scan job runs.
+      const scan = stored.tasks.find(task => task.kind === 'scan')?.state ?? null
+      return response.json({ url: stored.url, path: stored.path, size: stored.size, scan }, 201)
     }
     catch (error) {
       return dashboardFileFailure(error, 'The file could not be stored.', 'ModelUploadAction')

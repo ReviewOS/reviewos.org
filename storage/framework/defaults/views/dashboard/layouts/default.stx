@@ -16,15 +16,31 @@
 // vendored or linked. `@stacksjs/defaults/*` is mapped onto the vendored tree in
 // `storage/framework/tsconfig.app.json` and falls back to the installed
 // package when there is none, so it resolves in both layouts.
+import { dashboardBrand } from '@stacksjs/defaults/resources/functions/dashboard/brand'
+import { dashboardPageVisibility, dashboardSettingsHref, readDashboardPageAvailability } from '@stacksjs/defaults/resources/functions/dashboard/page-availability'
 import { dashboardProjectIdentity } from '@stacksjs/defaults/resources/functions/dashboard/project-switcher'
-import { buildWebSidebarSections, webSidebarRoleMap } from '@stacksjs/defaults/resources/functions/dashboard/sidebar'
+import { buildDashboardSectionHubs } from '@stacksjs/defaults/resources/functions/dashboard/section-navigation'
+import { buildWebSidebarSections, webSidebarMatchPrefixMap, webSidebarRoleMap } from '@stacksjs/defaults/resources/functions/dashboard/sidebar'
 
 export const sidebarSections = buildWebSidebarSections()
+export const sectionHubs = buildDashboardSectionHubs(sidebarSections)
+const isShortcutPageAvailable = dashboardPageVisibility()
+/** The tour is about the framework's own sections, so a panel made of listed pages has none. */
+export const tourAvailable = isShortcutPageAvailable('/onboarding')
+/** The order of a listed panel is the list's. */
+export const sidebarSortable = readDashboardPageAvailability().pages === null
+export const brand = dashboardBrand()
+export const appIcon = brand.custom ? '/__deps/dashboard-app-icon.png' : ''
+export const settingsAvailable = isShortcutPageAvailable('/settings')
+export const settingsHref = dashboardSettingsHref(isShortcutPageAvailable)
+export const availableShortcutPaths = ['/', '/deployments', '/logs', '/settings'].filter(path => path === '/' || isShortcutPageAvailable(path))
 
 // The project this dashboard serves, for the switcher at the top of the
 // sidebar. Only its name: the list of other projects is fetched by the
 // switcher itself, because this layout is rendered once and kept.
 export const dashboardProject = dashboardProjectIdentity()
+/** The developer's own tools in the top bar, which a panel made of listed pages leaves out. */
+export const showWorkspaceNav = dashboardProject.enabled && isShortcutPageAvailable('/github-issues')
 
 // Role gating (stacksjs/stacks#1843). Models can declare
 // `dashboard.roles: ['admin', 'dev']`; rows for those models are hidden from
@@ -38,33 +54,25 @@ export const dashboardProject = dashboardProjectIdentity()
 // pairs, and called `.some()` on a single character. Every dashboard load
 // threw inside applyRoleFilter before it could filter anything.
 export const sidebarRoleMap: Record<string, string[]> = webSidebarRoleMap(sidebarSections)
+export const sidebarMatchPrefixes: Record<string, string[]> = webSidebarMatchPrefixMap(sidebarSections)
 
 // Declared, so the client block below gets the map typed rather than inferred
 // off the implicit bridge - which is what let the mismatch above go unseen.
-defineClientPayload({ sidebarRoleMap, sidebarSections })
+defineClientPayload({ sidebarRoleMap, sidebarMatchPrefixes, sidebarSections, availableShortcutPaths, tourAvailable, settingsHref })
 </script>
 
 @head
-<link rel="icon" href="/images/logos/favicon.svg" type="image/svg+xml">
-<link rel="icon" href="/images/logos/favicon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/images/logos/favicon.svg" type="image/svg+xml" data-dashboard-app-icon>
+<link rel="icon" href="/images/logos/favicon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)" data-dashboard-app-icon>
+<link rel="stylesheet" href="/__deps/dashboard-theme.css">
+<link rel="stylesheet" href="/__deps/dashboard-icons.css">
+<script src="/__deps/dashboard-preferences.js"></script>
+<script src="/__deps/dashboard-theme.js"></script>
 @endhead
 
-<!-- Dashboard icon stylesheet. Most dashboard icons are applied via dynamic
-    `:class="…"` bindings whose class names live in client script state, which the
-    stx Crosswind extractor cannot see, so their CSS is never generated inline and
-    they render as empty boxes. The dev server generates the full icon set once and
-    serves it here (browser-cached), instead of inlining ~260KB into every page.
-    Route: `/__deps/dashboard-icons.css` in actions/src/dev/dashboard.ts.
-
-    No angle-bracket tag names in this comment. stx parses them as elements, which
-    breaks OUT of the comment: the closing marker is then never emitted, and the
-    browser swallows everything after it as comment content. That is what hid the
-    entire sidebar once this layout started rendering it through a component. -->
-<link rel="stylesheet" href="/__deps/dashboard-icons.css">
-
-<!-- The native STX appearance bootstrap runs synchronously at this position.
-    It validates persisted values and stamps the root element before the shell
-    below is parsed, so hard reloads never flash the default skin or color mode. -->
+<!-- Kept after the head block on purpose: stx lifts that block out before it
+     expands directives, so a directive written inside it reaches the browser as
+     text. Here it becomes a synchronous script ahead of the first painted element. -->
 @appearanceBootstrap({
   storageKey: 'stacks-dashboard-appearance',
   appearance: {
@@ -134,16 +142,19 @@ select:not([multiple]):not([size]):not([data-ui-select]) {
   min-width: 0;
   min-height: 100vh;
   /* Wide tables scroll inside their own overflow containers without widening
-     the document or moving the fixed dashboard shell. */
-  overflow-x: hidden;
-  margin-left: var(--stx-sidebar-width, 250px);
-  background: #f4f4f5;
-  transition: margin-left 0.3s ease-out;
+     the document or moving the fixed dashboard shell. `clip`, not `hidden`:
+     `hidden` makes this pane a scroll container, so the sticky header took its
+     offset from the pane instead of the viewport. On a phone the impersonation
+     banner then sat a bar's height too low, over the page title. */
+  overflow-x: clip;
+  margin-left: var(--stx-sidebar-width, 240px);
+  background: #f6f6f9;
+  transition: margin-left var(--dashboard-motion-slow) var(--dashboard-motion-ease-out);
 }
 /*
- * A dialog or drawer covers the content pane: from the sidebar's edge to the
- * window's, so a dialog is centred over the page and a drawer ends where the
- * window does.
+ * A drawer covers the content pane: from the sidebar's edge to the window's,
+ * so it ends where the window does. A dialog takes the whole window; see the
+ * rule after this one.
  *
  * `html` is in the selector for its weight, not its meaning. The dialogs also
  * carry `inset-0`, a utility of the same weight as a bare class, and the
@@ -159,9 +170,20 @@ select:not([multiple]):not([size]):not([data-ui-select]) {
  */
 html .dashboard-modal-layer {
   right: 0;
-  left: var(--stx-sidebar-width, 250px);
+  left: var(--stx-sidebar-width, 240px);
   width: auto;
-  transition: left 0.3s ease-out;
+  transition: left var(--dashboard-motion-slow) var(--dashboard-motion-ease-out);
+}
+/*
+ * A dialog is centred on the whole window, not on the content beside the
+ * sidebar. Its ::backdrop dims the whole window, sidebar included, so a dialog
+ * centred on the content alone sat half a sidebar right of the middle of what
+ * the visitor sees. A drawer keeps the rule above: it is pinned to the right
+ * edge, and starting beside the sidebar only caps how wide it can grow.
+ */
+html .dashboard-modal-layer.dashboard-modal-dialog,
+html .dashboard-modal-layer.dashboard-drawer-dialog {
+  left: 0;
 }
 /*
  * The window's sidebar pane while it is in the mobile drawer: it fills the
@@ -188,29 +210,8 @@ html .dashboard-modal-layer {
     left: 0;
   }
 }
-/*
- * These three rules used to hide the web sidebar and collapse the content
- * offset, because Craft rendered a real NSOutlineView in that strip and
- * showing both would have meant two navigations side by side.
- *
- * That native sidebar is retired (see actions/src/dev/dashboard.ts: "the web
- * one owns rendering and behavior"), and the dev server never requests one.
- * It does request `webSidebarMaterial: true`, purely for the NSVisualEffectView
- * vibrancy that sits BEHIND the stx-rendered rows.
- *
- * Craft conflates the two: macos.zig gates its native-sidebar bootstrap on
- * `style.web_sidebar_material` alone, and that bootstrap sets the global
- * `__craftNativeSidebar` flag. So asking for vibrancy silently asserted "a
- * native sidebar exists", the marker got stamped on the root element, and
- * these rules hid the only navigation the window had. The Craft window showed
- * a vibrant empty strip.
- *
- * Removed rather than re-gated: with the native sidebar retired there is no
- * state in which hiding the web sidebar is correct. The upstream conflation is
- * worth fixing in Craft too, so the flag stops lying to every other consumer.
- */
 .dark [data-stx-content] {
-  background: #0a0a0a;
+  background: #121318;
 }
 
 /* ===========================================================================
@@ -242,7 +243,7 @@ html .dashboard-modal-layer {
  * attribute is what wins, and it wins by specificity rather than by `!important`
  * so the rules stay overridable downstream.
  * ======================================================================== */
-html[data-appearance="arc"] {
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) {
   /* Warmer and a shade deeper than the content card it carries. The stx `arc`
      theme paints its pane at #f7f5f1 over whatever sits behind it; here the
      panel IS the backdrop, so it has to be flat and darker than white or the
@@ -253,29 +254,29 @@ html[data-appearance="arc"] {
 }
 /* The dark class is written onto the root element itself, so it stacks with
    the appearance attribute rather than sitting above it. */
-html[data-appearance="arc"].dark {
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])).dark {
   --dash-arc-panel: #171717;
 }
 
 /* The gap around the content card is the body showing through, which is what
    makes the card read as floating on the sidebar rather than beside it. */
-html[data-appearance="arc"] body {
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) body {
   background: var(--dash-arc-panel);
 }
 
 /* The card owns scrolling, so the page must not also scroll: a document
    scrollbar would eat the right-hand gap and there would be nothing for it to
    scroll anyway. */
-html[data-appearance="arc"],
-html[data-appearance="arc"] body {
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])),
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) body {
   height: 100%;
   overflow: hidden;
 }
 
-html[data-appearance="arc"] [data-stx-content] {
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) [data-stx-content] {
   /* Only three margins. `margin-left` is deliberately left to the base rule.
 
-     It is the one margin that transitions (0.3s, for the sidebar collapse),
+     It is the one margin that transitions during sidebar collapse,
      and overriding a transitioned longhand with a `calc()` over two custom
      properties wedges the interpolation in WebKit: switching appearance leaves
      it stuck at the old value until a reload. Inheriting the base declaration
@@ -298,60 +299,38 @@ html[data-appearance="arc"] [data-stx-content] {
      panel showing beneath it - would only ever appear at the end of a long
      page. This is also what Arc does: the sidebar is stationary and the card
      scrolls inside its frame. */
-  height: calc(100vh - (2 * var(--dash-arc-gap)));
-  overflow-y: auto;
+  height: calc(100dvh - (2 * var(--dash-arc-gap)));
+  overflow: hidden;
   border-radius: var(--dash-arc-radius);
   background: #fff;
-  /* Clip page content to the rounded corners - full-bleed headers and tables
-     otherwise square them off at the top. */
-  overflow-x: hidden;
   box-shadow:
     0 0 0 0.5px rgba(0, 0, 0, 0.07),
     0 1px 2px rgba(0, 0, 0, 0.05),
     0 8px 24px rgba(0, 0, 0, 0.06);
-  transition: margin-left 0.3s ease-out;
+  transition: margin-left var(--dashboard-motion-slow) var(--dashboard-motion-ease-out);
 }
-html[data-appearance="arc"].dark [data-stx-content] {
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])).dark [data-stx-content] {
   background: #0a0a0a;
   box-shadow:
     0 0 0 0.5px rgba(255, 255, 255, 0.08),
     0 8px 24px rgba(0, 0, 0, 0.5);
 }
 
-/* An overlay scrollbar inside the card, so the rounded corner is not cut by a
-   full-width native gutter. */
-html[data-appearance="arc"] [data-stx-content] {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(0, 0, 0, 0.2) transparent;
-}
-html[data-appearance="arc"] [data-stx-content]::-webkit-scrollbar {
-  width: 8px;
-}
-html[data-appearance="arc"] [data-stx-content]::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
-  border-radius: 8px;
-  background-clip: content-box;
-  background-color: rgba(0, 0, 0, 0.2);
-}
-html[data-appearance="arc"] [data-stx-content]::-webkit-scrollbar-track {
-  background: transparent;
-}
-html[data-appearance="arc"].dark [data-stx-content] {
-  scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
-}
-html[data-appearance="arc"].dark [data-stx-content]::-webkit-scrollbar-thumb {
-  background-color: rgba(255, 255, 255, 0.25);
+@media (min-width: 1024px) {
+  html[data-appearance="arc"]:where(:not([data-dashboard-layout])) [data-stx-scroll="dashboard"] {
+    --dashboard-scrollbar: light-dark(rgb(0 0 0 / .2), rgb(255 255 255 / .25));
+  }
 }
 
 /* On narrow viewports the sidebar is hidden entirely, so the card would float
    on nothing. Return it to a flush pane. */
 @media (max-width: 1023px) {
-  html[data-appearance="arc"],
-  html[data-appearance="arc"] body {
+  html[data-appearance="arc"]:where(:not([data-dashboard-layout])),
+  html[data-appearance="arc"]:where(:not([data-dashboard-layout])) body {
     height: auto;
     overflow: visible;
   }
-  html[data-appearance="arc"] [data-stx-content] {
+  html[data-appearance="arc"]:where(:not([data-dashboard-layout])) [data-stx-content] {
     margin-top: 0;
     margin-right: 0;
     margin-bottom: 0;
@@ -364,41 +343,41 @@ html[data-appearance="arc"].dark [data-stx-content]::-webkit-scrollbar-thumb {
 }
 
 /* The panel is the body; the pane just holds rows. */
-html[data-appearance="arc"] [data-stx-sidebar] {
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) [data-stx-sidebar] {
   background: transparent;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   color: #2c2a28;
 }
-html[data-appearance="arc"].dark [data-stx-sidebar] {
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])).dark [data-stx-sidebar] {
   color: #ededf0;
 }
 /* Liquid Glass belongs to the macOS material. Arc's panel is flat. */
-html[data-appearance="arc"] .stx-sidebar-rim {
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) .stx-sidebar-rim {
   display: none;
 }
 
 /* Rows: discrete cards with a 2px gutter, not AppKit's contiguous run. */
-html[data-appearance="arc"] [data-sidebar-row] {
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) [data-sidebar-row] {
   height: 32px;
 }
-html[data-appearance="arc"] [data-sidebar-item] {
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) [data-sidebar-item] {
   height: 30px;
   border-radius: 8px;
   color: inherit;
 }
-html[data-appearance="arc"] [data-sidebar-item]:hover {
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) [data-sidebar-item]:hover {
   background: rgba(255, 255, 255, 0.55);
 }
-html[data-appearance="arc"].dark [data-sidebar-item]:hover {
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])).dark [data-sidebar-item]:hover {
   background: rgba(255, 255, 255, 0.08);
 }
 
 /* Selection: a raised white card, in both window states. Matching the
    component's own selector shape is what gives these the specificity to win. */
-html[data-appearance="arc"] [data-sidebar-selection="accent"][data-window-key="true"] [data-sidebar-item][data-active="true"],
-html[data-appearance="arc"] [data-sidebar-selection="accent"][data-window-key="false"] [data-sidebar-item][data-active="true"],
-html[data-appearance="arc"] [data-sidebar-selection="accent"][data-window-key="true"] [data-sidebar-item][data-active="true"]:hover {
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) [data-sidebar-selection="accent"][data-window-key="true"] [data-sidebar-item][data-active="true"],
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) [data-sidebar-selection="accent"][data-window-key="false"] [data-sidebar-item][data-active="true"],
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) [data-sidebar-selection="accent"][data-window-key="true"] [data-sidebar-item][data-active="true"]:hover {
   background: #fff;
   color: #1b1a19;
   font-weight: 500;
@@ -406,9 +385,9 @@ html[data-appearance="arc"] [data-sidebar-selection="accent"][data-window-key="t
     0 0 0 1px rgba(0, 0, 0, 0.05),
     0 1px 2px rgba(0, 0, 0, 0.08);
 }
-html[data-appearance="arc"].dark [data-sidebar-selection="accent"][data-window-key="true"] [data-sidebar-item][data-active="true"],
-html[data-appearance="arc"].dark [data-sidebar-selection="accent"][data-window-key="false"] [data-sidebar-item][data-active="true"],
-html[data-appearance="arc"].dark [data-sidebar-selection="accent"][data-window-key="true"] [data-sidebar-item][data-active="true"]:hover {
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])).dark [data-sidebar-selection="accent"][data-window-key="true"] [data-sidebar-item][data-active="true"],
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])).dark [data-sidebar-selection="accent"][data-window-key="false"] [data-sidebar-item][data-active="true"],
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])).dark [data-sidebar-selection="accent"][data-window-key="true"] [data-sidebar-item][data-active="true"]:hover {
   background: rgba(255, 255, 255, 0.14);
   color: #fff;
   box-shadow:
@@ -418,21 +397,21 @@ html[data-appearance="arc"].dark [data-sidebar-selection="accent"][data-window-k
 
 /* The icon, count and chevron turn white on a macOS accent fill. On a white
    card they must not - they keep their own tint, the same as an idle row. */
-html[data-appearance="arc"] [data-sidebar-selection="accent"][data-window-key="true"] [data-sidebar-item][data-active="true"] [data-sidebar-icon],
-html[data-appearance="arc"] [data-sidebar-selection="accent"][data-window-key="true"] [data-sidebar-item][data-active="true"] [data-sidebar-chevron] {
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) [data-sidebar-selection="accent"][data-window-key="true"] [data-sidebar-item][data-active="true"] [data-sidebar-icon],
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) [data-sidebar-selection="accent"][data-window-key="true"] [data-sidebar-item][data-active="true"] [data-sidebar-chevron] {
   color: var(--stx-sidebar-icon, currentColor);
 }
-html[data-appearance="arc"] [data-sidebar-selection="accent"][data-window-key="true"] [data-sidebar-item][data-active="true"] [data-sidebar-count] {
-  color: rgba(44, 42, 40, 0.45);
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) [data-sidebar-selection="accent"][data-window-key="true"] [data-sidebar-item][data-active="true"] [data-sidebar-count] {
+  color: rgba(44, 42, 40, 0.68);
 }
-html[data-appearance="arc"].dark [data-sidebar-selection="accent"][data-window-key="true"] [data-sidebar-item][data-active="true"] [data-sidebar-count] {
-  color: rgba(237, 237, 240, 0.45);
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])).dark [data-sidebar-selection="accent"][data-window-key="true"] [data-sidebar-item][data-active="true"] [data-sidebar-count] {
+  color: rgba(237, 237, 240, 0.68);
 }
 
 /* Section headers: sentence case and quieter than the macOS uppercase strip. */
-html[data-appearance="arc"] [data-sidebar-section-header],
-html[data-appearance="arc"] [data-sidebar-section] > div:first-child {
-  opacity: 0.55;
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) [data-sidebar-section-header],
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) [data-sidebar-section] > div:first-child {
+  opacity: 0.78;
 }
 
 /* The project switcher's menu hangs below the sidebar header, over the rows.
@@ -441,6 +420,116 @@ html[data-appearance="arc"] [data-sidebar-section] > div:first-child {
    while the menu is open. */
 [data-stx-sidebar] > div:has([data-project-switcher][data-open="true"]) {
   z-index: 30;
+}
+
+/* The chrome strip: the sidebar's own controls, on the row the window's
+   buttons sit on. Inside a frameless Craft window, Craft publishes
+   `--craft-window-controls-width` (~78px) and the first control moves clear of
+   them. In a browser or a titled window the variable is unset (0px), so the
+   row starts at the sidebar's padding. */
+.dashboard-sidebar-chrome [class*="h-[52px]"] {
+  --stx-native-controls-width: max(0px, calc(var(--craft-window-controls-width, 0px) - 6px));
+  height: 46px;
+  min-height: 0;
+  padding: 2px 8px 0 10px;
+}
+.dashboard-sidebar-chrome [class*="h-[52px]"] > :last-child {
+  flex: 1;
+  gap: 2px;
+}
+.dashboard-sidebar-chrome-actions {
+  display: flex;
+  flex: 1;
+  gap: 2px;
+  align-items: center;
+}
+/* The drawer closes with its own button, at the other end of this row. */
+[data-dashboard-mobile-sidebar] .dashboard-hide-sidebar {
+  visibility: hidden;
+}
+
+/* Everything the panel can reach, in the place Arc keeps its address. */
+.dashboard-sidebar-search {
+  padding: 0 10px 6px;
+}
+.dashboard-sidebar-search [data-dashboard-button] {
+  justify-content: flex-start;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px 0 10px;
+  border-radius: 9px;
+  background: light-dark(rgb(0 0 0 / .055), rgb(255 255 255 / .075));
+  font-size: 13px;
+  font-weight: 400;
+}
+.dashboard-sidebar-search [data-dashboard-button]:hover {
+  background: light-dark(rgb(0 0 0 / .085), rgb(255 255 255 / .11));
+}
+.dashboard-sidebar-search kbd {
+  margin-left: auto;
+  font-family: inherit;
+  font-size: 11px;
+  opacity: .7;
+}
+
+/* The page's name on the bar above it, taken from its row in the sidebar. */
+.dashboard-page-crumb {
+  display: flex;
+  flex: 1;
+  gap: 7px;
+  align-items: center;
+  min-width: 0;
+  font-size: 13px;
+}
+.dashboard-page-crumb > [data-dashboard-page-icon] {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+.dashboard-page-crumb > span:not([data-dashboard-page-icon]) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The bar offers what the sidebar does only while there is no sidebar. */
+[data-dashboard-sidebar-closed-only] {
+  display: none;
+}
+html:is([data-stx-sidebar-collapsed="true"], [data-craft-native-sidebar="true"]) [data-dashboard-sidebar-closed-only] {
+  display: contents;
+}
+/* A native sidebar has its own show and hide control. */
+html[data-craft-native-sidebar="true"] .dashboard-show-sidebar {
+  display: none;
+}
+/* With the sidebar away, the window's buttons float over this bar. */
+html[data-stx-sidebar-collapsed="true"] [data-dashboard-top-bar] {
+  padding-left: max(10px, calc(var(--craft-window-controls-width, 0px) + 4px));
+}
+
+/* The footer strip: settings on the left, the order controls on the right. */
+.dashboard-sidebar-footer {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  height: 46px;
+  padding: 0 8px 2px;
+}
+.dashboard-sidebar-footer [data-sidebar-order-controls] {
+  display: flex;
+  flex: 1;
+  gap: 2px;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+}
+.dashboard-sidebar-footer [role="status"] {
+  flex: 1;
+  overflow: hidden;
+  min-width: 0;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* A viewer can hide navigation sections they never use. Kept as CSS on an
@@ -465,18 +554,39 @@ html[data-appearance="arc"] [data-sidebar-section] > div:first-child {
   place-items: center;
   border-radius: 4px;
   color: currentColor;
-  opacity: .55;
+  opacity: 0;
+  pointer-events: none;
   cursor: grab;
   touch-action: none;
 }
 .dashboard-sidebar-order-grip[data-sidebar-order-handle="section"] { right: 23px; top: 7px; }
 [data-section-id="top"] > .dashboard-sidebar-order-grip { right: 1px; top: 2px; }
 .dashboard-sidebar-order-grip > span { display: block; width: 14px; height: 14px; }
-.dashboard-sidebar-order-grip:hover,
+[data-dashboard-sidebar-order]:has([data-sidebar-order-editing="true"]) .dashboard-sidebar-order-grip,
+[data-sidebar-row]:has(> [data-sidebar-item]:focus-visible) > .dashboard-sidebar-order-grip,
+[data-sidebar-section]:has(> [data-sidebar-section-header]:focus-visible) > .dashboard-sidebar-order-grip,
+.dashboard-sidebar-order-grip:focus-visible { opacity: .72; pointer-events: auto; }
 .dashboard-sidebar-order-grip:focus-visible { opacity: 1; background: rgba(127, 127, 127, .16); }
 .dashboard-sidebar-order-grip:focus-visible { outline: 2px solid #3b82f6; outline-offset: -2px; }
-.dashboard-sidebar-order-grip:disabled { cursor: wait; opacity: .25; }
-[data-order-dragging="true"] > .dashboard-sidebar-order-grip { cursor: grabbing; opacity: 1; }
+.dashboard-sidebar-order-grip:disabled { cursor: wait; }
+[data-order-dragging="true"] > .dashboard-sidebar-order-grip { cursor: grabbing; opacity: 1; pointer-events: auto; }
+@media (any-hover: hover) {
+  [data-sidebar-row]:hover > .dashboard-sidebar-order-grip,
+  [data-sidebar-section]:has(> :first-child:hover) > .dashboard-sidebar-order-grip,
+  .dashboard-sidebar-order-grip:hover { opacity: .72; pointer-events: auto; }
+  .dashboard-sidebar-order-grip:hover { opacity: 1; background: rgba(127, 127, 127, .16); }
+}
+@media (pointer: coarse) {
+  .dashboard-sidebar-order-mode { min-height: 44px; }
+  [data-dashboard-sidebar-order]:has([data-sidebar-order-editing="true"]) [data-sidebar-item],
+  [data-dashboard-sidebar-order]:has([data-sidebar-order-editing="true"]) [data-sidebar-section-header] { min-height: 44px; }
+  [data-dashboard-sidebar-order]:has([data-sidebar-order-editing="true"]) [data-sidebar-item] { padding-right: 50px; }
+  [data-dashboard-sidebar-order]:has([data-sidebar-order-editing="true"]) [data-sidebar-section-header] { padding-right: 68px; }
+  [data-dashboard-sidebar-order]:has([data-sidebar-order-editing="true"]) .dashboard-sidebar-order-grip { top: 0; width: 44px; height: 44px; }
+}
+.dashboard-sidebar-order-grip {
+  transition: opacity var(--dashboard-motion-fast) var(--dashboard-motion-ease-out);
+}
 [data-order-drop="before"] { box-shadow: 0 -2px #3b82f6; }
 [data-order-drop="after"] { box-shadow: 0 2px #3b82f6; }
 </style>
@@ -490,12 +600,20 @@ html[data-appearance="arc"] [data-sidebar-section] > div:first-child {
 // A package specifier for the same reason as the sidebar import above.
 import type { ToastType } from '@stacksjs/defaults/functions/toasts'
 import type { CraftSidebarSelectEvent } from '@stacksjs/defaults/functions/craft'
-import { useToasts, dismissToast } from '@stacksjs/defaults/functions/toasts'
+import { useToasts, dismissToast, pauseToast, resumeToast } from '@stacksjs/defaults/functions/toasts'
+import { openGlobalSearch } from '@stacksjs/defaults/functions/search'
 import { ensureCraftNativeSidebarMarker, useCraftSidebarSelection } from '@stacksjs/defaults/functions/craft'
-import { readStoredAppearance, useAppearance } from '@stacksjs/defaults/views/dashboard/composables/useAppearance'
+import { dashboardNavigationPath } from '@stacksjs/defaults/resources/functions/dashboard/section-navigation'
+import { DASHBOARD_ONBOARDING_PATH, needsDashboardOnboarding } from '@stacksjs/defaults/views/dashboard/composables/dashboard-onboarding'
+import { dashboardPreferences } from '@stacksjs/defaults/views/dashboard/composables/useDashboardPreferences'
+import { useAppearance } from '@stacksjs/defaults/views/dashboard/composables/useAppearance'
+import { handleDashboardSettingsClick, listenForSettingsCommand, openDashboardSettings } from '@stacksjs/defaults/views/dashboard/composables/settings-window'
+import { useDashboardThemes } from '@stacksjs/defaults/views/dashboard/composables/useDashboardThemes'
+import { dashboardSidebarHosts, dispatchCloseMobileSidebar, escapeCssSelectorValue, expandSidebarRow, toggleDashboardSidebar } from '@stacksjs/defaults/views/dashboard/composables/dashboard-sidebar-hosts'
 import { authStore } from '@stacksjs/defaults/views/dashboard/stores/auth'
 import { kanbanStore } from '@stacksjs/defaults/views/dashboard/stores/kanban'
 import { createDashboardSidebarOrder } from '@stacksjs/defaults/functions/dashboard-sidebar-order'
+import { createDashboardShortcutHandler, filterDashboardShortcutGroups } from '@stacksjs/defaults/functions/dashboard-shortcuts'
 import { rbacStore } from '@stacksjs/defaults/views/dashboard/stores/rbac'
 const { toasts } = useToasts()
 registerStoresClient({ authStore, kanbanStore, rbacStore })
@@ -530,45 +648,85 @@ const toastWrapperClass = (type: ToastType) => `pointer-events-auto overflow-hid
 const sidebarRoles = sidebarRoleMap
 const auth = authStore
 const route = useRoute()
-const sidebarHost = useRef('dashboardSidebarHost')
-const mobileSidebarHost = useRef('dashboardMobileSidebarHost')
 const sidebarOrderStatus = state({ ready: false, saving: false, custom: false, message: 'Loading sidebar order…' })
+const sidebarReordering = state(false)
+const shortcutsHelpOpen = state(false)
+/** The page the bar names: its row's icon and label, and the section the row is in. */
+const currentPage = state({ label: '', section: '', icon: '' })
+const openSettings = () => { openDashboardSettings(settingsHref) }
 const sidebarOrder = createDashboardSidebarOrder({
   pane: () => sidebarPanes()[0],
   sections: sidebarSections,
   status: value => sidebarOrderStatus.set(value),
 })
 let removeCraftSidebarSelection = () => {}
+let removeSettingsCommand: (() => void) | undefined
 ensureCraftNativeSidebarMarker()
 auth.load()
 
 function sidebarPanes(): HTMLElement[] {
-  return [sidebarHost.current, mobileSidebarHost.current]
+  const { home, drawer } = dashboardSidebarHosts()
+  return [home, drawer]
     .map(host => host?.querySelector<HTMLElement>('[data-stx-sidebar]'))
     .filter((pane): pane is HTMLElement => Boolean(pane))
 }
 
 function applyRoleFilter() {
   const roleList = auth.roles()
-  const unauth = auth.unauthenticated()
+  const localViewer = auth.isLocalViewer()
+  const requirements = new Map(Object.entries(sidebarRoles))
+  if (!requirements.size) return
   for (const pane of sidebarPanes()) {
-    for (const [itemId, required] of Object.entries(sidebarRoles)) {
-      const row = pane.querySelector<HTMLElement>(`[data-sidebar-row][data-item-id="${itemId}"]`)
-      if (!row) continue
-      // Unauthenticated viewers see everything, which keeps the dev dashboard
-      // usable. Once authenticated, role membership is authoritative. CSS
-      // `display: none` keeps the DOM intact for SPA nav, so a later role
-      // change can re-show the row without a re-render.
-      const allowed = unauth || required.some(r => roleList.includes(r))
+    // A pinned shortcut and its generated model row share the route ID.
+    // Check each occurrence so neither copy survives a role change.
+    for (const row of pane.querySelectorAll<HTMLElement>('[data-sidebar-row][data-item-id]')) {
+      const id = row.dataset.itemId
+      const required = id && requirements.get(id)
+      if (!required) continue
+      // Only server-confirmed local dev viewers bypass role filtering; hosted
+      // viewers (signed out or signed in) are filtered strictly by role
+      // membership. CSS `display: none` keeps the DOM intact for SPA nav, so a
+      // later role change can re-show the row without a re-render.
+      const allowed = localViewer || required.some(r => roleList.includes(r))
       row.style.display = allowed ? '' : 'none'
     }
   }
 }
 
 effect(() => {
-  // Re-runs whenever `auth.roles()` / `auth.unauthenticated()` change,
+  // Re-runs whenever `auth.roles()` / `auth.isLocalViewer()` change,
   // including the first run after the auth fetch resolves.
   applyRoleFilter()
+})
+
+// Sidebar order is loaded, and its reorder handles added, only for a viewer
+// the sidebar-order routes allow: anyone on a local deployment, an admin
+// anywhere else. A hosted viewer admitted to the app's own dashboard pages
+// without the admin role was refused on every page, with the error and a
+// "Retry loading order" button in the footer (stacksjs/stacks#3526,
+// stacksjs/stacks#3519). They now get the default navigation. Identity comes
+// first, so nothing is asked for until it says yes.
+const shellMounted = state(false)
+let sidebarOrderStarted = false
+function startSidebarOrder() {
+  // Both signals are read before any return, so the effect below stays
+  // subscribed to each (the same trap as applySectionVisibility).
+  const allowed = auth.canOrderSidebar()
+  const mounted = shellMounted()
+  if (!allowed && sidebarOrderStarted) {
+    sidebarOrderStarted = false
+    sidebarReordering.set(false)
+    sidebarOrder.detach()
+  }
+  if (!allowed || !mounted || sidebarOrderStarted)
+    return
+  sidebarOrderStarted = true
+  sidebarOrder.attach()
+  void sidebarOrder.load()
+}
+
+effect(() => {
+  startSidebarOrder()
 })
 
 // ---------------------------------------------------------------------------
@@ -582,6 +740,18 @@ effect(() => {
 // ---------------------------------------------------------------------------
 
 const appearance = useAppearance()
+onMount(() => {
+  dashboardPreferences.start()
+  const onboardingRoute = useRoute()
+  effect(() => {
+    if (tourAvailable && dashboardPreferences.ready() && needsDashboardOnboarding(dashboardPreferences.onboarding())
+      && onboardingRoute.query['dashboard-preview'] !== '1') {
+      const next = encodeURIComponent(onboardingRoute.fullPath || '/')
+      navigate(`${DASHBOARD_ONBOARDING_PATH}?next=${next}`, { replace: true, reload: true })
+    }
+  })
+})
+const themes = useDashboardThemes()
 
 effect(() => {
   // Reading the signals here is what subscribes this effect to them; `apply`
@@ -602,7 +772,9 @@ function applySectionVisibility() {
   // ends up with no dependency and never runs again. The toggle then appears to
   // do nothing until a reload.
   const hidden = appearance.hiddenSections()
+  const flatNavigation = themes.sectionNavigation()
   for (const pane of sidebarPanes()) {
+    pane.setAttribute('tabindex', flatNavigation ? '-1' : '0')
     for (const section of pane.querySelectorAll<HTMLElement>('[data-sidebar-section]')) {
       const id = section.dataset.sectionId || ''
       section.setAttribute('data-viewer-hidden', String(hidden.includes(id)))
@@ -618,21 +790,25 @@ function applySectionVisibility() {
 effect(applySectionVisibility)
 
 
-// Another tab changed the preferences. `storage` only fires in OTHER tabs, so
-// this cannot loop back on the tab that made the change. The store's own
-// persistence writes but does not watch, so the re-read is explicit.
-useEventListener('storage', (event) => {
-  if (event?.key !== 'stacks-dashboard-appearance') return
-  const next = readStoredAppearance()
-  appearance.sidebarStyle.set(next.sidebarStyle)
-  appearance.colorMode.set(next.colorMode)
-  appearance.hiddenSections.set(next.hiddenSections)
-  appearance.apply()
+const shortcutGroups = filterDashboardShortcutGroups(availableShortcutPaths)
+const shortcutHandler = createDashboardShortcutHandler({
+  openSearch: () => openGlobalSearch(),
+  openHelp: () => shortcutsHelpOpen.set(true),
+  openSettings: () => openDashboardSettings(settingsHref),
+  settingsHref,
+  toggleColorMode: () => appearance.toggleColorMode(),
+  toggleSidebar: toggleDashboardSidebar,
+  isSettingsShortcutHandledByNative: () => Boolean(removeSettingsCommand),
+  availablePaths: availableShortcutPaths,
+  isReordering: () => sidebarReordering(),
+  exitReorderMode: () => sidebarReordering.set(false),
+  isHelpOpen: () => shortcutsHelpOpen(),
+  closeHelp: () => shortcutsHelpOpen.set(false),
+  navigate: href => navigate(href),
 })
 
-function normalizeRoutePath(path: string | null | undefined): string {
-  return (path || '/').replace(/\/+$/, '') || '/'
-}
+useEventListener('click', handleDashboardSettingsClick, { capture: true })
+useEventListener('keydown', (event: KeyboardEvent) => shortcutHandler.handleKeydown(event))
 
 // Highlight the current route. Longest-prefix matching keeps a detail page
 // such as /commerce/products/42 attached to its /commerce/products row while
@@ -646,7 +822,7 @@ function syncActiveSidebarRow(url?: string): void {
     catch {}
   }
 
-  const currentPath = normalizeRoutePath(path)
+  const currentPath = dashboardNavigationPath(path || '/')
   for (const pane of sidebarPanes()) {
     let bestMatch = null
     let bestLength = -1
@@ -655,13 +831,17 @@ function syncActiveSidebarRow(url?: string): void {
     for (const link of links) {
       const href = link.getAttribute('href') || ''
       if (href.startsWith('http')) continue
-      const candidatePath = normalizeRoutePath(href)
-      if (`${currentPath}/`.startsWith(`${candidatePath}/`) && candidatePath.length > bestLength) {
-        bestMatch = link
-        bestLength = candidatePath.length
+      const prefixes = [href, ...(sidebarMatchPrefixes[href] ?? [])]
+      for (const prefix of prefixes) {
+        const candidatePath = dashboardNavigationPath(prefix)
+        if (`${currentPath}/`.startsWith(`${candidatePath}/`) && candidatePath.length > bestLength) {
+          bestMatch = link
+          bestLength = candidatePath.length
+        }
       }
     }
 
+    nameCurrentPage(bestMatch?.closest('[data-sidebar-row]') ?? null, pane.ownerDocument.title)
     for (const active of pane.querySelectorAll('[data-sidebar-item][data-active="true"]')) {
       active.removeAttribute('data-active')
       active.removeAttribute('aria-current')
@@ -670,15 +850,53 @@ function syncActiveSidebarRow(url?: string): void {
     if (bestMatch) {
       bestMatch.setAttribute('data-active', 'true')
       bestMatch.setAttribute('aria-current', 'page')
+      // Expand any collapsed ancestor dropdowns so an active nested page
+      // stays visible in the sidebar after navigation or a direct reload.
+      const activeRow = bestMatch.closest<HTMLElement>('[data-sidebar-row]')
+      const ancestors = (activeRow?.dataset.parents || '').split('/').filter(Boolean)
+      for (const ancestorId of ancestors) {
+        const ancestorRow = pane.querySelector<HTMLElement>(`[data-sidebar-row][data-item-id="${escapeCssSelectorValue(ancestorId)}"][data-expanded="false"]`)
+        if (ancestorRow)
+          expandSidebarRow(ancestorRow)
+      }
     }
   }
 }
 
-function handleSidebarItemClick(payload: { item?: { href?: string }, event?: { preventDefault: () => void } } | undefined): void {
+// A page the sidebar does not list goes by its own title (`Dashboard - Orders`).
+function nameCurrentPage(row: Element | null, title: string): void {
+  const item = row?.querySelector<HTMLElement>('[data-sidebar-item]')
+  currentPage.set({
+    label: item?.dataset.label ?? title.replace(/^Dashboard - /, ''),
+    section: row?.closest('[role="group"]')?.getAttribute('aria-label') ?? '',
+    icon: [...row?.querySelector('[data-sidebar-icon]')?.classList ?? []].find(name => name.startsWith('i-')) ?? '',
+  })
+}
+
+function handleSidebarItemClick(payload: { item?: { id?: string, href?: string }, event?: { preventDefault: () => void, target?: EventTarget | null } } | undefined): void {
   const href = payload?.item?.href
-  if (!href || href.startsWith('http')) return
+  if (!href) {
+    // Group-only expandable row (no direct route): clicking anywhere on the
+    // row label toggles its dropdown instead of requiring a click on the
+    // small disclosure chevron.
+    const itemId = payload?.item?.id
+    if (itemId) {
+      for (const pane of sidebarPanes()) {
+        const row = pane.querySelector<HTMLElement>(`[data-sidebar-row][data-item-id="${escapeCssSelectorValue(itemId)}"]`)
+        const disclosure = row?.querySelector<HTMLElement>('[data-sidebar-disclosure]')
+        if (disclosure) {
+          disclosure.click()
+          return
+        }
+      }
+    }
+    return
+  }
+  if (href.startsWith('http')) return
   payload.event?.preventDefault()
-  navigate(href)
+  dispatchCloseMobileSidebar()
+  if (!openDashboardSettings(href))
+    navigate(href)
 }
 
 // Where the Sidebar sat in the window while it is lent to the drawer.
@@ -688,14 +906,15 @@ let lentSidebar: { element: HTMLElement, parent: Node, next: Node | null } | nul
 // where the layout's `@itemClick` listens, so a pane moved without it kept
 // selecting rows but never navigated.
 function showSidebarInDrawer() {
-  const pane = sidebarHost.current?.querySelector<HTMLElement>('[data-stx-sidebar]')
+  const { home, drawer } = dashboardSidebarHosts()
+  const pane = home?.querySelector<HTMLElement>('[data-stx-sidebar]')
   const element = pane?.closest<HTMLElement>('[data-stx-component-wrapper]') ?? pane
-  const drawer = mobileSidebarHost.current
   if (element?.parentNode && drawer && !lentSidebar) {
     lentSidebar = { element, parent: element.parentNode, next: element.nextSibling }
     drawer.appendChild(element)
   }
   applyRoleFilter()
+  applySectionVisibility()
   syncActiveSidebarRow()
 }
 
@@ -703,25 +922,44 @@ function showSidebarInDrawer() {
 // markup is already gone by now, so the Sidebar is put back from the
 // reference kept above rather than looked up.
 function returnSidebarFromDrawer() {
+  sidebarReordering.set(false)
   if (!lentSidebar) return
   const { element, parent, next } = lentSidebar
   lentSidebar = null
-  parent.insertBefore(element, next && next.parentNode === parent ? next : null)
+  if (parent.isConnected)
+    parent.insertBefore(element, next && next.parentNode === parent ? next : null)
 }
 
 function handleCraftSidebarSelection(event: CraftSidebarSelectEvent | undefined): void {
-  if (!event?.itemId) return
+  if (!event?.itemId) {
+    const rawHref = typeof event?.item?.href === 'string' ? event.item.href.trim() : ''
+    if (rawHref.startsWith('/') && !rawHref.startsWith('//')) {
+      if (!openDashboardSettings(rawHref))
+        navigate(rawHref)
+    }
+    return
+  }
   for (const pane of sidebarPanes()) {
-    const row = [...pane.querySelectorAll<HTMLElement>('[data-sidebar-row]')].find(
-      candidate => candidate.dataset.itemId === event.itemId,
+    const row = [...pane.querySelectorAll<HTMLElement>('[data-sidebar-row], [data-dashboard-section-entry]')].find(
+      candidate => candidate.dataset.itemId === event.itemId || candidate.dataset.sectionId === event.itemId,
     )
-    const link = row?.querySelector('a[data-sidebar-item][href]')
+    const link = row?.matches('a[href]') ? row : row?.querySelector('a[data-sidebar-item][href], a[href]')
     const href = link?.getAttribute('href')
     if (href) {
-      navigate(href)
+      if (!openDashboardSettings(href))
+        navigate(href)
       return
     }
   }
+  const fallbackHref = typeof event?.item?.href === 'string' ? event.item.href.trim() : ''
+  if (fallbackHref.startsWith('/') && !fallbackHref.startsWith('//')) {
+    if (!openDashboardSettings(fallbackHref))
+      navigate(fallbackHref)
+  }
+}
+
+function attachSettingsCommand(): void {
+  removeSettingsCommand ??= listenForSettingsCommand(() => { openDashboardSettings(settingsHref) })
 }
 
 function attachCraftSidebarSelection() {
@@ -731,31 +969,70 @@ function attachCraftSidebarSelection() {
 
 useEventListener('stx:navigate', (event: Event) => syncActiveSidebarRow((event as CustomEvent<{ url?: string }>).detail?.url))
 useEventListener('stx:hydrated', () => syncActiveSidebarRow(), { once: true })
+useEventListener('popstate', () => syncActiveSidebarRow())
+useEventListener('pageshow', () => syncActiveSidebarRow())
 useEventListener('craft:ready', () => {
   ensureCraftNativeSidebarMarker()
   attachCraftSidebarSelection()
+  attachSettingsCommand()
+})
+
+const toastHost = useRef<HTMLElement>('dashboardToastHost')
+let shownToasts = 0
+effect(() => {
+  const count = toasts().length
+  const added = count > shownToasts
+  shownToasts = count
+  const host = toastHost.current as (HTMLElement & { showPopover?: () => void, hidePopover?: () => void }) | null
+  if (!host || typeof host.showPopover !== 'function')
+    return
+  try {
+    if (count > 0) {
+      // A dialog opened after the first toast sits above it, so the next one, a
+      // failed save, was hidden behind the form. Reopening puts it back on top.
+      if (added && host.matches(':popover-open') && host.ownerDocument.querySelector('dialog[open]'))
+        host.hidePopover?.()
+      if (!host.matches(':popover-open'))
+        host.showPopover()
+    }
+    else if (host.matches(':popover-open')) {
+      host.hidePopover?.()
+    }
+  }
+  catch {
+    // Ignore unsupported or disconnected popover state
+  }
 })
 
 onMount(() => {
-  sidebarOrder.attach()
-  void sidebarOrder.load()
+  themes.sync()
+  shellMounted.set(true)
   syncActiveSidebarRow()
   applyRoleFilter()
   applySectionVisibility()
   attachCraftSidebarSelection()
+  attachSettingsCommand()
 })
 
 onDestroy(() => {
   sidebarOrder.destroy()
+  removeSettingsCommand?.()
+  removeSettingsCommand = undefined
   removeCraftSidebarSelection()
 })
 </script>
 
-<div ref="dashboardSidebarHost" data-dashboard-web-sidebar>
+<a
+  href="#dashboard-main"
+  class="focus:fixed focus:left-4 focus:top-4 focus:z-[120] focus:px-3 focus:py-2 focus:font-medium focus:text-sm focus:text-white focus:bg-blue-600 focus:rounded-lg focus:shadow-lg sr-only focus:not-sr-only"
+>
+  Skip to main content
+</a>
+
+<div data-dashboard-web-sidebar>
   <Sidebar
-    :sections="sidebarSections"
     theme="macos"
-    width="250"
+    width="240"
     placement="fixed"
     persistKey="stacks-dashboard-sidebar"
     shellSelector="[data-stx-content]"
@@ -768,19 +1045,60 @@ onDestroy(() => {
           measures its own window: the far edge of the real buttons where they
           float over this sidebar, and nothing where they do not: a window
           that keeps them in a titlebar, a fullscreen one whose titlebar has
-          slid away, or a browser, which has no window buttons at all. It is also the window drag
-          region, and in a browser it is the same empty strip macOS sidebars
-          carry above their first row. -->
-      <SidebarHeader windowControls="native" />
+          slid away, or a browser, which has no window buttons at all. -->
+      <div class="dashboard-sidebar-chrome">
+        <SidebarHeader windowControls="native">
+          <template #actions>
+            <div class="dashboard-sidebar-chrome-actions">
+              <Button class="dashboard-hide-sidebar" variant="ghost" size="sm" iconOnly ariaLabel="Hide sidebar" @click="toggleDashboardSidebar()">
+                <span aria-hidden="true" class="h-4 w-4 i-hugeicons-sidebar-left"></span>
+              </Button>
+              <span class="flex-1"></span>
+              <Button variant="ghost" size="sm" iconOnly ariaLabel="Keyboard shortcuts" ariaHasPopup="dialog" @click="shortcutsHelpOpen.set(true)">
+                <span aria-hidden="true" class="h-4 w-4 i-hugeicons-command"></span>
+              </Button>
+            </div>
+          </template>
+        </SidebarHeader>
+      </div>
+      <div class="dashboard-sidebar-search">
+        <Button variant="ghost" fullWidth ariaLabel="Open command palette" title="Search (⌘K)" @click="openGlobalSearch()">
+          <span aria-hidden="true" class="h-3.5 w-3.5 opacity-70 i-hugeicons-search-01"></span>
+          <span>Search</span>
+          <kbd>⌘K</kbd>
+        </Button>
+      </div>
       @if(dashboardProject.enabled)
-        <ProjectSwitcher :name="dashboardProject.name" />
+        <ProjectSwitcher :name="dashboardProject.name" :icon="appIcon" />
+      @elseif(brand.custom)
+        <DashboardIdentity :name="brand.name" :icon="appIcon" />
       @endif
     </template>
+    <div data-dashboard-sidebar-tree>
+      <SidebarSections :sections="sidebarSections" theme="macos" />
+    </div>
+    <DashboardSectionSidebar :sectionHubs="sectionHubs" />
     <template #footer>
-      <div class="px-3 py-2 text-neutral-600 text-xs dark:text-neutral-300" data-sidebar-order-controls>
-        <p role="status" aria-live="polite" :text="sidebarOrderStatus.message"></p>
-        <Button :if="!sidebarOrderStatus.ready" variant="ghost" size="xs" @click="sidebarOrder.load()">Retry loading order</Button>
-        <Button :if="sidebarOrderStatus.ready" variant="ghost" size="xs" :disabled="sidebarOrderStatus.saving" @click="sidebarOrder.reset()">Reset order</Button>
+      <div class="dashboard-sidebar-footer">
+        @if(settingsAvailable)
+        <Button variant="ghost" size="sm" iconOnly ariaLabel="Settings" title="Settings (⌘,)" @click="openSettings()">
+          <span aria-hidden="true" class="h-4 w-4 i-hugeicons-settings-01"></span>
+        </Button>
+        @endif
+        @if(sidebarSortable)
+        <div :if="auth.canOrderSidebar()" class="text-neutral-600 text-xs dark:text-neutral-300" data-sidebar-order-controls data-dashboard-muted :data-sidebar-order-editing="sidebarReordering() ? 'true' : 'false'">
+          <p role="status" aria-live="polite" :title="sidebarOrderStatus.message" :text="sidebarOrderStatus.message"></p>
+          <Button :if="sidebarOrderStatus.ready" variant="ghost" size="sm" iconOnly title="Reset order" :disabled="sidebarOrderStatus.saving" @click="sidebarOrder.reset()">
+            <span aria-hidden="true" class="h-4 w-4 i-hugeicons-arrow-turn-backward"></span>
+            <span class="sr-only">Reset order</span>
+          </Button>
+          <Button :if="sidebarOrderStatus.ready" class="dashboard-sidebar-order-mode" variant="ghost" size="sm" :title="sidebarReordering() ? 'Done reordering' : 'Reorder sidebar'" @click="sidebarReordering.set(!sidebarReordering())">
+            <span aria-hidden="true" :class="sidebarReordering() ? 'h-4 w-4 i-hugeicons-tick-02' : 'h-4 w-4 i-hugeicons-sorting-05'"></span>
+            <span class="sr-only" :text="sidebarReordering() ? 'Done reordering' : 'Reorder sidebar'">Reorder sidebar</span>
+          </Button>
+          <Button :if="!sidebarOrderStatus.ready" variant="ghost" size="xs" @click="sidebarOrder.load()">Retry loading order</Button>
+        </div>
+        @endif
       </div>
     </template>
   </Sidebar>
@@ -789,30 +1107,137 @@ onDestroy(() => {
 <!-- The drawer holds the same Sidebar as the window, moved in while it is open
     (`showSidebarInDrawer`). A second Sidebar here rendered all its rows again
     on every page and doubled each page's first render (stacksjs/stacks#3177). -->
-<MobileSidebar @open="showSidebarInDrawer()" @close="returnSidebarFromDrawer()">
-  <div ref="dashboardMobileSidebarHost" data-dashboard-mobile-sidebar class="h-full"></div>
+<MobileSidebar :pageTitle="currentPage().label" @open="showSidebarInDrawer()" @close="returnSidebarFromDrawer()">
+  <template #actions>
+    <div class="flex gap-1 items-center ml-auto">
+      <Button
+        variant="ghost"
+        size="sm"
+        iconOnly
+        ariaLabel="Open command palette"
+        title="Search (⌘K)"
+        @click="openGlobalSearch()"
+      >
+        <span aria-hidden="true" class="h-4 w-4 i-hugeicons-search-01"></span>
+      </Button>
+      @if(showWorkspaceNav)
+        <nav aria-label="Workspace" data-dashboard-top-nav>
+          <DashboardGitHubIssuesLink />
+        </nav>
+      @endif
+      <DashboardColorModeSwitch />
+      <DashboardAccountMenu />
+    </div>
+  </template>
+  <div data-dashboard-mobile-sidebar class="h-full"></div>
 </MobileSidebar>
 
-<main data-stx-content>
-  @slot('content')
+<main data-stx-content id="dashboard-main" tabindex="-1" data-dashboard-content>
+  <div data-stx-scroll="dashboard">
+    <div class="flex sticky top-14 z-40 lg:top-0 flex-col" data-dashboard-sticky-header>
+      <ImpersonationBanner />
+      <div class="hidden lg:flex gap-1 items-center pl-4 pr-2 h-11 bg-white/95 dark:bg-neutral-950/95 border-b border-neutral-200 dark:border-neutral-800" data-dashboard-top-bar>
+        <div data-dashboard-sidebar-closed-only>
+          <Button class="dashboard-show-sidebar" variant="ghost" size="sm" iconOnly ariaLabel="Show sidebar" @click="toggleDashboardSidebar()">
+            <span aria-hidden="true" class="h-4 w-4 i-hugeicons-sidebar-left"></span>
+          </Button>
+        </div>
+        <div class="dashboard-page-crumb" data-dashboard-page-crumb>
+          <span :if="currentPage().icon" aria-hidden="true" data-dashboard-page-icon :class="currentPage().icon"></span>
+          <span :if="currentPage().section" data-dashboard-muted :text="currentPage().section"></span>
+          <span :if="currentPage().section" aria-hidden="true" data-dashboard-muted>/</span>
+          <span data-dashboard-ink class="font-medium" :text="currentPage().label"></span>
+        </div>
+        <div data-dashboard-sidebar-closed-only>
+          <Button variant="ghost" size="sm" iconOnly ariaLabel="Open command palette" title="Search (⌘K)" @click="openGlobalSearch()">
+            <span aria-hidden="true" class="h-4 w-4 i-hugeicons-search-01"></span>
+          </Button>
+        </div>
+        @if(showWorkspaceNav)
+          <nav aria-label="Workspace" data-dashboard-top-nav>
+            <DashboardGitHubIssuesLink />
+          </nav>
+        @endif
+        <DashboardColorModeSwitch />
+        <DashboardAccountMenu />
+      </div>
+    </div>
+    @slot('content')
+  </div>
 </main>
 
 <GlobalSearch />
 
-<!-- Global toast container. Top-right stack, newest at the bottom.
-    Pointer-events-none on the wrapper + auto on individual toasts so
-    surrounding UI stays clickable while a toast is up. -->
-<div class="flex fixed right-4 top-4 z-[60] flex-col gap-2 max-w-sm w-full pointer-events-none">
-  <div :for="toast in toasts" role="alert" aria-live="assertive" :class="toastWrapperClass(toast.type)">
-    <div class="flex gap-3 items-start p-4">
-      <div :class="toastIconClass(toast.type)"></div>
-      <div class="flex-1 min-w-0">
-        <p class="font-medium text-gray-900 text-sm dark:text-neutral-100">{{ toast.title }}</p>
-        <p :if="toast.detail" class="mt-1 break-words text-gray-500 text-xs dark:text-neutral-400">{{ toast.detail }}</p>
+<Modal
+  :isOpen="shortcutsHelpOpen()"
+  title="Keyboard Shortcuts"
+  description="Navigate the dashboard faster from the keyboard."
+  size="md"
+  @close="shortcutsHelpOpen.set(false)"
+>
+  <div class="flex flex-col gap-5">
+    <section :for="group in shortcutGroups" :key="group.title" class="flex flex-col gap-2">
+      <h3 class="font-semibold text-neutral-500 text-xs tracking-wider uppercase dark:text-neutral-400">{{ group.title }}</h3>
+      <div class="divide-neutral-100 divide-y dark:divide-neutral-800">
+        <div :for="item in group.items" :key="item.keys.join('+')" class="flex gap-4 items-center justify-between py-2">
+          <span class="text-neutral-700 text-sm dark:text-neutral-200">{{ item.description }}</span>
+          <span class="flex gap-1 items-center shrink-0">
+            <kbd :for="key in item.keys" :key="key" class="px-1.5 py-0.5 font-mono text-neutral-700 text-xs dark:text-neutral-200 bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 rounded dark:border-neutral-700">{{ key }}</kbd>
+          </span>
+        </div>
       </div>
-      <Button variant="ghost" size="xs" iconOnly ariaLabel="Dismiss notification" @click="dismissToast(toast.id)">
-        <span aria-hidden="true" class="h-4 w-4 i-hugeicons-cancel-01"></span>
-      </Button>
+    </section>
+  </div>
+</Modal>
+
+<!-- Global toast container. Top-right stack below the sticky header, or along the bottom on a phone, where
+    the top right is the page title. Newest at the bottom, promoted via
+    popover="manual" above native <dialog> modals and MobileSidebar. -->
+<div ref="dashboardToastHost" popover="manual" data-dashboard-toasts class="flex fixed inset-auto overflow-visible right-4 z-[110] lg:top-14 flex-col gap-2 m-0 p-0 max-w-sm w-[calc(100%-2rem)] bg-transparent border-0 pointer-events-none">
+  <div aria-live="assertive" aria-atomic="false" class="flex flex-col gap-2">
+    <div
+      :for="toast in toasts().filter(item => item.type === 'error' || item.type === 'warning')"
+      :key="toast.id"
+      role="alert"
+      :class="toastWrapperClass(toast.type)"
+      @mouseenter="pauseToast(toast.id)"
+      @mouseleave="resumeToast(toast.id)"
+      @focusin="pauseToast(toast.id)"
+      @focusout="resumeToast(toast.id)"
+    >
+      <div class="flex gap-3 items-start p-4">
+        <div aria-hidden="true" :class="toastIconClass(toast.type)"></div>
+        <div class="flex-1 min-w-0">
+          <p class="font-medium text-gray-900 text-sm dark:text-neutral-100">{{ toast.title }}</p>
+          <p :if="toast.detail" class="mt-1 break-words text-gray-500 text-xs dark:text-neutral-400">{{ toast.detail }}</p>
+        </div>
+        <Button variant="ghost" size="xs" iconOnly ariaLabel="Dismiss notification" @click="dismissToast(toast.id)">
+          <span aria-hidden="true" class="h-4 w-4 i-hugeicons-cancel-01"></span>
+        </Button>
+      </div>
+    </div>
+  </div>
+  <div aria-live="polite" aria-atomic="false" class="flex flex-col gap-2">
+    <div
+      :for="toast in toasts().filter(item => item.type !== 'error' && item.type !== 'warning')"
+      :key="toast.id"
+      role="status"
+      :class="toastWrapperClass(toast.type)"
+      @mouseenter="pauseToast(toast.id)"
+      @mouseleave="resumeToast(toast.id)"
+      @focusin="pauseToast(toast.id)"
+      @focusout="resumeToast(toast.id)"
+    >
+      <div class="flex gap-3 items-start p-4">
+        <div aria-hidden="true" :class="toastIconClass(toast.type)"></div>
+        <div class="flex-1 min-w-0">
+          <p class="font-medium text-gray-900 text-sm dark:text-neutral-100">{{ toast.title }}</p>
+          <p :if="toast.detail" class="mt-1 break-words text-gray-500 text-xs dark:text-neutral-400">{{ toast.detail }}</p>
+        </div>
+        <Button variant="ghost" size="xs" iconOnly ariaLabel="Dismiss notification" @click="dismissToast(toast.id)">
+          <span aria-hidden="true" class="h-4 w-4 i-hugeicons-cancel-01"></span>
+        </Button>
+      </div>
     </div>
   </div>
 </div>

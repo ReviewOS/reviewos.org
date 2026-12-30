@@ -1,10 +1,11 @@
 import type { QueryBuilderDialect } from '@stacksjs/database/runtime'
 import { db, getDatabaseDialect } from '@stacksjs/database/runtime'
+import { escapeCsvCell } from '../dashboard-csv'
 import type { QueryReader } from '../Content/content-list'
 import { containsPattern, countOf, LIST_PAGE_SIZES, pageWithin, queryText } from '../Content/content-list'
 import { commerceIdentifier, commerceRequiredString, commerceValue, referencedIds } from './commerce-record'
 import type { CommerceSqlRunner } from './commerce-sql'
-import { asText, binder, idPlaceholders, isTrue, sqlRows } from './commerce-sql'
+import { asText, binder, idPlaceholders, isTrue, MAX_COMMERCE_EXPORT_ROWS, sqlRows } from './commerce-sql'
 import type { CouponDiscountType, CouponRecord, CouponStatus, CouponSummary } from './coupon-records'
 import { normalizeCouponRecord } from './coupon-records'
 
@@ -206,18 +207,21 @@ export async function readCouponsForExport(
   run: CommerceSqlRunner = db,
   dialect: QueryBuilderDialect = getDatabaseDialect(),
   batchSize: number = 500,
+  maxRows: number = MAX_COMMERCE_EXPORT_ROWS,
 ): Promise<CouponRecord[]> {
   const { where, values } = couponFilter(query, dialect)
   const records: CouponRecord[] = []
-  for (let offset = 0; ; offset += batchSize) {
+  for (let offset = 0; records.length < maxRows; offset += batchSize) {
+    const take = Math.min(batchSize, maxRows - records.length)
     const batch = sqlRows(await run.unsafe(
-      `SELECT * FROM coupons${where}${orderBy(query, dialect)} LIMIT ${batchSize} OFFSET ${offset}`,
+      `SELECT * FROM coupons${where}${orderBy(query, dialect)} LIMIT ${take} OFFSET ${offset}`,
       values,
     ).execute())
     records.push(...await recordsFor(batch, run, dialect))
-    if (batch.length < batchSize)
+    if (batch.length < take)
       return records
   }
+  return records
 }
 
 /** A byte order mark, so spreadsheet apps read the file as UTF-8. */
@@ -230,7 +234,7 @@ const BOM = String.fromCharCode(0xFEFF)
  * it as US dollars whatever the store used.
  */
 export function couponsCsv(records: CouponRecord[], currency: string, minor: (amount: number, currency: string) => string): string {
-  const escape = (value: string): string => `"${value.replaceAll('"', '""')}"`
+  const escape = (value: string): string => escapeCsvCell(value, { alwaysQuote: true })
   const header = ['Code', 'Description', 'Status', 'Availability', 'Discount type', 'Discount value', 'Usage count', 'Usage limit', 'Start date', 'End date']
   const lines = records.map(record => [
     record.code,

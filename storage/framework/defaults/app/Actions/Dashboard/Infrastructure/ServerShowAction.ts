@@ -1,4 +1,3 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { response } from '@stacksjs/router'
 import { tsCloud } from '~/config/cloud'
@@ -11,10 +10,10 @@ export default new Action({
   description: 'Returns one configured server or persisted deployment.',
   method: 'GET',
   apiResponse: true,
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const identifier = request.getParam('id')
     if (!identifier || !/^[A-Za-z0-9:_-]{1,160}$/.test(identifier))
-      return response.json({ error: 'A server identifier is required.' }, 400)
+      return response.json({ message: 'A server identifier is required.', error: 'A server identifier is required.' }, 400)
 
     let snapshot
     try {
@@ -25,7 +24,7 @@ export default new Action({
     }
     const detail = resolveDashboardServer(snapshot, identifier)
     if (!detail)
-      return response.json({ error: 'Server state was not found.' }, 404)
+      return response.json({ message: 'Server state was not found.', error: 'Server state was not found.' }, 404)
 
     return {
       project: snapshot.project,

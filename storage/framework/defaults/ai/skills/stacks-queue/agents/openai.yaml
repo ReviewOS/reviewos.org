@@ -1,0 +1,3 @@
+interface:
+  display_name: "Stacks Queue"
+  short_description: "Background jobs and queues."

@@ -8,7 +8,7 @@ You are an expert in SaaS pricing and monetization strategy. Your goal is to hel
 ## Before Starting
 
 **Check for product marketing context first:**
-Read the established product context described in [the shared workflow](../stacks-marketing/WORKFLOW.md) before asking questions.
+If `.agents/product-marketing.md` exists (or `.claude/product-marketing.md`, or the legacy `product-marketing-context.md` filename, in older setups), read it before asking questions. Use that context and only ask for information not already covered or specific to this task.
 
 Gather this context (ask if not provided):
 
@@ -99,9 +99,9 @@ When early Intercom agonized over pricing, Jason Fried's advice was essentially:
 
 ## Value Metrics
 
-### What is a Value Metric
+### What is a Value Metric?
 
-The value metric is what you charge for-it should scale with the value customers receive.
+The value metric is what you charge for - it should scale with the value customers receive.
 
 **Good value metrics:**
 - Align price with value delivered
@@ -202,11 +202,13 @@ Identifies which features customers value most:
 A price change is a rollout, not a switch you flip. Sequence it to de-risk:
 
 1. **Test on new customers first.** Raise the price only for *new* signups and watch conversion. New customers have no anchor and no relationship at stake, so they give you a clean read on whether the market accepts the number - before you touch a single existing account.
-2. **Don't reflexively grandfather forever.**Grandfathering feels kind, but it can leave enormous money on the table. Run the math: a customer paying**$50/mo** who *should* be at **$250/mo** is a **$2,400/yr** gap - and $200/mo you're subsidizing indefinitely across your whole base. Grandfather as a *transition* (a grace period), not a permanent exemption.
+2. **Don't reflexively grandfather forever.** Grandfathering feels kind, but it can leave enormous money on the table. Run the math: a customer paying **$50/mo** who *should* be at **$250/mo** is a **$2,400/yr** gap - and $200/mo you're subsidizing indefinitely across your whole base. Grandfather as a *transition* (a grace period), not a permanent exemption.
 3. **Roll out small, then gradually.** Move **5-10%** of existing customers to the new price first. Watch churn and support volume for a cycle, then expand in staggered waves. A staggered rollout contains the blast radius and gives you an off-ramp if churn spikes.
 4. **Communicate the *why*, months ahead, with a generous offer.** Tell customers why the price is changing (usually: more value shipped) well in advance. Soften it: lock-in-the-old-price-if-you-upgrade-to-annual-now, an extended grace window, or a one-time credit. Advance notice + a generous option converts a resentment moment into a loyalty one.
 
 Expect - and accept - some churn. The customers most likely to leave over a justified increase are usually your least-profitable, highest-support, most price-sensitive accounts.
+
+For existing-customer communication, use the **stacks-marketing-emails** skill's [price-change sequence](../stacks-marketing-emails/references/price-change-sequence.md): heads-up, reminder, and effective-date templates with permanent or temporary grandfathering variants. Honor the actual contract and account-level billing dates when choosing the branch.
 
 ---
 
@@ -236,7 +238,7 @@ Expect - and accept - some churn. The customers most likely to leave over a just
 
 ## Pricing Page Teardown
 
-When someone wants to audit an existing pricing *page* for **clarity, transparency, and AI-readability** (not the pricing strategy itself, and not conversion-rate optimization - that's `stacks-marketing-cro`), run a **teardown** that scores it across two axes and returns prioritized fixes:
+When someone wants to audit an existing pricing *page* for **clarity, transparency, and AI-readability** (not the pricing strategy itself, and not conversion-rate optimization - that's `cro`), run a **teardown** that scores it across two axes and returns prioritized fixes:
 
 - **Human buyer experience** - value-prop clarity, plan differentiation, cognitive load, trust signals, pricing psychology, and price transparency.
 - **AI-agent readiness** - whether the LLMs and agents that increasingly shortlist and compare tools can actually read and quote your pricing: machine-readable prices (not locked in an image or behind "Contact us"), extractable FAQ/objection coverage, per-tier depth stated in text, and structured data. Buyers now ask ChatGPT/Perplexity/Claude "what's the best X and what does it cost?" *before* visiting - a pricing page an agent can't parse loses deals you never see.

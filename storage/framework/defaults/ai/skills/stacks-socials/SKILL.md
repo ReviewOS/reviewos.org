@@ -1,6 +1,6 @@
 ---
 name: stacks-socials
-description: Use when implementing social sign-in, Apple callbacks, PKCE/session handoff, named publishing identities, or publishing through native platform drivers. Covers @stacksjs/socials and config/socials.ts.
+description: Use for social sign-in (Apple/OAuth/PKCE/2FA) and social publishing drivers.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -8,133 +8,29 @@ allowed-tools: Read Edit Write Bash Grep Glob
 
 # Stacks Socials
 
-The native package has separate social sign-in and publishing APIs. Selecting a
-publishing identity does not sign a user into the app, and a sign-in token is not
-necessarily authorized to publish.
+Two separate surfaces in `@stacksjs/socials`: **social sign-in** (Apple, Facebook, GitHub, Google, X, and other Stacks OAuth issuers) and **named publishing** (Bluesky, X, LinkedIn, Mastodon, Instagram, Threads). A publishing identity never signs a user in, and a sign-in token is not automatically authorized to publish.
 
-## Social sign-in
+## Key Paths
 
-Apple, Facebook, GitHub, Google and X providers implement getAuthUrl,
-getAccessToken(code), getUserByToken(token) and inherited userFromToken.
-configuredSocialProviders/isSocialProviderConfigured/socialProvider expose the
-native provider registry and prerequisite checks. Render buttons from that
-registry rather than guessing clientId/clientSecret works for every provider.
+- Core package: `storage/framework/core/socials/src/` (`registry.ts`, `flows.ts`, `handoff.ts`, `identities.ts`, `publish.ts`, `publish-errors.ts`, `drivers/`)
+- Default auth callback actions: `storage/framework/defaults/app/Actions/Auth/{SocialRedirectAction,SocialCallbackAction}.ts`
+- Config: `config/socials.ts` (`SOCIALS_<IDENTITY>_<PLATFORM>_<FIELD>`)
 
-Apple uses teamId/keyId/privateKey to mint a client-secret JWT; it has no static
-client secret requirement. Its callback is a cross-site POST, so a GET-only
-callback cannot complete it. Read the native default auth route/actions and
-provider test before handling one-time Apple name data or ID-token verification.
-Meta API version is centralized in meta-graph.ts rather than an obsolete v18
-copied into every example.
+## Core Patterns
 
-Scopes/setScopes/with/setRedirectUrl/withState belong to AbstractProvider and
-are on ProviderInterface, so the registry's `socialProvider()` result can be
-driven without casts. Every OAuth2 driver honours withState, with() and an
-instance redirect. X always uses PKCE; its verifier lives in the base class
-(getPkceVerifier/withCodeVerifier), so a callback on a fresh instance can
-restore it. Registry descriptors say `pkce` (X) and `nonce` (Apple).
+- **Sign-in buttons:** render from `configuredSocialProviders()` / `isSocialProviderConfigured()` / `socialProvider()` (never assume static `clientId`/`clientSecret`; Apple mints a JWT and uses a cross-site `POST` callback).
+- **Login CSRF & session handoff:** every OAuth flow uses `issueOAuthFlow()` + `consumeOAuthFlow()` (`oauth_flows` table) and finishes via `createSessionHandoff()` + `socialHandoffCodeRedirect()` (`POST /auth/handoff`, redeemed by `useAuth().completeSocialLogin()`). Link accounts only via `resolveSocialSignIn` (refuses `'unverified-local-email'`).
+- **Publishing:** declare identities in `config/socials.ts` and publish via `publishAs(platform, post, identity?, env?)` or `socialPublishTarget()`. Classify errors with `classifySocialError()` (all driver errors extend `SocialApiError` with `kind`, `reason`, `retryAfterMs`). Check `supportsMetrics(driver)` before `driver.metrics(identity, uris)`.
 
-## Signing in with another Stacks application
+## When to Read References
 
-`StacksIssuerProvider({ issuer, clientId, clientSecret, redirectUrl, scopes,
-resource, userInfoUrl })` signs people in with another Stacks app that runs
-`oauthProvider`: Authorization Code with S256 PKCE (always on, so carry
-`getPkceVerifier()` in the flow and restore it with `withCodeVerifier()`) and
-client_secret_basic. Send `resource` whenever the issuer binds scopes to one.
-`getTokens(code)` keeps the refresh token that `getAccessToken` drops;
-`refreshTokens(rt)` rotates it, `revokeToken(rt)` unlinks (RFC 7009) and
-`getClaims(token)` / `getUserByToken(token)` read the issuer's
-`oauthUserInfoResponse` endpoint, keyed by its pairwise `sub`. Only a boolean
-`email_verified` counts as verified. It is constructed directly, not through the
-registry.
+- Open [references/providers-and-scheduling.md](references/providers-and-scheduling.md) for `StacksIssuerProvider`, full `issueOAuthFlow`/`consumeOAuthFlow`/OIDC `nonce` & 2FA handoff flow, per-network publishing rules (Bluesky PDS/`rkey`/quotes, Mastodon polls/quotes/video, Instagram/Threads/LinkedIn/X specifics), `SocialApiError` classification, engagement metrics batch limits, Craft `SocialBrowserSessionDriver`, X DMs, and test files.
 
-## Flow state (login CSRF)
+## Gotchas
 
-A callback that exchanges any `code` signs the victim into the attacker's
-account. Start every flow with
-`issueOAuthFlow({ purpose, userId?, data?, ttlMs, bindBrowser?, challenge?, nonce?, cookie? })`,
-which returns `{ state, cookie, secret, nonce?, expiresAt }`: a random state for
-`withState()`, and a `Set-Cookie` (HttpOnly, per-flow `stacks_oauth_*` name,
-`SameSite=Lax`, or `None; Secure` for Apple's cross-site form_post) binding it
-to the browser. Only SHA-256 digests are stored, in the auth-owned
-`oauth_flows` table (`buddy migrate`). On the callback,
-`consumeOAuthFlow(state, { purpose, browserSecret })` returns
-`{ purpose, userId, nonce, data, expiresAt }` once, or null for an unknown,
-spent, expired, foreign-purpose or other-browser state; a mismatch does not burn
-the real flow. Read the secret with `readOAuthFlowCookie(cookieHeader, state)`
-and clear it on every outcome with `clearOAuthFlowCookie(state, cookieOptions)`.
-`challenge` binds to the SHA-256 hex of a native client's verifier instead of a
-cookie. `nonce: true` mints an OIDC nonce: pass it with `with({ nonce })` and
-to `getUserByToken(token, { nonce })`, which refuses a mismatched id_token.
-`useOAuthFlowStore(memoryOAuthFlowStore())` swaps storage in tests;
-`validateState()` remains for callers holding their own expected value.
-
-The default routes do all of this: `GET /auth/{provider}` (optional
-`?redirect_to=/path`, same-origin only) and `GET|POST /auth/{provider}/callback`
-(POST skips CSRF, since the bound state is the defence). Read
-`defaults/app/Actions/Auth/SocialRedirectAction.ts` and
-`SocialCallbackAction.ts` before writing a custom callback.
-
-SocialUser includes emailVerified. Respect the provider's verification signal
-and the configured account-linking policy, using auth's resolveSocialSignIn
-instead of attaching any equal email address to an existing account; it also
-refuses to link onto a local account that never verified its address
-(`'unverified-local-email'`). Provider errors and
-ConfigException/InvalidStateException are different from successful profile
-retrieval. Never log raw credential fields.
-
-## Session handoff
-
-The default callback mints no session and puts no token in the URL. It calls
-`createSessionHandoff(userId, { bindTo: 'cookie' })` (`@stacksjs/auth`) and
-returns `socialHandoffCodeRedirect(code, { redirectTo?, allowedHosts? })`, a
-no-store 302 to `redirectTo#stx_handoff=<code>` plus the binding cookie.
-Browser `useAuth().completeSocialLogin()` strips the fragment and POSTs the code
-to `POST /auth/handoff`, which redeems it once (60 seconds, this browser only)
-and answers with the token pack and auth cookie. Native apps bind with
-`{ challenge }` and redeem with `{ code, verifier }`.
-
-socialHandoffRedirect(pack, ...) still emits the older fragment carrying the
-bearer and refresh tokens (`stx_auth`); avoid it for new flows, since browser
-history keeps the fragment. isSafeHandoffTarget checks permitted redirect
-shape; choose a server-owned landing path. socialHandoffFailureRedirect supplies
-the failed-sign-in redirect (`?social_error=`).
-
-## Named publishing identities
-
-config/socials.ts declares identities/platforms and optional defaultIdentity.
-resolveSocialCredentials and the six platform-specific resolvers read settings
-after config readiness, with explicit identity selection and environment-backed
-credentials. envName/envSegment define the SOCIALS_<IDENTITY>_<PLATFORM>_<FIELD>
-namespace. An identity's declared platform and required fields are checked; a
-handle used in a permalink is not an authentication credential.
-
-Native publishing drivers cover Bluesky, X, LinkedIn, Mastodon, Instagram and
-Threads. publishingDriver/platform options and toDriverIdentity map the actual
-account/instance/URN fields; socialPublishTarget resolves a complete target,
-including a Bluesky session, and publishAs(platform, post, identity?, env?) sends
-through it. PublishPostInput/PublishedPost/SocialPublishingDriver are exported
-contracts. Read their driver methods before using media, metrics, deletion,
-refresh or profile functionality; support differs per provider.
-
-## Authorization and operational limits
-
-The native terminal consent helper in authorize.ts currently supports X only.
-It uses loopback callback URI, checked state and PKCE; offline.access supplies
-refresh credentials. Declaring another publishing platform does not make the
-same interactive consent helper support it. Stored tokens, platform account
-access and provider app registration remain prerequisites.
-
-Drafting or reviewing a post does not itself authorize publishAs, deletion,
-credential writes or a consent flow. Use the task's explicit authorization for
-those actions. Local driver/request tests establish behavior, not live platform
-conformance or successful publication for arbitrary accounts.
-
-## Source and evidence
-
-`storage/framework/core/socials/src/index.ts`, registry.ts, abstract.ts, flows.ts,
-handoff.ts, identities.ts, publish.ts, authorize.ts, meta-graph.ts and drivers/.
-Tests: registry.test.ts, apple.test.ts, session-handoff.test.ts, oauth-flows.test.ts,
-provider-flow-state.test.ts, auth/tests/social-callback-flow.test.ts,
-identities.test.ts, publish.test.ts, authorize.test.ts,
-credentials-stay-out-of-output.test.ts and meta-graph.test.ts.
+- Social OAuth state (`issueOAuthFlow` / `consumeOAuthFlow`) is single-use, browser-bound, and stored as a SHA-256 digest; callbacks hand off a 60s single-use code, never raw bearer/refresh tokens in the URL fragment (`avoid socialHandoffRedirect`).
+- Never log or return raw OAuth access/refresh tokens in API responses or diagnostics.
+- Drafting or reviewing social copy never authorizes `publishAs`, `deletePost`, credential writes, or consent flows - wait for explicit authorization.
+- Only `kind === 'expired'` from `classifySocialError` requires re-authentication (e.g. a duplicate X post is HTTP 403; Meta rate limits return HTTP 400).
+- Interactive terminal consent (`authorize.ts`) supports X only; Craft webview challenge detection (`BrowserSessionChallengeError`) must always pause for a human and never bypass challenges.
+- Local driver tests verify request framing and error mapping, not live platform approvals or API billing quotas (X post lookups and DMs are billed per returned item).

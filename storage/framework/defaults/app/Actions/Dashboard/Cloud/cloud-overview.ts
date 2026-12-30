@@ -1,5 +1,5 @@
 import type { CloudConfig } from '@stacksjs/ts-cloud'
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { lstat, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { cloudStatePath } from '@stacksjs/path'
 
@@ -185,6 +185,9 @@ function details(...values: Array<DashboardCloudResourceDetail | null>): Dashboa
   return values.filter((value): value is DashboardCloudResourceDetail => value !== null)
 }
 
+const MAX_CLOUD_STATE_BYTES = 2 * 1024 * 1024
+const MAX_CLOUD_STATE_FILES = 200
+
 async function readStateFiles(stateDir: string): Promise<StateFile[]> {
   const directory = join(stateDir, 'state')
   let names: string[] = []
@@ -197,23 +200,40 @@ async function readStateFiles(stateDir: string): Promise<StateFile[]> {
     throw new Error(`Could not read cloud state directory: ${error instanceof Error ? error.message : String(error)}`)
   }
 
-  return await Promise.all(names.map(async (name): Promise<StateFile> => {
+  if (names.length > MAX_CLOUD_STATE_FILES) {
+    console.warn(`[dashboard/cloud] Capping cloud state scan to ${MAX_CLOUD_STATE_FILES} of ${names.length} files.`)
+    names = names.slice(0, MAX_CLOUD_STATE_FILES)
+  }
+
+  const results: StateFile[] = []
+  for (const name of names) {
     const path = join(directory, name)
+    // A state file that cannot be read stops the page with its name. Leaving
+    // it out instead showed the configuration alone, which reads as "nothing
+    // is deployed" for a project whose deployment record is the broken file.
+    // What is skipped is what was never a state file: a link, a directory,
+    // or something too large to be one.
     try {
-      const [contents, metadata] = await Promise.all([readFile(path, 'utf8'), stat(path)])
+      const metadata = await lstat(path)
+      if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.size > MAX_CLOUD_STATE_BYTES) {
+        console.warn(`[dashboard/cloud] Skipping cloud state file ${name}: symlink, invalid, or oversized (${metadata.size} bytes).`)
+        continue
+      }
+      const contents = await readFile(path, 'utf8')
       const parsed = JSON.parse(contents)
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
         throw new TypeError('state root must be an object')
-      return {
+      results.push({
         path,
         modifiedAt: metadata.mtime.toISOString(),
         value: parsed as CloudRecord,
-      }
+      })
     }
     catch (error) {
       throw new Error(`Could not read cloud state ${name}: ${error instanceof Error ? error.message : String(error)}`)
     }
-  }))
+  }
+  return results
 }
 
 function operationFromState(value: CloudRecord): DashboardCloudOperation | null {

@@ -35,11 +35,19 @@ describe('a record\'s related rows, changed on its edit page', () => {
     expect(modelDraftListRows(lines, drafts).map(row => row.state)).toEqual(['kept', 'kept'])
   })
 
+  it('starts from the visible row when the detail map is incomplete', () => {
+    const panel = { ...lines, values: {} }
+    const values = modelDraftValues(panel, {}, '10')
+    expect(values).toEqual({ sku: 'A-1', unitPrice: '5' })
+    const drafts = modelDraftPut({}, panel, '10', { ...values, unitPrice: '8' })
+    expect(modelRelatedSaveChanges([panel], drafts)[0]!.update).toEqual([{ id: 10, fields: { unitPrice: 8 } }])
+  })
+
   it('sends only the fields an edit changed', () => {
     const start = modelDraftValues(lines, {}, '10')
     const drafts = modelDraftPut({}, lines, '10', { ...start, unitPrice: '7' })
-    // As the form sends any field: text, which the server reads as its column's type.
-    expect(modelRelatedSaveChanges([lines], drafts)).toEqual([{ slug: 'order-line', create: [], update: [{ id: 10, fields: { unitPrice: '7' } }], destroy: [] }])
+    // As the form sends any field: a number field's text goes as the number it spells.
+    expect(modelRelatedSaveChanges([lines], drafts)).toEqual([{ slug: 'order-line', create: [], update: [{ id: 10, fields: { unitPrice: 7 } }], destroy: [] }])
     const listed = modelDraftListRows(lines, drafts)
     expect(listed[0]).toMatchObject({ key: '10', state: 'edited' })
     // Shown with the value it will be saved with, under the panel's column.
@@ -55,7 +63,7 @@ describe('a record\'s related rows, changed on its edit page', () => {
     drafts = modelDraftPut(drafts, lines, second, { sku: 'D-4', unitPrice: '' })
     drafts = modelDraftPut(drafts, lines, first, { sku: 'C-3b', unitPrice: '2' })
     expect(modelRelatedSaveChanges([lines], drafts)[0]!.create).toEqual([
-      { key: first, fields: { sku: 'C-3b', unitPrice: '2' } },
+      { key: first, fields: { sku: 'C-3b', unitPrice: 2 } },
       { key: second, fields: { sku: 'D-4', unitPrice: null } },
     ])
     expect(modelDraftListRows(lines, drafts).map(row => [row.key, row.state])).toEqual([['10', 'kept'], ['11', 'kept'], [first, 'added'], [second, 'added']])
@@ -108,6 +116,15 @@ describe('saving them with the record', () => {
       return saved
     })
     expect(result).toEqual({ ok: true })
+  })
+
+  it('keeps the editor open on a refused or unconfirmed combined save', async () => {
+    const at = { operation: 'update', panel: 'order-line', row: '10' }
+    const errors = { sku: ['Already used.'] }
+    const save = () => saveModelRecordWithRelated('order', 3, { status: 'paid' }, [])
+    expect(await withFetch(Response.json({ ok: false, error: 'Rejected.', errors, at }), save))
+      .toEqual({ ok: false, error: 'Rejected.', errors, at })
+    expect(await withFetch(new Response(null, { status: 204 }), save)).toMatchObject({ ok: false })
   })
 
   it('says where a refusal was, so the page can point at the row', async () => {

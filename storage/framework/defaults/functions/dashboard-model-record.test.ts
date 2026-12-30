@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { modelColumnLabel } from '../app/Actions/Dashboard/Models/model-write'
 import { DashboardApiError } from './dashboard-api'
+import { modelBulkRun } from './dashboard-model-bulk'
 import { modelDeleteNotice, modelDeleteWarning, modelFieldColumn, modelFieldError, modelFieldInputValue, modelFieldPayloadValue, modelFormPayload, modelFormPrefill, modelFormValues, modelListColumnNames, modelListFilters, modelRecordBackHref, modelRecordCreateHref, modelRecordEditHref, modelRecordHref, modelRecordListLabel, modelRecordSections, modelRecordTitle, modelRelatedCreateHref, modelRelatedListHref, modelRelationCell, modelWriteFailure, userInviteHref } from './dashboard-model-record'
 import type { ModelColumn, ModelCreateField, ModelRecord, ModelRelatedPanel } from './dashboard-model-record'
 
@@ -28,6 +29,28 @@ const record: ModelRecord = {
 }
 
 const field = (name: string, type: ModelCreateField['type'], extra: Partial<ModelCreateField> = {}): ModelCreateField => ({ name, label: name, type, required: false, defaultValue: type === 'boolean' ? false : '', options: [], ...extra })
+
+describe('running actions on selected records', () => {
+  it('reports only attempted records when the server stops a bulk run', async () => {
+    const counts: number[] = []
+    await modelBulkRun(['7', '8', '9'], async id => id === '7'
+      ? { ok: true }
+      : { ok: false, status: 503, error: 'Unavailable' }, done => counts.push(done))
+    expect(counts.at(-1)).toBe(2)
+  })
+
+  it('acts once per selected record, even if selection changes during the run', async () => {
+    const selected = ['7', '7', '9']
+    const attempted: string[] = []
+    const result = await modelBulkRun(selected, async (id) => {
+      attempted.push(id)
+      selected.splice(1, 2, '12')
+      return { ok: true }
+    })
+    expect(attempted).toEqual(['7', '9'])
+    expect(result).toMatchObject({ total: 2, done: 2 })
+  })
+})
 
 describe('what a form holds for a stored value', () => {
   it('finds a field in its column', () => {
@@ -91,6 +114,11 @@ describe('what a form sends', () => {
     expect(modelFormPayload(fields, { ...initial, name: '', description: 'Cloud' }, initial)).toEqual({ name: null, description: 'Cloud' })
     expect(modelFormPayload(fields, { ...initial, archived: true }, initial)).toEqual({ archived: true })
     expect(modelFormPayload(fields, { ...initial, scheduledAt: '' }, initial)).toEqual({ scheduledAt: null })
+  })
+
+  it('preserves omitted fields on a partial edit, including checked boxes', () => {
+    const initial = modelFormValues(fields, { ...row, archived: 1 })
+    expect(modelFormPayload(fields, { name: 'Updated' }, initial)).toEqual({ name: 'Updated' })
   })
 
   it('a create sends every field, with no and empty said plainly', () => {
@@ -224,6 +252,17 @@ describe('creating a model record', () => {
 })
 
 describe('a refused edit', () => {
+  it('also displays a single string returned by the write endpoint', () => {
+    expect(modelFieldError({ firstName: 'Required.' }, 'first_name')).toBe('Required.')
+  })
+
+  it('shows all validation messages for a field and ignores blank entries', () => {
+    const errors = { firstName: ['', 'Too short.', 'Letters only.'] }
+    const failure = modelWriteFailure(new DashboardApiError('Validation failed.', 422, undefined, { errors }))
+    expect(failure.error).toBe('Check the field marked below.')
+    expect(modelFieldError(failure.errors, 'first_name')).toBe('Too short. Letters only.')
+  })
+
   it('finds a field\'s message whichever way the field is spelled', () => {
     // The API names fields as the model does; an edit form's inputs are columns.
     const errors = { firstName: ['Too short.'], email: ['Already in use.'] }

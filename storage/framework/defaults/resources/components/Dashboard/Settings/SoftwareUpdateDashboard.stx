@@ -1,0 +1,307 @@
+@import('../UI/Button', '../UI/ConfirmDialog')
+<script server>
+import { dashboardProjectIdentity } from '@stacksjs/defaults/resources/functions/dashboard/project-switcher'
+
+export const localUpdates = dashboardProjectIdentity().enabled
+defineClientPayload({ localUpdates })
+</script>
+
+<script client>
+import { useDocumentVisibility } from '@stacksjs/composables'
+import { dashboardApi, DashboardApiError } from '@stacksjs/defaults/functions/dashboard-api'
+
+interface UpdateProject {
+  id: string
+  name: string
+  current: boolean
+  installed: string | null
+  latest: string | null
+  available: boolean
+  supported: boolean
+}
+
+type RestartStatus = 'queued' | 'restarting' | 'complete' | 'failed' | 'interrupted'
+
+interface UpdateReport {
+  id: string
+  running: boolean
+  restarting?: boolean
+  restartAvailable?: boolean
+  projects: Array<{ id: string, name: string, version: string, restartStatus?: RestartStatus, restartMessage?: string, status: 'queued' | 'updating' | 'complete' | 'failed' | 'interrupted', message?: string }>
+  logFile: string
+}
+
+interface UpdateStatus {
+  checked: boolean
+  projects: UpdateProject[]
+  update: UpdateReport | null
+}
+
+const endpoint = '/__buddy/software-update'
+const enabled = {{ localUpdates }}
+const snapshot = state<UpdateStatus | null>(null)
+const selection = state<string[]>([])
+const checking = state(false)
+const starting = state(false)
+const requestingRestart = state(false)
+const confirmUpdateOpen = state(false)
+const confirmRestartOpen = state(false)
+const pageFailure = state('')
+const updateDialogError = state('')
+const restartDialogError = state('')
+const visibility = useDocumentVisibility()
+let pollingInFlight = false
+let pollFailureCount = 0
+const report = derived(() => snapshot()?.update ?? null)
+const running = derived(() => Boolean(report()?.running))
+const restarting = derived(() => Boolean(report()?.restarting))
+const busy = derived(() => checking() || starting() || requestingRestart() || running())
+const projects = derived(() => Array.isArray(snapshot()?.projects) ? snapshot()!.projects : [])
+const current = derived(() => projects().find(project => project.current))
+const selectedProjects = derived(() => projects().filter(project => project.available && selection().includes(project.id)))
+const availableCount = derived(() => projects().filter(project => project.available).length)
+
+const restartAvailable = derived(() => report()?.restartAvailable === true)
+const reportProjects = derived(() => Array.isArray(report()?.projects) ? report()!.projects : [])
+const updatesInstalled = derived(() => reportProjects().some(project => project.status === 'complete'))
+const projectsRestarted = derived(() => reportProjects().some(project => project.restartStatus === 'complete'))
+const restartFailed = derived(() => reportProjects().some(project => project.restartStatus === 'failed' || project.restartStatus === 'interrupted'))
+const reportHasErrors = derived(() => reportProjects().some(project => project.status === 'failed' || project.status === 'interrupted'))
+const statuses = { queued: 'Waiting', updating: 'Updating…', complete: 'Updated', failed: 'Failed', interrupted: 'Interrupted' }
+const restartStatuses = { queued: 'Waiting', restarting: 'Restarting…', complete: 'Restarted', failed: 'Restart failed', interrupted: 'Restart interrupted' }
+
+function statusLabel(project: UpdateReport['projects'][number]): string {
+  return project.restartStatus ? restartStatuses[project.restartStatus] : statuses[project.status]
+}
+
+let initialized = false
+
+async function refresh(check = false): Promise<void> {
+  const next = await dashboardApi<UpdateStatus>(endpoint + (check ? '?check=1' : ''))
+  snapshot.set(next)
+  if (!initialized) {
+    const nextProjects = Array.isArray(next?.projects) ? next.projects : []
+    selection.set(nextProjects.filter(project => project.current && project.available).map(project => project.id))
+    initialized = true
+  }
+}
+
+async function checkUpdates(): Promise<void> {
+  if (busy())
+    return
+  checking.set(true)
+  pageFailure.set('')
+  try {
+    await refresh(true)
+  }
+  catch (error) {
+    pageFailure.set(error instanceof Error ? error.message : 'Could not check for updates.')
+  }
+  finally {
+    checking.set(false)
+  }
+}
+
+async function pollUpdate(): Promise<void> {
+  if (!enabled || !running() || checking() || starting() || requestingRestart() || pollingInFlight)
+    return
+  if (visibility.value === 'hidden')
+    return
+  pollingInFlight = true
+  try {
+    await refresh()
+    pollFailureCount = 0
+    if (pageFailure().startsWith('Lost connection to Buddy'))
+      pageFailure.set('')
+  }
+  catch {
+    pollFailureCount += 1
+    const maxFailures = restarting() ? 30 : 6
+    if (pollFailureCount >= maxFailures)
+      pageFailure.set('Lost connection to Buddy while polling update status. Wait for services to restart, then click Check for Updates.')
+  }
+  finally {
+    pollingInFlight = false
+  }
+}
+
+function selectProject(id: string, checked: boolean): void {
+  const next = selection().filter(project => project !== id)
+  selection.set(checked ? [...next, id] : next)
+}
+
+function openUpdateDialog(): void {
+  updateDialogError.set('')
+  confirmUpdateOpen.set(true)
+}
+
+function closeUpdateDialog(): void {
+  if (starting())
+    return
+  updateDialogError.set('')
+  confirmUpdateOpen.set(false)
+}
+
+function openRestartDialog(): void {
+  restartDialogError.set('')
+  confirmRestartOpen.set(true)
+}
+
+function closeRestartDialog(): void {
+  if (requestingRestart())
+    return
+  restartDialogError.set('')
+  confirmRestartOpen.set(false)
+}
+
+async function installUpdates(): Promise<void> {
+  const ids = selectedProjects().map(project => project.id)
+  if (!ids.length || busy())
+    return
+  starting.set(true)
+  updateDialogError.set('')
+  try {
+    const result = await dashboardApi<{ update: UpdateReport }>(endpoint + '/install', { method: 'POST', body: { projects: ids } })
+    const previous = snapshot()
+    if (previous)
+      snapshot.set({ ...previous, update: result.update })
+    confirmUpdateOpen.set(false)
+    pollFailureCount = 0
+  }
+  catch (error) {
+    updateDialogError.set(error instanceof Error ? error.message : 'Buddy could not start the update.')
+  }
+  finally {
+    starting.set(false)
+  }
+}
+
+async function restartProjects(): Promise<void> {
+  const previous = snapshot()
+  const update = previous?.update
+  if (!update || !restartAvailable() || busy())
+    return
+  requestingRestart.set(true)
+  restartDialogError.set('')
+  try {
+    const result = await dashboardApi<{ update: UpdateReport }>(endpoint + '/restart', { method: 'POST', body: { updateId: update.id } })
+    snapshot.set({ ...previous, update: result.update })
+    confirmRestartOpen.set(false)
+    pollFailureCount = 0
+  }
+  catch (error) {
+    if (error instanceof DashboardApiError) {
+      restartDialogError.set(error.message)
+    }
+    else {
+      // Buddy can accept the restart just before this connection goes down.
+      // Keep polling until the dashboard can report what happened.
+      confirmRestartOpen.set(false)
+      pollFailureCount = 0
+      snapshot.set({ ...previous, update: { ...update, running: true, restarting: true } })
+    }
+  }
+  finally {
+    requestingRestart.set(false)
+  }
+}
+
+function projectDescription(project: UpdateProject): string {
+  const installed = project.installed ? `Stacks ${project.installed}` : 'Installed version unavailable'
+  if (project.available)
+    return project.installed === project.latest ? `${installed} · Retry available` : `${installed} → ${project.latest}`
+  if (!project.supported)
+    return `${installed} · Buddy could not identify a Stacks installation`
+  if (!project.latest)
+    return `${installed} · Release check unavailable`
+  return project.installed === project.latest
+    ? `${installed} · Up to date`
+    : `${installed} · Latest stable is ${project.latest}`
+}
+
+useInterval(() => { void pollUpdate() }, 1800)
+onMount(() => {
+  if (enabled)
+    void checkUpdates()
+})
+</script>
+
+<div class="dashboard-settings-stack">
+  @if(!localUpdates)
+    <SettingsGroup>
+      <SettingsRow label="Software Update is available in your local dashboard" description="Open this project through Buddy to check for and install updates." multiline />
+    </SettingsGroup>
+  @else
+    <SettingsGroup header="Stacks Framework">
+      <SettingsRow label="Latest stable release" description="Buddy updates Stacks, installs the project’s framework dependencies, and runs its upgrade hooks." setting="check-for-updates" multiline>
+        <Button variant="secondary" size="sm" :loading="checking()" :disabled="busy()" @click="checkUpdates()">Check for Updates</Button>
+      </SettingsRow>
+      <SettingsRow label="Installed version" setting="installed-framework">
+        <span :text="current()?.installed || 'Unavailable'"></span>
+      </SettingsRow>
+      <SettingsRow label="Available version" setting="available-framework">
+        <span :text="checking() ? 'Checking…' : current()?.latest || 'Unavailable'"></span>
+      </SettingsRow>
+    </SettingsGroup>
+
+    <p :if="pageFailure()" class="px-3 text-red-700 text-sm dark:text-red-300" role="alert" :text="pageFailure()"></p>
+
+    <div :if="projects().length > 0">
+      <SettingsGroup header="Projects" footer="Your current project runs first when selected. Select any other registered projects to update their Stacks installations too.">
+        <div :for="project in projects()" :key="project.id" class="dashboard-settings-section-toggle">
+          <SettingsRow :label="project.current ? project.name + ' (Current project)' : project.name" :description="projectDescription(project)" multiline>
+            <Switch :if="project.available" :checked="selection().includes(project.id)" :disabled="busy()" :label="'Update ' + project.name" variant="mac" @change="selectProject(project.id, $event)" />
+          </SettingsRow>
+        </div>
+        <SettingsRow :if="availableCount() > 0" label="Install updates" setting="install-updates">
+          <Button size="sm" :loading="starting()" :disabled="busy() || selectedProjects().length === 0" @click="openUpdateDialog()">Update Now</Button>
+        </SettingsRow>
+      </SettingsGroup>
+    </div>
+
+    <div :if="report()">
+      <SettingsGroup header="Update progress">
+        <div :for="project in reportProjects()" :key="project.id" class="dashboard-settings-section-toggle">
+          <SettingsRow :label="project.name" :description="project.restartMessage || project.message || 'Stacks ' + project.version" multiline>
+            <span :text="statusLabel(project)"></span>
+          </SettingsRow>
+        </div>
+        <p :if="running() && !restarting()" class="p-3 text-neutral-600 text-xs dark:text-neutral-300" role="status">Buddy is installing updates. You can close this window.</p>
+        <div :if="restartAvailable() || restarting()" class="dashboard-settings-section-toggle">
+          <SettingsRow label="Restart required" description="Restart the running app services and dashboards to load the new framework." setting="restart-updated-projects">
+            <Button size="sm" class="whitespace-nowrap" :loading="requestingRestart() || restarting()" :disabled="busy()" @click="openRestartDialog()">
+              {{ restarting() ? 'Restarting…' : 'Restart Now' }}
+            </Button>
+          </SettingsRow>
+        </div>
+        <p :if="!running() && !restartAvailable() && updatesInstalled() && !projectsRestarted() && !restartFailed()" class="p-3 text-neutral-600 text-xs dark:text-neutral-300" role="status">The updated framework will load the next time these projects start.</p>
+        <p :if="!running() && projectsRestarted() && !restartFailed()" class="p-3 text-neutral-600 text-xs dark:text-neutral-300" role="status">The updated projects restarted.</p>
+        <p :if="reportHasErrors() || restartFailed()" class="p-3 break-all text-red-700 text-xs dark:text-red-300" role="alert">Buddy log <code :text="report()?.logFile"></code></p>
+      </SettingsGroup>
+    </div>
+
+    <ConfirmDialog
+      :isOpen="confirmUpdateOpen()"
+      variant="warning"
+      title="Install Stacks framework updates?"
+      :description="'Update ' + selectedProjects().length + ' selected project(s), install framework dependencies, and run upgrade hooks.'"
+      confirmLabel="Update Now"
+      :busy="starting()"
+      :error="updateDialogError()"
+      @close="closeUpdateDialog()"
+      @confirm="installUpdates()"
+    />
+
+    <ConfirmDialog
+      :isOpen="confirmRestartOpen()"
+      variant="warning"
+      title="Restart updated projects now?"
+      description="Running app services and local dashboards for updated projects will briefly disconnect while they restart."
+      confirmLabel="Restart Now"
+      :busy="requestingRestart()"
+      :error="restartDialogError()"
+      @close="closeRestartDialog()"
+      @confirm="restartProjects()"
+    />
+  @endif
+</div>

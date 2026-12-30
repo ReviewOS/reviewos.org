@@ -1,16 +1,16 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { transaction } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
 import { safeGet } from '../../../../resources/functions/dashboard/data'
 import { dashboardOperationalError } from '../dashboard-response'
-import type { RelatedPanel } from './model-related'
-import { relatedPanel } from './model-related'
+import type { RelatedPanelMeta } from './model-related'
+import { relatedPanelMeta } from './model-related'
 import { hasRelations } from './model-relations'
 import type { RowRefusal } from './model-row-writes'
-import { destroyModelRow, formFields, requestAccountId, storeModelRow, updateModelRow } from './model-row-writes'
+import { destroyModelRow, formFields, requestAccountId, requirePrivilegedModelWriteAccess, storeModelRow, updateModelRow } from './model-row-writes'
 import type { ResolvedModel } from './model-write'
-import { isValidModelSlug, parseRowId, resolveWritableModel } from './model-write'
+import type { RowKey } from './model-write'
+import { isValidModelSlug, parseRowKey, resolveWritableModel, rowKeyShape } from './model-write'
 
 /** What one related panel is asked to change. */
 interface PanelChanges {
@@ -18,8 +18,9 @@ interface PanelChanges {
   slug: string
   /** New rows. `key` is the form's own name for each, so a refusal can say which. */
   create: Array<{ key: string, fields: Record<string, unknown> }>
-  update: Array<{ id: number, fields: Record<string, unknown> }>
-  destroy: number[]
+  /** Rows by key: a number, or the value of a key the related model declares. */
+  update: Array<{ id: RowKey, fields: Record<string, unknown> }>
+  destroy: RowKey[]
 }
 
 /** Where a save was refused: the record's own fields, or one row of one panel. */
@@ -33,17 +34,17 @@ interface SaveLocation {
 
 interface PanelPlan {
   changes: PanelChanges
-  panel: RelatedPanel
+  panel: RelatedPanelMeta
   target: ResolvedModel
 }
 
 interface SavedPanel {
   slug: string
   created: Array<{ key: string, id: unknown }>
-  updated: number[]
-  destroyed: number[]
+  updated: RowKey[]
+  destroyed: RowKey[]
   /** Of the destroyed: kept, with their personal details removed. */
-  anonymized: number[]
+  anonymized: RowKey[]
 }
 
 /** Thrown inside the transaction to roll it back at the first refusal, carrying where it was. */
@@ -61,17 +62,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * The related changes the form sent, checked for shape before anything is
  * read or written. A string is what is wrong with them.
  */
+const MAX_RELATED_PANELS = 25
+const MAX_RELATED_CHANGES = 200
+
 function readRelatedChanges(raw: unknown): PanelChanges[] | string {
   if (raw === undefined || raw === null)
     return []
   if (!Array.isArray(raw))
     return '`related` must be a list of panels.'
+  if (raw.length > MAX_RELATED_PANELS)
+    return `At most ${MAX_RELATED_PANELS} related panels can be saved at once.`
   const panels: PanelChanges[] = []
+  let totalChanges = 0
   for (const entry of raw) {
     if (!isRecord(entry) || typeof entry.slug !== 'string' || !isValidModelSlug(entry.slug))
       return 'Each related panel needs the related model\'s slug.'
     if (panels.some(panel => panel.slug === entry.slug))
       return `The ${entry.slug} panel was sent twice.`
+    for (const operation of ['create', 'update', 'destroy']) {
+      if (entry[operation] !== undefined && !Array.isArray(entry[operation]))
+        return `${entry.slug} ${operation} changes must be a list.`
+    }
     const create: PanelChanges['create'] = []
     for (const row of Array.isArray(entry.create) ? entry.create : []) {
       if (!isRecord(row) || typeof row.key !== 'string' || row.key === '' || !isRecord(row.fields))
@@ -80,25 +91,30 @@ function readRelatedChanges(raw: unknown): PanelChanges[] | string {
         return `Two new ${entry.slug} rows were sent as ${row.key}.`
       create.push({ key: row.key, fields: row.fields })
     }
+    // Checked for shape here; read against the related model's own key once
+    // its panel is planned (stacksjs/stacks#3350).
     const update: PanelChanges['update'] = []
     for (const row of Array.isArray(entry.update) ? entry.update : []) {
-      const id = isRecord(row) ? parseRowId(row.id) : null
+      const id = isRecord(row) ? rowKeyShape(row.id) : null
       if (id === null || !isRecord(row.fields))
         return `Each edited ${entry.slug} row needs its id and its fields.`
-      if (update.some(other => other.id === id))
+      if (update.some(other => String(other.id) === String(id)))
         return `${entry.slug} ${id} was edited twice.`
       update.push({ id, fields: row.fields })
     }
-    const destroy: number[] = []
+    const destroy: RowKey[] = []
     for (const raw of Array.isArray(entry.destroy) ? entry.destroy : []) {
-      const id = parseRowId(raw)
+      const id = rowKeyShape(raw)
       if (id === null)
         return `Each deleted ${entry.slug} row needs its id.`
-      if (update.some(row => row.id === id))
+      if (update.some(row => String(row.id) === String(id)))
         return `${entry.slug} ${id} cannot be both edited and deleted.`
-      if (!destroy.includes(id))
+      if (!destroy.some(other => String(other) === String(id)))
         destroy.push(id)
     }
+    totalChanges += create.length + update.length + destroy.length
+    if (totalChanges > MAX_RELATED_CHANGES)
+      return `At most ${MAX_RELATED_CHANGES} related row changes can be saved in a single request.`
     panels.push({ slug: entry.slug, create, update, destroy })
   }
   return panels
@@ -109,8 +125,16 @@ function readRelatedChanges(raw: unknown): PanelChanges[] | string {
  * out the link back to this record. A row is not moved to another record
  * from this one's page, and a new row belongs to this one whatever was sent.
  */
-function panelFields(panel: RelatedPanel, fields: Record<string, unknown>): Record<string, unknown> {
-  const allowed = new Set(panel.fields.map(field => field.name))
+function snakeCaseField(name: string): string {
+  return name.replace(/([a-z\d])([A-Z])/g, '$1_$2').replace(/[\s-]+/g, '_').toLowerCase()
+}
+
+function panelFields(panel: RelatedPanelMeta, fields: Record<string, unknown>): Record<string, unknown> {
+  const allowed = new Set<string>()
+  for (const field of panel.fields) {
+    allowed.add(field.name)
+    allowed.add(snakeCaseField(field.name))
+  }
   return Object.fromEntries(Object.entries(fields).filter(([name]) => allowed.has(name)))
 }
 
@@ -157,12 +181,10 @@ export default new Action({
   description: 'Saves a record and its related rows together, all or nothing, from the dashboard.',
   method: 'PATCH',
   apiResponse: true,
-  async handle(request: RequestInstance) {
-    const id = parseRowId(request.getParam('id'))
-    if (id === null)
-      return response.json({ message: 'A numeric row id is required.' }, 400)
-
+  async handle(request) {
     const input = request.all()
+    if (input.fields !== undefined && !isRecord(input.fields))
+      return response.json({ message: 'Record fields must be an object.' }, 422)
     const fields = formFields(input.fields)
     const related = readRelatedChanges(input.related)
     if (typeof related === 'string')
@@ -176,6 +198,15 @@ export default new Action({
     const resolved = await resolveWritableModel(request.getParam('slug'), editsRecord ? 'update' : undefined)
     if ('error' in resolved)
       return response.json({ message: resolved.error }, resolved.status)
+    if (editsRecord) {
+      const denied = await requirePrivilegedModelWriteAccess(resolved, request)
+      if (denied)
+        return denied
+    }
+    // The record's own key: a number, or the value of one its model declares (stacksjs/stacks#3350).
+    const id = parseRowKey(resolved.Model, request.getParam('id'))
+    if (id === null)
+      return response.json({ message: resolved.Model?.autoIncrement === false ? 'A row key is required.' : 'A numeric row id is required.' }, 400)
 
     try {
       if (!(await resolved.Model.find(id)))
@@ -185,7 +216,7 @@ export default new Action({
       const plans: PanelPlan[] = []
       for (const changes of related) {
         const relation = hasRelations(resolved.Model).find(candidate => candidate.slug === changes.slug)
-        const panel = relation ? await relatedPanel(resolved.modelName, id, relation) : null
+        const panel = relation ? await relatedPanelMeta(resolved.modelName, relation) : null
         if (!panel)
           return refusedBefore(422, `A ${resolved.modelName.toLowerCase()} has no ${changes.slug} rows to save from here.`, { operation: 'update', panel: changes.slug })
         if (changes.create.length > 0 && !panel.canCreate)
@@ -197,11 +228,31 @@ export default new Action({
         const target = await resolveWritableModel(changes.slug)
         if ('error' in target)
           return response.json({ message: target.error, at: { operation: 'update', panel: changes.slug } }, target.status)
-        plans.push({ changes, panel, target })
+        if (changes.create.length > 0 || changes.update.length > 0 || changes.destroy.length > 0) {
+          const targetDenied = await requirePrivilegedModelWriteAccess(target, request)
+          if (targetDenied)
+            return targetDenied
+        }
+        // Each row's key read the way its own model is keyed.
+        const update: PanelChanges['update'] = []
+        for (const row of changes.update) {
+          const key = parseRowKey(target.Model, row.id)
+          if (key === null)
+            return refusedBefore(422, `${panel.label} ${row.id} is not a ${panel.label.toLowerCase()} key.`, { operation: 'update', panel: changes.slug, row: String(row.id) })
+          update.push({ id: key, fields: row.fields })
+        }
+        const destroy: RowKey[] = []
+        for (const raw of changes.destroy) {
+          const key = parseRowKey(target.Model, raw)
+          if (key === null)
+            return refusedBefore(422, `${panel.label} ${raw} is not a ${panel.label.toLowerCase()} key.`, { operation: 'destroy', panel: changes.slug, row: String(raw) })
+          destroy.push(key)
+        }
+        plans.push({ changes: { ...changes, update, destroy }, panel, target })
       }
 
       const viewer = await requestAccountId(request)
-      const own = async (plan: PanelPlan, rowId: number, operation: SaveLocation['operation']): Promise<void> => {
+      const own = async (plan: PanelPlan, rowId: RowKey, operation: SaveLocation['operation']): Promise<void> => {
         const row = await plan.target.Model.find(rowId)
         if (!row || String(safeGet(row, plan.panel.foreignKey, '')) !== String(id))
           throw new SaveStopped(refusal(404, `${plan.panel.label} ${rowId} is not one of this ${resolved.modelName.toLowerCase()}'s.`), { operation, panel: plan.changes.slug, row: String(rowId) })

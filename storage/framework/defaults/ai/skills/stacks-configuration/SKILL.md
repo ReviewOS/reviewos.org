@@ -1,6 +1,7 @@
 ---
 name: stacks-configuration
-description: Use when setting up or modifying Stacks project-level configuration - bunfig.toml preload order, the tsconfig chain and TypeScript 7 / tsgo type checking, workspace configuration, .env setup, package.json scripts, system requirements (Bun >= 1.3.0, SQLite >= 3.47.2), or the project bootstrap process. For individual feature configs (database, email, auth, etc.), see the specific package skills instead.
+description: Use for project-level config - bunfig.toml preload order, tsconfig/tsgo chain, workspaces, .env, scripts, and bootstrap. Covers Bun >= 1.3.0 project setup.
+disable-model-invocation: true
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -56,8 +57,18 @@ tsconfig.json                                  <- yours; the only one in the roo
 - Delete a line to fall back to the framework default.
 - Delete the whole block to take the defaults wholesale.
 
-Path aliases, module resolution, and which files get checked are owned by the
-framework and update with it.
+Module resolution and which files get checked are owned by the framework and
+update with it.
+
+In an app, the root config also states the path aliases (`~/*`, `@/*`,
+`Actions/*`, ...) relative to itself. Keep that `paths` block: Bun does not
+expand the `${configDir}` the framework config writes them with, so without it
+an aliased import typechecks and then fails at run time with "Cannot find
+module". `buddy new` writes it, and `buddy upgrade` adds it to an app that has
+no `paths` of its own.
+
+A nested config such as `tests/tsconfig.json` can extend `../tsconfig.json` and
+needs no `rootDir` or aliases of its own.
 
 Framework internals are checked separately by
 `storage/framework/tsconfig.framework.json` - do not point your root config at
@@ -143,12 +154,12 @@ bun run build:reset  # full clean rebuild
 
 ## Gotchas
 - `bunfig.toml` MUST have `linker = "hoisted"` when better-dx is installed
-- **Preload order is load-bearing** — the env plugin decrypts `.env` before the
+- **Preload order is load-bearing** - the env plugin decrypts `.env` before the
   preloader reads it. Swapping them breaks encrypted config
 - The stx plugin belongs under `[serve.static]`, not `[serve]`
 - **One tsconfig in the root.** Adding a second (a `tsconfig.framework.json`, say)
   splits the source of truth. Point scripts at the framework's config by path
   instead
 - Workspace excludes prevent `node_modules` and `dist` from being treated as packages
-- `.env` is auto-loaded by Bun — no dotenv package needed
+- `.env` is auto-loaded by Bun - no dotenv package needed
 - Generate APP_KEY before deployment: `buddy key:generate`

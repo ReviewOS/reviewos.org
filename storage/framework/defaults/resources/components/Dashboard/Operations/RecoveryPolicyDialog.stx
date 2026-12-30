@@ -1,5 +1,7 @@
+@import('../UI/Button', '../UI/Select')
 <script client>
 import type { BackupResourceKind, RecoveryDataService, RecoveryDestination, RecoveryPolicyInput, RecoveryResource } from '../../../../functions/operations'
+import { pushToast } from '../../../../functions/toasts'
 
 const open = useReactiveProp('isOpen', false)
 const busy = useReactiveProp('busy', false)
@@ -25,6 +27,29 @@ const expectedRtoMinutes = state('120')
 const compression = state<RecoveryPolicyInput['compression']>('gzip')
 const enabled = state(true)
 
+function resetForm(): void {
+  name.set('')
+  destinationId.set('')
+  resourceKind.set('control_plane')
+  resourceId.set('')
+  dataServiceId.set('')
+  includePatterns.set('')
+  excludePatterns.set('storage/framework/runtime,storage/framework/stx')
+  schedule.set('daily')
+  timezone.set('UTC')
+  keepLast.set('7')
+  expireAfterDays.set('30')
+  expectedRpoMinutes.set('1440')
+  expectedRtoMinutes.set('120')
+  compression.set('gzip')
+  enabled.set(true)
+}
+
+effect(() => {
+  if (!open())
+    resetForm()
+})
+
 function destinations(): RecoveryDestination[] { return destinationItems() as RecoveryDestination[] }
 function resources(): RecoveryResource[] { return resourceItems() as RecoveryResource[] }
 function dataServices(): RecoveryDataService[] { return serviceItems() as RecoveryDataService[] }
@@ -38,6 +63,13 @@ function split(value: string): string[] {
 }
 
 function submit(): void {
+  if (busy())
+    return
+  const counts = [keepLast(), expireAfterDays(), expectedRpoMinutes(), expectedRtoMinutes()]
+  if (counts.some(value => !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 1)) {
+    pushToast('error', 'Enter positive whole numbers for retention and recovery times.')
+    return
+  }
   emit('save', {
     name: name().trim(),
     destinationId: destinationId(),
@@ -58,7 +90,7 @@ function submit(): void {
 }
 </script>
 
-<Modal :isOpen="open()" title="Create recovery policy" description="Define the source once. The native recovery queue handles scheduled and on-demand runs." size="lg" :closable="!busy()" @close="close">
+<Modal :isOpen="open()" title="Create recovery policy" description="Define the source once. Backups then run on schedule, or when you ask." size="lg" :closable="!busy()" @close="close">
   <form id="recovery-policy-form" class="grid gap-4" @submit.prevent="submit">
     <div class="grid gap-4 sm:grid-cols-2">
       <Input v-model:value="name" id="recovery-policy-name" label="Policy name" :required="true" placeholder="Daily control plane" />

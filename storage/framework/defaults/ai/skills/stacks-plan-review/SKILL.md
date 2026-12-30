@@ -1,9 +1,11 @@
 ---
 name: stacks-plan-review
-description: Use for architecture review of Stacks changes - scope review, data flow analysis, dependency and interface analysis, test matrices, and an implementation plan sliced into tracer bullets. Invoke with /stacks-plan-review.
+description: Use for architecture review of planned Stacks changes - scope, data flow, seams/interfaces, test matrices, and tracer-bullet plans.
+disable-model-invocation: true
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
-allowed-tools: Read Edit Write Bash Grep Glob
+allowed-tools: Read Grep Glob
+argument-hint: "[plan, spec, or feature]"
 ---
 
 # /stacks-plan-review - Architecture Review & Planning

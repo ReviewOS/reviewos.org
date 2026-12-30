@@ -1,7 +1,6 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { response } from '@stacksjs/router'
-import { dashboardOperationalError } from '../dashboard-response'
+import { dashboardOperationalError, requireDashboardAdmin } from '../dashboard-response'
 import { trackOperatorOperation } from './control-plane'
 import { runScheduledTask, SchedulerOperationError } from './scheduler-operations'
 
@@ -10,7 +9,11 @@ export default new Action({
   description: 'Runs one registered scheduled task immediately and records the operation.',
   method: 'POST',
   apiResponse: true,
-  async handle(request: RequestInstance) {
+  async handle(request) {
+    const denied = await requireDashboardAdmin(request)
+    if (denied)
+      return denied
+
     const name = String(request.getParam('name') || '').trim()
     if (!name)
       return response.json({ message: 'A scheduled task name is required.' }, 422)

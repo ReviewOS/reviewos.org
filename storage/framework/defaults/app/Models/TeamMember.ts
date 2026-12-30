@@ -1,4 +1,7 @@
+import type { StacksModelStatic } from '@stacksjs/orm'
+import type { InferredEnumValidator, NumberValidatorType } from '@stacksjs/validation/runtime'
 import { defineModel } from '@stacksjs/orm'
+import { teamRoles } from '@stacksjs/auth/team-roles'
 import { schema } from '@stacksjs/validation/runtime'
 
 /**
@@ -9,7 +12,7 @@ import { schema } from '@stacksjs/validation/runtime'
  * schema and an authenticated REST surface instead of relying on an
  * undocumented table that may not exist.
  */
-export default defineModel({
+const definition = {
   name: 'TeamMember',
   table: 'team_members',
   primaryKey: 'id',
@@ -41,8 +44,13 @@ export default defineModel({
       filterable: ['teamId', 'userId', 'role', 'status'],
     },
     useApi: {
+      // Read-only. Ownership scopes rows to the caller's team, not to what
+      // their role allows, so generated writes let any member - a viewer -
+      // make themselves owner, add an outsider or remove the owner. Changes go
+      // through `/api/teams/{id}/members/...`, which checks the requester
+      // manages the team (`Actions/Teams/team-access.ts`).
       uri: 'team-members',
-      routes: ['index', 'store', 'show', 'update', 'destroy'],
+      routes: ['index', 'show'],
       middleware: ['auth', 'team'],
     },
   },
@@ -52,7 +60,7 @@ export default defineModel({
       required: true,
       fillable: true,
       validation: {
-        rule: schema.number().required(),
+        rule: schema.number().required() as NumberValidatorType,
       },
     },
 
@@ -60,7 +68,7 @@ export default defineModel({
       required: true,
       fillable: true,
       validation: {
-        rule: schema.number().required(),
+        rule: schema.number().required() as NumberValidatorType,
       },
     },
 
@@ -69,7 +77,9 @@ export default defineModel({
       fillable: true,
       default: 'member',
       validation: {
-        rule: schema.enum(['owner', 'admin', 'member', 'viewer']),
+        // `config.auth.teams.roles`, read when a value is checked rather than
+        // when the model loads, so an app's own roles apply (stacksjs/stacks#3590).
+        rule: schema.enum(() => teamRoles()) as InferredEnumValidator<string>,
       },
     },
 
@@ -78,13 +88,20 @@ export default defineModel({
       fillable: true,
       default: 'active',
       validation: {
-        rule: schema.enum(['active', 'suspended']),
+        rule: schema.enum(['active', 'suspended']) as InferredEnumValidator<'active' | 'suspended'>,
       },
     },
   },
 
   dashboard: {
+    // Operators manage memberships here; the generated API, which a team's own
+    // members call, is read-only (see useApi above).
+    writes: ['store', 'update', 'destroy'],
     columns: ['user', 'team', 'role', 'status', 'createdAt'],
     enabled: false,
   },
-} as const)
+} as const
+
+const TeamMemberModel: StacksModelStatic<typeof definition> = defineModel(definition)
+
+export default TeamMemberModel

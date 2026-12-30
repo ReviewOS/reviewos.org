@@ -1,3 +1,4 @@
+@import('../UI/Badge', '../UI/Button', '../UI/ErrorBanner')
 <script client>
 import type { MigrationOperationsResponse } from '../../../../functions/operations'
 import { applyMigrationOperations, fetchMigrationOperations, reconcileMigrationLedger } from '../../../../functions/operations'
@@ -9,6 +10,17 @@ const busy = state('')
 const errorMessage = state('')
 const dialog = state<'' | 'apply' | 'reconcile'>('')
 const confirmation = state('')
+
+const expectedConfirmation = derived(() => {
+  const env = data()?.environment || ''
+  if (dialog() === 'apply')
+    return `migrate ${env}`.trim()
+  if (dialog() === 'reconcile')
+    return `reconcile ${env}`.trim()
+  return ''
+})
+
+const confirmationMatches = derived(() => Boolean(expectedConfirmation()) && confirmation().trim() === expectedConfirmation())
 
 async function load(): Promise<void> {
   loading.set(true)
@@ -37,7 +49,7 @@ function closeDialog(): void {
 async function confirm(): Promise<void> {
   const current = data()
   const kind = dialog()
-  if (!current || !kind) return
+  if (busy() || !current || !kind || !confirmationMatches()) return
   busy.set(kind)
   try {
     if (kind === 'apply') {
@@ -62,7 +74,7 @@ async function confirm(): Promise<void> {
 function statusClass(status: string): string {
   if (status === 'applied' || status === 'stranded') return 'text-green-700 bg-green-50 dark:text-green-300 dark:bg-green-950/30'
   if (status === 'pending') return 'text-blue-700 bg-blue-50 dark:text-blue-300 dark:bg-blue-950/30'
-  return 'text-orange-700 bg-orange-50 dark:text-orange-300 dark:bg-orange-950/30'
+  return 'text-amber-700 bg-amber-50 dark:text-amber-300 dark:bg-amber-950/30'
 }
 
 onMount(() => void load())
@@ -79,29 +91,29 @@ onMount(() => void load())
   </PageHeader>
   <OperationsNavigation active="migrations" />
 
-  <div :if="errorMessage()" role="alert" class="px-4 py-3 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ errorMessage() }}</div>
+  <ErrorBanner :message="errorMessage()" :loading="loading()" @retry="load" />
 
   <section aria-label="Migration summary" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
     <StatsCard title="Applied" :value="String(data()?.applied || 0)" icon="i-hugeicons-checkmark-circle-02" iconBg="success" :loading="loading()" />
-    <StatsCard title="Pending changes" :value="String(data()?.summary.pending || 0)" icon="i-hugeicons-git-compare" iconBg="primary" :loading="loading()" />
-    <StatsCard title="Destructive" :value="String(data()?.summary.destructive || 0)" icon="i-hugeicons-alert-02" iconBg="warning" :loading="loading()" />
-    <StatsCard title="Ledger issues" :value="String(data()?.summary.ledgerIssues || 0)" icon="i-hugeicons-database-01" iconBg="neutral" :loading="loading()" />
+    <StatsCard title="Pending changes" :value="String(data()?.summary?.pending || 0)" icon="i-hugeicons-git-compare" iconBg="primary" :loading="loading()" />
+    <StatsCard title="Destructive" :value="String(data()?.summary?.destructive || 0)" icon="i-hugeicons-alert-02" iconBg="warning" :loading="loading()" />
+    <StatsCard title="Ledger issues" :value="String(data()?.summary?.ledgerIssues || 0)" icon="i-hugeicons-database-01" iconBg="neutral" :loading="loading()" />
   </section>
 
-  <section class="overflow-hidden bg-white dark:bg-neutral-900 border border-gray-200 rounded-lg dark:border-neutral-800">
+  <section data-dashboard-card="default" class="overflow-hidden bg-white dark:bg-neutral-900 border border-gray-200 rounded-lg dark:border-neutral-800">
     <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-4 py-4 border-b border-gray-200 dark:border-neutral-800">
       <div>
         <h2 class="font-semibold text-gray-900 dark:text-white">Schema plan</h2>
         <p class="mt-1 text-gray-500 text-sm dark:text-neutral-400">{{ data()?.dialect || 'database' }} in {{ data()?.environment || 'current environment' }}. The plan revision is rechecked at execution.</p>
       </div>
-      <Button :disabled="!data()?.summary.pending" @click="openDialog('apply')">Apply migrations</Button>
+      <Button :disabled="!data()?.summary?.pending" @click="openDialog('apply')">Apply migrations</Button>
     </div>
-    <div :if="!loading() && !data()?.operations.length" class="px-6 py-12 text-center">
-      <span aria-hidden="true" class="mx-auto h-8 w-8 text-green-500 i-hugeicons-checkmark-circle-02"></span>
+    <div :if="!loading() && !errorMessage() && !(data()?.operations?.length)" class="px-6 py-12 text-center">
+      <span aria-hidden="true" class="mx-auto h-8 w-8 text-green-700 dark:text-green-400 i-hugeicons-checkmark-circle-02"></span>
       <p class="mt-3 font-medium text-gray-900 dark:text-white">Schema is current</p>
       <p class="mt-1 text-gray-500 text-sm dark:text-neutral-400">Models and the connected database have no pending structural changes.</p>
     </div>
-    <div :if="data()?.operations.length" class="divide-gray-100 divide-y dark:divide-neutral-800">
+    <div :if="data()?.operations?.length" class="divide-gray-100 divide-y dark:divide-neutral-800">
       <div :for="operation in data()?.operations || []" class="flex gap-4 items-start justify-between px-4 py-3">
         <div>
           <p class="font-medium text-gray-900 text-sm dark:text-white">{{ operation.kind.replaceAll('_', ' ') }}</p>
@@ -112,13 +124,13 @@ onMount(() => void load())
     </div>
   </section>
 
-  <section class="overflow-hidden bg-white dark:bg-neutral-900 border border-gray-200 rounded-lg dark:border-neutral-800">
+  <section data-dashboard-card="default" class="overflow-hidden bg-white dark:bg-neutral-900 border border-gray-200 rounded-lg dark:border-neutral-800">
     <div class="flex gap-3 items-center justify-between px-4 py-4 border-b border-gray-200 dark:border-neutral-800">
       <div>
         <h2 class="font-semibold text-gray-900 dark:text-white">Migration ledger</h2>
         <p class="mt-1 text-gray-500 text-sm dark:text-neutral-400">Compared with both migration files and live schema effects.</p>
       </div>
-      <Button variant="secondary" :disabled="!data()?.summary.drift" @click="openDialog('reconcile')">Reconcile provable drift</Button>
+      <Button variant="secondary" :disabled="!data()?.summary?.drift" @click="openDialog('reconcile')">Reconcile provable drift</Button>
     </div>
     <div class="overflow-auto max-h-96 divide-gray-100 divide-y dark:divide-neutral-800">
       <div :for="entry in data()?.ledger.entries || []" class="flex gap-4 items-center justify-between px-4 py-3">
@@ -130,17 +142,26 @@ onMount(() => void load())
 
   <OperationHistory :operations="data()?.operatorOperations || []" :loading="loading()" />
 
-  <Modal :isOpen="dialog() !== ''" :title="dialog() === 'apply' ? 'Apply migration plan' : 'Reconcile migration ledger'" size="md" @close="closeDialog">
+  <Modal :isOpen="dialog() !== ''" :title="dialog() === 'apply' ? 'Apply migration plan' : 'Reconcile migration ledger'" size="md" :closable="busy() === ''" @close="closeDialog">
     <div class="flex flex-col gap-4">
-      <div :if="dialog() === 'apply' && data()?.summary.destructive" role="alert" class="px-4 py-3 text-orange-800 text-sm dark:text-orange-200 bg-orange-50 dark:bg-orange-950/30 border border-orange-200 rounded-lg dark:border-orange-900">
+      <div :if="dialog() === 'apply' && data()?.summary.destructive" role="alert" class="px-4 py-3 text-amber-800 text-sm dark:text-amber-200 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 rounded-lg dark:border-amber-900">
         This plan contains {{ data()?.summary.destructive }} destructive operation{{ data()?.summary.destructive === 1 ? '' : 's' }}. Confirm that a verified recovery point exists before continuing.
       </div>
       <p class="text-gray-600 text-sm dark:text-neutral-300">Type <strong>{{ dialog() === 'apply' ? 'migrate ' + data()?.environment : 'reconcile ' + data()?.environment }}</strong> to confirm.</p>
-      <Input v-model:value="confirmation" autocomplete="off" placeholder="Typed confirmation" />
+      <Input v-model:value="confirmation" ariaLabel="Typed confirmation" autocomplete="off" placeholder="Typed confirmation" :disabled="busy() !== ''" />
     </div>
     <template #footer>
-      <Button variant="secondary" :disabled="busy() !== ''" @click="closeDialog">Cancel</Button>
-      <Button :variant="dialog() === 'apply' && data()?.summary.destructive ? 'danger' : 'primary'" :loading="busy() !== ''" @click="confirm">{{ dialog() === 'apply' ? 'Apply migrations' : 'Reconcile ledger' }}</Button>
+      <div class="flex gap-2 justify-end w-full">
+        <Button variant="secondary" :disabled="busy() !== ''" @click="closeDialog">Cancel</Button>
+        <Button
+          :variant="dialog() === 'apply' && data()?.summary.destructive ? 'danger' : 'primary'"
+          :loading="busy() !== ''"
+          :disabled="busy() !== '' || !confirmationMatches()"
+          @click="confirm"
+        >
+          {{ dialog() === 'apply' ? 'Apply migrations' : 'Reconcile ledger' }}
+        </Button>
+      </div>
     </template>
   </Modal>
 </div>

@@ -1,11 +1,12 @@
+import { assignableTeamRoles } from '@stacksjs/auth/team-roles'
+import { parseSqlDateTime } from '@stacksjs/database/runtime'
 import { positiveIdOrNull } from '@stacksjs/validation/input'
 import { createHash, randomBytes } from 'node:crypto'
 
-export const TEAM_MEMBER_ROLES = ['owner', 'admin', 'member', 'viewer'] as const
-export const TEAM_INVITATION_ROLES = ['admin', 'member', 'viewer'] as const
-
-export type TeamMemberRole = typeof TEAM_MEMBER_ROLES[number]
-export type TeamInvitationRole = typeof TEAM_INVITATION_ROLES[number]
+/** A team role: one of `config.auth.teams.roles` (stacksjs/stacks#3590). */
+export type TeamMemberRole = string
+/** A role an invitation or a role change may grant: any configured role but owner. */
+export type TeamInvitationRole = string
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -43,9 +44,7 @@ export function normalizeInvitationRole(value: unknown): TeamInvitationRole | nu
     return null
 
   const role = value.trim().toLowerCase()
-  return TEAM_INVITATION_ROLES.includes(role as TeamInvitationRole)
-    ? role as TeamInvitationRole
-    : null
+  return assignableTeamRoles().includes(role) ? role : null
 }
 
 export function generateInvitationToken(): string {
@@ -69,10 +68,21 @@ export function invitationStatus(status: unknown, expiresAt: unknown, now: Date 
   if (value !== 'pending')
     return value
 
-  const expires = new Date(String(expiresAt || '').replace(' ', 'T'))
-  return Number.isNaN(expires.getTime()) || expires.getTime() > now.getTime()
+  // `sqlTimestamp` writes UTC without a timezone suffix, and PostgreSQL hands
+  // the column back as a Date: parseSqlDateTime reads both as UTC. Reading the
+  // Date as `String(date)` made every invitation on PostgreSQL expired.
+  const expires = parseSqlDateTime(expiresAt)
+  return expires && expires.getTime() > now.getTime()
     ? value
     : 'expired'
+}
+
+/**
+ * A team record's timestamp for an API answer: ISO 8601 in UTC, whether the
+ * driver returned text (SQLite, MySQL) or a Date (PostgreSQL), or null.
+ */
+export function teamRecordTime(value: unknown): string | null {
+  return parseSqlDateTime(value)?.toISOString() ?? null
 }
 
 export function invitationUrl(baseUrl: string, token: string): string {

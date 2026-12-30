@@ -15,7 +15,8 @@
  * ```
  */
 
-import { feature } from '@stacksjs/config'
+import { config, feature } from '@stacksjs/config'
+import { listModelSources } from '@stacksjs/database/model-sources'
 import { isLocalDeployment } from '@stacksjs/env'
 import { projectPath } from '@stacksjs/path'
 import { dashboardGroupMiddleware, describeUnknownDashboardGroups, resolveDashboardAccess, route } from '@stacksjs/router'
@@ -54,27 +55,26 @@ const dashboardAccess = await (async () => {
     log.warn(report)
 }
 
-/** One group's middleware: its `auth` base, plus any role the app declared. */
-function guarded(prefix: string, base?: Parameters<typeof dashboardGroupMiddleware>[2]) {
-  return dashboardGroupMiddleware(prefix, dashboardAccess, base)
+// Same rule as dashboard-api.ts: a deployment is local when its URL says so.
+// The environment name alone left operational groups open in any app whose
+// `.env` still carried the `APP_ENV=development` that `.env.example` ships.
+const IS_LOCAL_ENV = isLocalDeployment()
+
+/** One group's middleware: its `auth` base, plus any role the app declared (or admin outside local deployments). */
+function guarded(
+  prefix: string,
+  base?: Parameters<typeof dashboardGroupMiddleware>[2],
+  options?: Parameters<typeof dashboardGroupMiddleware>[3],
+) {
+  return dashboardGroupMiddleware(prefix, dashboardAccess, base, { isLocal: IS_LOCAL_ENV, ...options })
 }
 
 // ============================================================================
 // Email
 // ============================================================================
 
-// CSRF is skipped for the same reason the storefront cart routes skip
-// it: the storefront's email-subscribe form is rendered in static HTML
-// without a CSRF token round-trip, and the abuse case (bots inflating
-// the subscriber list) is better handled with the rate limiter — at
-// the action layer — than with a token check the form can't satisfy.
-route.post('/api/email/subscribe', 'Actions/SubscriberEmailAction').name('email.subscribe').skipCsrf()
-route.get('/api/email/unsubscribe', 'Actions/UnsubscribeAction').name('email.unsubscribe')
-// RFC 8058 one-click endpoint. Mailbox providers (Gmail, Yahoo, Outlook)
-// POST here with body `List-Unsubscribe=One-Click` when the user clicks
-// the inbox-native unsubscribe affordance — the request never carries a
-// CSRF token because the mailbox provider isn't in our session, so skip.
-route.post('/api/email/unsubscribe', 'Actions/UnsubscribeAction').name('email.unsubscribe.oneclick').skipCsrf()
+// The newsletter signup, its double opt-in confirmation and its unsubscribe
+// links are in routes/email.ts: they ship in every app, dashboard or not.
 
 // Public contact form. CSRF skipped for the same reason as the
 // subscribe endpoint — the form renders without JS — and the outbound
@@ -87,6 +87,35 @@ route.post('/api/contact', 'Actions/ContactAction').name('contact.send').skipCsr
 // authenticated user whose email matches the invitation.
 route.get('/api/team-invitation-links/{token}', 'Actions/Teams/ShowInvitationAction').rateLimit(30, 'minute')
 route.post('/api/team-invitations/{token}/accept', 'Actions/Teams/AcceptInvitationAction').middleware('auth').rateLimit(10, 'minute')
+
+// Creating a team (assigning the caller as active owner), renaming it (its
+// managers), and deleting a team (its owner, who confirms their password and
+// types the name; `auth.teams.beforeDelete` runs first). The Team model API
+// keeps GET /api/teams and /api/teams/{id} read-only; the switcher's list,
+// with roles and the current team, is GET /api/me/teams.
+route.post('/api/teams', 'Actions/Teams/CreateTeamAction').middleware('auth').rateLimit(10, 'minute')
+route.patch('/api/teams/{id}', 'Actions/Teams/UpdateTeamAction').middleware('auth').rateLimit(20, 'minute')
+route.delete('/api/teams/{id}', 'Actions/Teams/DeleteTeamAction').middleware('auth').rateLimit(5, 'minute')
+
+// The workspace switcher: pins the current team after a membership check, so
+// pages, `team`-guarded routes and team-scoped actions all follow it.
+route.post('/api/teams/{id}/switch', 'Actions/Teams/SwitchTeamAction').middleware('auth').rateLimit(30, 'minute')
+// Leaving a team, and handing it to another member (owner only, after a
+// password confirmation). Neither lets the team end up without an owner.
+route.post('/api/teams/{id}/leave', 'Actions/Teams/LeaveTeamAction').middleware('auth').rateLimit(10, 'minute')
+route.post('/api/teams/{id}/transfer-ownership', 'Actions/Teams/TransferTeamOwnershipAction').middleware('auth').rateLimit(5, 'minute')
+// A team's own people, managed by its owners and admins
+// (`config.auth.teams.managers`): the members and pending invitations, inviting
+// by email, resending or revoking an invitation, changing a member's role and
+// removing a member. Each action checks that the requester manages the team in
+// `{id}`; nobody grants or takes `owner` here, which only a transfer does. The
+// TeamMember, TeamInvitation and Team model APIs are read-only for this reason.
+route.get('/api/teams/{id}/people', 'Actions/Teams/TeamPeopleAction').middleware('auth').rateLimit(60, 'minute')
+route.post('/api/teams/{id}/invitations', 'Actions/Teams/InviteTeamMemberAction').middleware('auth').rateLimit(20, 'minute')
+route.post('/api/teams/{id}/invitations/{invitationId}/resend', 'Actions/Teams/ResendTeamInvitationAction').middleware('auth').rateLimit(10, 'minute')
+route.delete('/api/teams/{id}/invitations/{invitationId}', 'Actions/Teams/RevokeTeamInvitationAction').middleware('auth').rateLimit(30, 'minute')
+route.patch('/api/teams/{id}/members/{memberId}', 'Actions/Teams/UpdateTeamMemberAction').middleware('auth').rateLimit(30, 'minute')
+route.delete('/api/teams/{id}/members/{memberId}', 'Actions/Teams/RemoveTeamMemberAction').middleware('auth').rateLimit(30, 'minute')
 
 // An external reviewer files feedback through a revocable link, without an
 // account: the only unauthenticated write the dashboard has. Outside every
@@ -122,11 +151,6 @@ route.health()
 // Apps that intentionally want either route in production can
 // re-register the path in `routes/api.ts` — user routes load first,
 // so their copy wins.
-// Same rule as dashboard-api.ts: a deployment is local when its URL says so.
-// The environment name alone sent these two to production in any app whose
-// `.env` still carried the `APP_ENV=development` that `.env.example` ships.
-const IS_LOCAL_ENV = isLocalDeployment()
-
 if (IS_LOCAL_ENV) {
   route.get('/install', 'Actions/InstallAction')
   route.get('/test-error', 'Actions/TestErrorAction')
@@ -161,10 +185,10 @@ route.get('/robots.txt', 'Actions/RobotsAction')
 // framework routes, so the unauthenticated copy wins.
 // Prefixed so `access` can name it; `/ai/ask` and `/ai/summary` as before.
 route.group({ prefix: '/ai', middleware: guarded('/ai') }, () => {
-  route.post('/ask', 'Actions/AI/AskAction')
-  route.post('/summary', 'Actions/AI/SummaryAction')
+  route.post('/ask', 'Actions/AI/AskAction').rateLimit(20, 'minute')
+  route.post('/summary', 'Actions/AI/SummaryAction').rateLimit(20, 'minute')
   // Ghost-text completions for editors: `{ before, after?, kind?, context? }` -> `{ completion }`.
-  route.post('/complete', 'Actions/AI/CompleteAction')
+  route.post('/complete', 'Actions/AI/CompleteAction').rateLimit(60, 'minute')
 })
 
 // ============================================================================
@@ -176,22 +200,24 @@ route.group({ prefix: '/ai', middleware: guarded('/ai') }, () => {
 // Always auth-gated.
 // ============================================================================
 
-route.group({ prefix: '/voide', middleware: guarded('/voide') }, () => {
-  route.get('/state', 'Actions/Buddy/BuddyStateAction')
-  route.post('/repo', 'Actions/Buddy/BuddyRepoOpenAction')
-  route.post('/repo/validate', 'Actions/Buddy/BuddyRepoValidateAction')
-  route.post('/process', 'Actions/Buddy/BuddyProcessAction')
-  route.post('/process/stream', 'Actions/Buddy/BuddyProcessStreamAction')
-  route.post('/commit', 'Actions/Buddy/BuddyCommitAction')
-  route.post('/push', 'Actions/Buddy/BuddyPushAction')
-  route.post('/cancel', 'Actions/Buddy/BuddyCancelAction')
-  route.post('/browse', 'Actions/Buddy/BuddyBrowseAction')
-  route.post('/title', 'Actions/Buddy/BuddyTitleAction')
-  route.get('/settings', 'Actions/Buddy/BuddySettingsAction')
-  route.post('/settings', 'Actions/Buddy/BuddySettingsUpdateAction')
-  route.post('/github/connect', 'Actions/Buddy/BuddyGitHubConnectAction')
-  route.post('/github/disconnect', 'Actions/Buddy/BuddyGitHubDisconnectAction')
-})
+if (IS_LOCAL_ENV) {
+  route.group({ prefix: '/voide', middleware: guarded('/voide') }, () => {
+    route.get('/state', 'Actions/Buddy/BuddyStateAction')
+    route.post('/repo', 'Actions/Buddy/BuddyRepoOpenAction')
+    route.post('/repo/validate', 'Actions/Buddy/BuddyRepoValidateAction')
+    route.post('/process', 'Actions/Buddy/BuddyProcessAction')
+    route.post('/process/stream', 'Actions/Buddy/BuddyProcessStreamAction')
+    route.post('/commit', 'Actions/Buddy/BuddyCommitAction')
+    route.post('/push', 'Actions/Buddy/BuddyPushAction')
+    route.post('/cancel', 'Actions/Buddy/BuddyCancelAction')
+    route.post('/browse', 'Actions/Buddy/BuddyBrowseAction')
+    route.post('/title', 'Actions/Buddy/BuddyTitleAction')
+    route.get('/settings', 'Actions/Buddy/BuddySettingsAction')
+    route.post('/settings', 'Actions/Buddy/BuddySettingsUpdateAction')
+    route.post('/github/connect', 'Actions/Buddy/BuddyGitHubConnectAction')
+    route.post('/github/disconnect', 'Actions/Buddy/BuddyGitHubDisconnectAction')
+  })
+}
 
 // ============================================================================
 // Dashboard
@@ -225,28 +251,33 @@ route.group({ prefix: '/dashboard', middleware: guarded('/dashboard') }, () => {
 // action must STILL scope to the authenticated user (derive the customer from
 // `await request.user()`, never trust the `{id}` path param) to prevent an
 // authenticated user from reaching another user's billing.
-route.group({ prefix: '/payments', middleware: guarded('/payments') }, () => {
-  route.get('/fetch-customer/{id}', 'Actions/Payment/FetchPaymentCustomerAction')
-  route.get('/fetch-transaction-history/{id}', 'Actions/Payment/FetchTransactionHistoryAction')
-  route.get('/fetch-user-subscriptions/{id}', 'Actions/Payment/FetchUserSubscriptionsAction')
-  route.get('/fetch-active-subscription/{id}', 'Actions/Payment/FetchActiveSubscriptionAction')
-  route.get('/default-payment-method/{id}', 'Actions/Payment/FetchDefaultPaymentMethodAction')
-  route.get('/payment-methods/{id}', 'Actions/Payment/FetchPaymentMethodsAction')
-  route.get('/create-setup-intent/{id}', 'Actions/Payment/CreateSetupIntentAction')
-  route.delete('/delete-payment-method/{id}', 'Actions/Payment/DeleteDefaultPaymentAction')
-  route.put('/update-default-payment-method/{id}', 'Actions/Payment/UpdateDefaultPaymentMethodAction')
-  route.post('/set-default-payment-method/{id}', 'Actions/Payment/SetDefaultPaymentAction')
-  route.post('/user-default-payment-method/{id}', 'Actions/Payment/SetUserDefaultPaymentAction')
-  route.post('/payment-method/{id}', 'Actions/Payment/StorePaymentMethodAction')
-  route.post('/create-payment-intent/{id}', 'Actions/Payment/CreatePaymentIntentAction')
-  route.post('/create-subscription/{id}', 'Actions/Payment/CreateSubscriptionAction')
-  route.post('/update-subscription/{id}', 'Actions/Payment/UpdateSubscriptionAction')
-  route.post('/cancel-subscription/{id}', 'Actions/Payment/CancelSubscriptionAction')
-  route.post('/create-invoice-subscription/{id}', 'Actions/Payment/CreateInvoiceSubscription')
-  route.patch('/update-customer/{id}', 'Actions/Payment/UpdateCustomerAction')
-  route.post('/checkout/{id}', 'Actions/Payment/CreateCheckoutAction')
-  route.get('/fetch-product/{id}', 'Actions/Payment/FetchProductAction')
-  route.post('/store-transaction/{id}', 'Actions/Payment/StoreTransactionAction')
+route.group({ prefix: '/payments', middleware: guarded('/payments', undefined, { defaultRoles: [] }) }, () => {
+  route.get('/fetch-customer/{id}', 'Actions/Payment/FetchPaymentCustomerAction').rateLimit(30, 'minute')
+  route.get('/fetch-transaction-history/{id}', 'Actions/Payment/FetchTransactionHistoryAction').rateLimit(30, 'minute')
+  route.get('/fetch-user-subscriptions/{id}', 'Actions/Payment/FetchUserSubscriptionsAction').rateLimit(30, 'minute')
+  route.get('/fetch-active-subscription/{id}', 'Actions/Payment/FetchActiveSubscriptionAction').rateLimit(30, 'minute')
+  route.get('/default-payment-method/{id}', 'Actions/Payment/FetchDefaultPaymentMethodAction').rateLimit(30, 'minute')
+  route.get('/payment-methods/{id}', 'Actions/Payment/FetchPaymentMethodsAction').rateLimit(30, 'minute')
+  route.post('/create-setup-intent/{id}', 'Actions/Payment/CreateSetupIntentAction').rateLimit(15, 'minute')
+  route.delete('/delete-payment-method/{id}', 'Actions/Payment/DeleteDefaultPaymentAction').rateLimit(15, 'minute')
+  route.put('/update-default-payment-method/{id}', 'Actions/Payment/UpdateDefaultPaymentMethodAction').rateLimit(15, 'minute')
+  route.post('/set-default-payment-method/{id}', 'Actions/Payment/SetDefaultPaymentAction').rateLimit(15, 'minute')
+  route.post('/user-default-payment-method/{id}', 'Actions/Payment/SetUserDefaultPaymentAction').rateLimit(15, 'minute')
+  route.post('/payment-method/{id}', 'Actions/Payment/StorePaymentMethodAction').rateLimit(15, 'minute')
+  route.post('/create-payment-intent/{id}', 'Actions/Payment/CreatePaymentIntentAction').rateLimit(15, 'minute')
+  route.post('/create-subscription/{id}', 'Actions/Payment/CreateSubscriptionAction').rateLimit(10, 'minute')
+  route.post('/update-subscription/{id}', 'Actions/Payment/UpdateSubscriptionAction').rateLimit(10, 'minute')
+  route.post('/cancel-subscription/{id}', 'Actions/Payment/CancelSubscriptionAction').rateLimit(10, 'minute')
+  route.patch('/update-customer/{id}', 'Actions/Payment/UpdateCustomerAction').rateLimit(15, 'minute')
+  route.post('/checkout/{id}', 'Actions/Payment/CreateCheckoutAction').rateLimit(15, 'minute')
+  route.get('/fetch-product/{id}', 'Actions/Payment/FetchProductAction').rateLimit(60, 'minute')
+  route.post('/store-transaction/{id}', 'Actions/Payment/StoreTransactionAction').rateLimit(15, 'minute')
+})
+
+// Net-30 invoiced subscriptions extend credit before payment settles — require
+// an explicit admin or billing role rather than exposing to every signed-in user.
+route.group({ prefix: '/payments', middleware: guarded('/payments', undefined, { defaultRoles: ['admin', 'billing_admin'] }) }, () => {
+  route.post('/create-invoice-subscription/{id}', 'Actions/Payment/CreateInvoiceSubscription').rateLimit(10, 'minute')
 })
 
 // ============================================================================
@@ -274,9 +305,9 @@ route.group({ prefix: '/api/queries', middleware: guarded('/api/queries') }, () 
   route.get('/stats', 'Controllers/QueryController@getStats')
   route.get('/recent', 'Controllers/QueryController@getRecentQueries')
   route.get('/slow', 'Controllers/QueryController@getSlowQueries')
-  route.get('/:id', 'Controllers/QueryController@getQuery')
   route.get('/timeline', 'Controllers/QueryController@getQueryTimeline')
   route.get('/frequent', 'Controllers/QueryController@getFrequentQueries')
+  route.get('/{id}', 'Controllers/QueryController@getQuery')
   route.post('/prune', 'Controllers/QueryController@pruneQueryLogs')
 })
 
@@ -284,17 +315,22 @@ route.group({ prefix: '/api/queries', middleware: guarded('/api/queries') }, () 
 // Monitoring / Error Tracking
 // ============================================================================
 
-route.group({ prefix: '/api/monitoring', middleware: guarded('/api/monitoring') }, () => {
-  route.get('/errors', 'Actions/Monitoring/ErrorIndexAction')
-  route.get('/errors/stats', 'Actions/Monitoring/ErrorStatsAction')
-  route.get('/errors/timeline', 'Actions/Monitoring/ErrorTimelineAction')
-  route.get('/errors/group', 'Actions/Monitoring/ErrorGroupAction')
-  route.get('/errors/{id}', 'Actions/Monitoring/ErrorShowAction')
-  route.patch('/errors/resolve', 'Actions/Monitoring/ErrorResolveAction')
-  route.patch('/errors/ignore', 'Actions/Monitoring/ErrorIgnoreAction')
-  route.patch('/errors/unresolve', 'Actions/Monitoring/ErrorUnresolveAction')
-  route.delete('/errors', 'Actions/Monitoring/ErrorDestroyAction')
-})
+const hasErrorModel = listModelSources()?.some(model => model.name === 'Error')
+if (hasErrorModel || config.dashboard?.providers?.errors?.driver === 'hq') {
+  route.group({ prefix: '/api/monitoring', middleware: guarded('/api/monitoring') }, () => {
+    route.get('/errors', 'Actions/Monitoring/ErrorIndexAction')
+    route.get('/errors/stats', 'Actions/Monitoring/ErrorStatsAction')
+    route.get('/errors/timeline', 'Actions/Monitoring/ErrorTimelineAction')
+    route.get('/errors/group', 'Actions/Monitoring/ErrorGroupAction')
+    route.get('/errors/{id}', 'Actions/Monitoring/ErrorShowAction')
+    if (hasErrorModel) {
+      route.patch('/errors/resolve', 'Actions/Monitoring/ErrorResolveAction')
+      route.patch('/errors/ignore', 'Actions/Monitoring/ErrorIgnoreAction')
+      route.patch('/errors/unresolve', 'Actions/Monitoring/ErrorUnresolveAction')
+      route.delete('/errors', 'Actions/Monitoring/ErrorDestroyAction')
+    }
+  })
+}
 
 // ============================================================================
 // CMS (admin surface, auth-gated)
@@ -386,7 +422,10 @@ if (feature('commerce')) {
     route.delete('/products/units/{id}', 'Actions/Commerce/Product/ProductUnitDestroyAction')
 
     route.get('/product-categories', 'Actions/Commerce/Product/ProductCategoryIndexAction')
+    route.get('/product-categories/{id}', 'Actions/Commerce/Product/ProductCategoryShowAction')
     route.post('/product-categories', 'Actions/Commerce/Product/ProductCategoryStoreAction')
+    route.patch('/product-categories/{id}', 'Actions/Commerce/Product/ProductCategoryUpdateAction')
+    route.delete('/product-categories/{id}', 'Actions/Commerce/Product/ProductCategoryDestroyAction')
 
     // Manufacturers — frontend composable hits `/commerce/product-manufacturers`,
     // so the resource name is namespaced to disambiguate from any future
@@ -568,7 +607,21 @@ route.group({ prefix: '/jobs', middleware: guarded('/jobs') }, () => {
 route.group({ prefix: '/queue', middleware: guarded('/queue') }, () => {
   route.get('/stats', 'Actions/Dashboard/Queue/QueueStatsAction')
   route.get('/workers', 'Actions/Dashboard/Queue/QueueWorkersAction')
+  route.get('/metrics', 'Actions/Dashboard/Queue/QueueMetricsAction')
   route.post('/retry-failed', 'Actions/Dashboard/Queue/QueueRetryFailedAction')
+  route.post('/pause', 'Actions/Dashboard/Queue/QueuePauseAction')
+  route.post('/resume', 'Actions/Dashboard/Queue/QueueResumeAction')
+  route.delete('/failed/{id}', 'Actions/Dashboard/Queue/QueueForgetFailedAction')
+  route.delete('/failed', 'Actions/Dashboard/Queue/QueueFlushFailedAction')
+  route.get('/dlq', 'Actions/Dashboard/Queue/QueueDlqIndexAction')
+  route.post('/dlq/{id}/retry', 'Actions/Dashboard/Queue/QueueDlqRetryAction')
+  route.delete('/dlq', 'Actions/Dashboard/Queue/QueueDlqPurgeAction')
+  route.get('/quarantine', 'Actions/Dashboard/Queue/QueueQuarantineAction')
+  route.post('/quarantine', 'Actions/Dashboard/Queue/QueueQuarantineAction')
+  route.delete('/quarantine/{jobName}', 'Actions/Dashboard/Queue/QueueQuarantineAction')
+  route.get('/batches', 'Actions/Dashboard/Queue/BatchIndexAction')
+  route.get('/batches/{id}', 'Actions/Dashboard/Queue/BatchShowAction')
+  route.post('/batches/{id}/cancel', 'Actions/Dashboard/Queue/BatchCancelAction')
 })
 
 // ============================================================================
@@ -615,7 +668,7 @@ route.group({ prefix: '/infrastructure', middleware: guarded('/infrastructure') 
   route.get('/cloud', 'Actions/Dashboard/Cloud/CloudIndexAction')
 })
 
-route.get('/api/serverless', 'Actions/Dashboard/Cloud/ServerlessIndexAction').middleware('auth')
+route.get('/api/serverless', 'Actions/Dashboard/Cloud/ServerlessIndexAction').middleware(guarded('/infrastructure'))
 
 // ============================================================================
 // Dashboard Views — Commerce
@@ -656,11 +709,13 @@ if (feature('cms')) {
 // Marketing
 // ============================================================================
 
-route.group({ prefix: '/api/marketing', middleware: guarded('/api/marketing') }, () => {
-  route.get('/campaigns', 'Actions/Dashboard/Marketing/CampaignIndexAction')
-  route.get('/lists', 'Actions/Dashboard/Marketing/ListIndexAction')
-  route.get('/social-posts', 'Actions/Dashboard/Marketing/SocialPostIndexAction')
-})
+if (feature('marketing')) {
+  route.group({ prefix: '/api/marketing', middleware: guarded('/api/marketing') }, () => {
+    route.get('/campaigns', 'Actions/Dashboard/Marketing/CampaignIndexAction')
+    route.get('/lists', 'Actions/Dashboard/Marketing/ListIndexAction')
+    route.get('/social-posts', 'Actions/Dashboard/Marketing/SocialPostIndexAction')
+  })
+}
 
 // ============================================================================
 // Notifications
@@ -701,10 +756,10 @@ route.group({ prefix: '/deployments', middleware: guarded('/deployments') }, () 
   route.get('/count', 'Actions/Dashboard/Deployments/GetDeploymentCount')
   route.get('/recent', 'Actions/Dashboard/Deployments/GetRecentDeployments')
   route.get('/avg-time', 'Actions/Dashboard/Deployments/GetAverageDeploymentTime')
-  route.post('/', 'Actions/Dashboard/Deployments/CreateDeployment')
-  route.post('/preview', 'Actions/Dashboard/Deployments/PreviewDeployment')
+  route.post('/', 'Actions/Dashboard/Deployments/CreateDeployment').rateLimit(10, 'minute')
+  route.post('/preview', 'Actions/Dashboard/Deployments/PreviewDeployment').rateLimit(15, 'minute')
   route.get('/script', 'Actions/Dashboard/Deployments/GetDeployScript')
-  route.put('/script', 'Actions/Dashboard/Deployments/UpdateDeployScript')
+  route.put('/script', 'Actions/Dashboard/Deployments/UpdateDeployScript').rateLimit(15, 'minute')
   route.get('/terminal', 'Actions/Dashboard/Deployments/GetDeploymentLiveTerminalOutput')
 })
 

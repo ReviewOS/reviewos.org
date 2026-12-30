@@ -1,7 +1,8 @@
+@import('../UI/Button', '../UI/Select')
 <script client>
 import type { PrintLogBreakdown } from '../../../../app/Actions/Dashboard/Commerce/commerce-print-log-list'
 import type { PrintLogRecord, PrintLogSummary } from '../../../../app/Actions/Dashboard/Commerce/print-log-records'
-import { dashboardApi } from '../../../../functions/dashboard-api'
+import { dashboardApi, dashboardDownload } from '../../../../functions/dashboard-api'
 import { pushToast } from '../../../../functions/toasts'
 
 interface PrintLogsResponse {
@@ -85,9 +86,28 @@ function filterParams(): URLSearchParams {
   return params
 }
 
+const exporting = state(false)
+
 /** Every matching log as CSV, built by the server, not just the page shown. */
 function exportHref(): string {
   return `/api/dashboard/commerce/print-logs/export?${filterParams()}`
+}
+
+async function exportFiltered(): Promise<void> {
+  if (exporting())
+    return
+  exporting.set(true)
+  try {
+    await dashboardDownload(exportHref(), `print-logs-${new Date().toISOString().slice(0, 10)}.csv`)
+  }
+  catch (error) {
+    pushToast('error', 'Could not export print logs', {
+      detail: error instanceof Error ? error.message : String(error),
+    })
+  }
+  finally {
+    exporting.set(false)
+  }
 }
 
 function reloadFilters(): void {
@@ -154,11 +174,11 @@ function closeDelete(): void {
 
 async function confirmDelete(): Promise<void> {
   const record = deleteRecord()
-  if (!record)
+  if (!record || deleting())
     return
   deleting.set(true)
   try {
-    await dashboardApi(`/api/dashboard/commerce/print-logs/${record.id}`, { method: 'DELETE' })
+    await dashboardApi(`/api/dashboard/commerce/print-logs/${encodeURIComponent(String(record.id))}`, { method: 'DELETE' })
     deleteRecord.set(null)
     detailsRecord.set(null)
     pushToast('success', 'Print log deleted', { detail: record.document || `Print log #${record.id}` })
@@ -190,14 +210,14 @@ onMount(() => {
 </script>
 
 <div class="flex flex-col gap-6">
-  <PageHeader title="Print logs" description="Inspect native Receipt records from configured print devices.">
+  <PageHeader title="Print logs" description="Everything your printers have printed.">
   <div class="flex flex-wrap gap-2">
-    <Button variant="secondary" :loading="loading()" @click="loadPrintLogs"><span :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>Refresh</Button>
-    <Button tag="a" :href="exportHref()" download><span class="h-4 w-4 i-hugeicons-download-04"></span>Export filtered</Button>
+    <Button variant="secondary" :loading="loading()" @click="loadPrintLogs"><span aria-hidden="true" :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>Refresh</Button>
+    <Button :loading="exporting()" @click="exportFiltered()"><span :if="!exporting()" aria-hidden="true" class="h-4 w-4 i-hugeicons-download-04"></span>Export filtered</Button>
   </div>
   </PageHeader>
 
-  <div :if="loadError()" class="p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ loadError() }}</div>
+  <ErrorBanner :message="loadError()" :loading="loading()" @retry="loadPrintLogs" />
 
   <MetricCards label="Print log metrics" columns="grid-cols-2 lg:grid-cols-4" :items="metricCards()" />
 
@@ -215,9 +235,9 @@ onMount(() => {
     <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <p class="text-gray-500 text-sm dark:text-neutral-400">{{ total() }} matching print logs</p>
       <div class="flex gap-2 items-center">
-        <Button variant="secondary" size="sm" :disabled="page() <= 1" @click="previousPage()">Previous</Button>
+        <Button variant="secondary" size="sm" :disabled="loading() || page() <= 1" @click="previousPage()">Previous</Button>
         <span class="text-gray-500 text-sm dark:text-neutral-400">Page {{ page() }} of {{ pageCount() }}</span>
-        <Button variant="secondary" size="sm" :disabled="page() >= pageCount()" @click="nextPage()">Next</Button>
+        <Button variant="secondary" size="sm" :disabled="loading() || page() >= pageCount()" @click="nextPage()">Next</Button>
       </div>
     </div>
 

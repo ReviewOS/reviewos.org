@@ -14,8 +14,12 @@
  * `when` narrows an action to the records it makes sense for, and is checked
  * here both times: to decide which rows are sent a button, and again before
  * the action runs, so a hidden button is never the only thing in the way.
+ * A field maps to the values a record must hold, or to `{ not: ... }`, the
+ * values it must not: "Enable account" is for a user whose `disabledAt` is
+ * `{ not: null }`.
  */
 import type { ResponseStatus } from '@stacksjs/bun-router'
+import type { DashboardModelLike } from './model-types'
 import { response } from '@stacksjs/router'
 import { safeGet } from '../../../../resources/functions/dashboard/data'
 import { type FieldAsking, MODEL_FIELD_INPUTS, readFieldAsking } from './model-fields'
@@ -55,7 +59,8 @@ export interface ModelCustomAction {
 export interface ModelActionDefinition extends ModelCustomAction {
   /** The handler string a route would take: `Actions/Orders/ShipOrderAction`. */
   handler: string
-  when: Array<{ column: string, values: ModelActionValue[] }>
+  /** Each column with the values it must hold, or with `not`, the values it must not. */
+  when: Array<{ column: string, values: ModelActionValue[], not?: true }>
   /** How the model says the action's input is asked for, by the input's name. */
   asking: Record<string, FieldAsking>
 }
@@ -165,9 +170,10 @@ function isValue(value: unknown): value is ModelActionValue {
 }
 
 /**
- * Read a `when`: each column with the values it may hold. Null when it cannot
- * be read, which is not the same as no condition: an action whose condition
- * is unreadable is left out, never offered for every record.
+ * Read a `when`: each column with the values it may hold, or with `{ not }`,
+ * the values it may not. Null when it cannot be read, which is not the same
+ * as no condition: an action whose condition is unreadable is left out,
+ * never offered for every record.
  */
 function conditions(when: unknown): ModelActionDefinition['when'] | null {
   if (when === undefined || when === null)
@@ -176,10 +182,17 @@ function conditions(when: unknown): ModelActionDefinition['when'] | null {
     return null
   const parsed: ModelActionDefinition['when'] = []
   for (const [name, wanted] of Object.entries(when as Record<string, unknown>)) {
-    const values = Array.isArray(wanted) ? wanted : [wanted]
+    const negated = wanted !== null && typeof wanted === 'object' && !Array.isArray(wanted)
+    // `{ not: ... }` and nothing else: an object with any other key is a
+    // rule this does not know, and guessing at it could offer the action to
+    // the very records it was meant to leave out.
+    if (negated && Object.keys(wanted).join() !== 'not')
+      return null
+    const listed = negated ? (wanted as { not: unknown }).not : wanted
+    const values = Array.isArray(listed) ? listed : [listed]
     if (!/^[A-Z_]\w*$/i.test(name) || values.length === 0 || !values.every(isValue))
       return null
-    parsed.push({ column: column(name), values })
+    parsed.push(negated ? { column: column(name), values, not: true } : { column: column(name), values })
   }
   return parsed
 }
@@ -189,7 +202,7 @@ function conditions(when: unknown): ModelActionDefinition['when'] | null {
  * badly. A declaration that cannot be read is left out and said so, in words
  * that name it: a button that could only fail is worse than no button.
  */
-export function modelActionDefinitions(Model: any): { actions: ModelActionDefinition[], problems: string[] } {
+export function modelActionDefinitions(Model: DashboardModelLike | null | undefined): { actions: ModelActionDefinition[], problems: string[] } {
   const declared = Model?.dashboard?.actions
   if (declared === undefined || declared === null)
     return { actions: [], problems: [] }
@@ -216,7 +229,7 @@ export function modelActionDefinitions(Model: any): { actions: ModelActionDefini
     }
     const when = conditions(entry.when)
     if (!when) {
-      problems.push(`${called} has a \`when\` that cannot be read: it maps a field to the value, or list of values, a record must hold`)
+      problems.push(`${called} has a \`when\` that cannot be read: it maps a field to the value, or list of values, a record must hold, or to { not: ... } with the ones it must not`)
       continue
     }
     // How the action's input is asked for, in the words `dashboard.fields` uses.
@@ -264,9 +277,16 @@ function holds(stored: unknown, wanted: ModelActionValue): boolean {
   return stored !== null && stored !== undefined && String(stored) === String(wanted)
 }
 
-/** Whether a record is one the action is for: every `when` column holds one of its values. */
+/**
+ * Whether a record is one the action is for: every `when` column holds one
+ * of its values, or for a `not`, none of them.
+ */
 export function modelActionApplies(action: ModelActionDefinition, row: unknown): boolean {
-  return action.when.every(condition => condition.values.some(wanted => holds(safeGet(row, condition.column, null), wanted)))
+  return action.when.every((condition) => {
+    const stored = safeGet(row, condition.column, null)
+    const held = condition.values.some(wanted => holds(stored, wanted))
+    return condition.not ? !held : held
+  })
 }
 
 /** What the page is told: the button, without the file it runs or the rule that narrows it. */
@@ -306,7 +326,7 @@ async function resolveWithRouter(handler: string): Promise<{ validations?: unkno
  * action would otherwise be a button every operator can press and nobody can
  * use, found the first time someone needed it.
  */
-export async function modelActions(Model: any, modelName: string, resolve: ResolveHandler = resolveWithRouter): Promise<ModelActionDefinition[]> {
+export async function modelActions(Model: DashboardModelLike | null | undefined, modelName: string, resolve: ResolveHandler = resolveWithRouter): Promise<ModelActionDefinition[]> {
   const { actions, problems } = modelActionDefinitions(Model)
   const offered: ModelActionDefinition[] = []
   for (const action of actions) {

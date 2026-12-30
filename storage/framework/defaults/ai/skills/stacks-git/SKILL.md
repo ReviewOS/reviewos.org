@@ -1,6 +1,6 @@
 ---
 name: stacks-git
-description: Use when working with git in a Stacks application - commit conventions, git hooks, changelog generation, commit scopes and types, GitHub API types, or resolving an in-progress merge or rebase conflict. Covers @stacksjs/git, config/git.ts, config/commit.ts, and the git hooks system.
+description: Use for git conventions, hooks, changelogs, commit types, GitHub API, conflicts. Covers config/git.ts.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -33,52 +33,48 @@ interface GitOptions {
 }
 ```
 
-### Hooks
-```typescript
-hooks: {
-  'pre-commit': 'lint-staged'
-}
+### Commit types and scopes
+
+Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`,
+`chore`, `revert`. Scopes are listed in `config/git.ts`; a scope is optional and
+a custom one is allowed. `config/commit.ts` (cz-git) feeds the interactive
+`buddy commit` prompt.
+
+## What the hooks reject
+
+`pre-commit` lints staged files. `commit-msg` runs gitlint and refuses a message
+whose **header is over 72 characters**, whose **body has a line over 100**, or
+that has trailing whitespace. (`maxHeaderLength: Infinity` in `config/commit.ts`
+only governs the prompt.) A refused commit leaves everything staged: fix the
+message and commit again, never `--no-verify`.
+
+Write the message to a file so wrapping survives the shell:
+
+```bash
+git commit -F message.txt -- path/one path/two   # commits only these paths
 ```
 
-### Commit Types
+Name the paths when another agent or a person may be working in the same
+checkout. `git add -A` sweeps their edits into your commit. For anything longer
+than one edit, take a worktree: `git worktree add ../app-fix -b fix/x origin/main`,
+then `bun install --frozen-lockfile` in it. Until then imports fail with `Cannot
+find package` or `preload not found`, which says nothing about your change.
 
-| Value | Emoji | Description |
-|-------|-------|-------------|
-| feat | ✨ | A new feature |
-| fix | 🐛 | A bug fix |
-| docs | 📝 | Documentation only changes |
-| style | 💄 | Changes that don't affect meaning |
-| refactor | ♻️ | Code change without fix or feature |
-| perf | ⚡️ | Performance improvement |
-| test | ✅ | Adding/adjusting tests |
-| build | 📦️ | Build system or dependencies |
-| ci | 🎡 | CI configuration changes |
-| chore | 🔨 | Other changes not affecting src/test |
-| revert | ⏪️ | Reverts previous commit |
+A push refused as non-fast-forward means main moved: `git fetch origin && git
+rebase origin/main`, rerun the checks your change touches, push again. Never
+force-push.
 
-### Commit Scopes
+## Watching GitHub Actions without hitting the rate limit
 
-`ci`, `deps`, `dx`, `release`, `docs`, `test`, `core`, `actions`, `arrays`, `auth`, `build`, `cache`, `cli`, `cloud`, `collections`, `config`, `database`, `datetime`, `errors`, `git`, `lint`, `modules`, `notifications`, `objects`, `path`, `realtime`, `router`, `buddy`, `security`, `server`, `storage`, `strings`, `tests`, `types`, `ui`, `utils`
+The API allows 5,000 requests an hour for the whole account, shared by every
+agent on it. A tight `gh run view` loop spends that quickly, and then every `gh`
+call fails for the rest of the hour.
 
-## Commit Configuration (config/commit.ts)
-
-Based on `cz-git` UserConfig:
-
-```typescript
-{
-  rules: { 'scope-enum': [2, 'always', [...scopes]] },
-  prompt: {
-    useEmoji: false,
-    allowCustomScopes: true,
-    allowEmptyScopes: true,
-    allowBreakingChanges: ['feat', 'fix'],
-    breaklineNumber: 100,
-    breaklineChar: '|',
-    issuePrefixs: [{ value: 'closed', name: 'closed: ISSUES has been processed' }],
-    maxHeaderLength: Infinity,
-    maxSubjectLength: Infinity,
-  }
-}
+```bash
+gh run list --commit "$(git rev-parse HEAD)" --json databaseId,name,status,conclusion
+gh run watch <id> --exit-status --interval 60    # one blocking call, not a loop
+gh run view <id> --log-failed | tail -80         # only once it has failed
+gh api rate_limit --jq .resources.core           # free, and says when it resets
 ```
 
 ## Git Utilities
@@ -133,48 +129,14 @@ buddy changelog --dry-run       # Preview without writing
 buddy changelog -p [project]
 ```
 
-## GitHub API Types
+`config/changelog.ts` links authors to their GitHub profile: `authors: [{ name:
+'Jane Doe', github: 'janedoe', aliases: ['jane'] }]` prints one linked name for
+several, and `github: { resolveAuthors: true }` looks up everyone else.
 
-### GitHubCommit
-```typescript
-interface GitHubCommit {
-  sha: string
-  commit: {
-    author: { name: string, email: string, date: string }
-    committer: { name: string, email: string, date: string }
-    message: string
-    verification: { verified: boolean, reason: string }
-  }
-  url: string, html_url: string
-  author: { login: string, id: number, avatar_url: string }
-}
-```
+## GitHub API types
 
-### WorkflowRun
-```typescript
-interface WorkflowRun {
-  id: number, name: string, head_branch: string, head_sha: string
-  run_number: number, event: string, status: string, conclusion: string
-  workflow_id: number, created_at: string, updated_at: string
-  actor: { login: string, id: number }
-  run_attempt: number, run_started_at: string
-  jobs_url: string, logs_url: string, artifacts_url: string
-  head_commit: { id: string, message: string, timestamp: string }
-}
-```
-
-## Package Dependencies
-
-```json
-{
-  "name": "@stacksjs/git",
-  "devDependencies": {
-    "@stacksjs/gitlint": "^0.1.5",
-    "@stacksjs/gitit": "^0.2.5",
-    "bun-git-hooks": "^0.3.1"
-  }
-}
-```
+`GitHubCommit` and `WorkflowRun` (REST field names) are declared in
+`storage/framework/types/git.ts`.
 
 ## Resolving a merge or rebase conflict
 
@@ -208,19 +170,23 @@ Credit: adapted from Matt Pocock's `resolving-merge-conflicts` skill (MIT),
 
 ### Setting up pre-commit checks
 
-The current Matt Pocock `setup-pre-commit` workflow maps to Stacks' existing
+The retired Matt Pocock `setup-pre-commit` workflow maps to Stacks' existing
 hooks, rather than adding Husky, lint-staged, or Prettier. Inspect `package.json`,
 the installed `better-dx` tooling, `config/git.ts`, and CI. Keep staged formatting
 on pickier and run the repository's actual typecheck and test commands at the
 appropriate gate. Preserve existing hook actions. Prove a deliberate temporary
 violation fails, restore it, and prove the valid state passes. Do not create a
 commit merely to exercise a hook. See [NOTICE.md](NOTICE.md) and
-[the Stacks adaptation rules](../stacks-flow/ENGINEERING.md).
+the Stacks adaptation rules in `stacks-flow` (`ENGINEERING.md`).
 - **`@stacksjs/git` is mostly re-exports** - actual functionality in `@stacksjs/gitlint`, `@stacksjs/gitit`, `bun-git-hooks`
 - **Pre-commit runs lint-staged** - the only default hook
 - **Emoji disabled by default** - `useEmoji: false` but emoji mappings exist for each type
 - **`buddy commit` runs `npm run commit`** - delegates to commitizen/cz-git flow
 - **Scopes dynamically extended** - component and function names merged into scopes at runtime
 - **Breaking changes only for feat/fix** - `allowBreakingChanges: ['feat', 'fix']`
-- **No max header length** - `maxHeaderLength: Infinity`
+- **No max header length in cz-git, but gitlint enforces <= 72 chars on commit headers** - keep conventional commit titles concise (`type(scope): summary`, single scope without commas).
+- **Never run bare `git stash` / `git stash pop` in a shared checkout** - popping when nothing was stashed applies another session's old stash onto your tree. Use `git pull --rebase --autostash` or an isolated git worktree (`git worktree add`).
+- **Never squash with `git reset --soft origin/main`** unless `HEAD`'s parent is `origin/main` (otherwise it silently reverts commits already on `main`).
+- **Stage explicit paths in shared checkouts** - inspect `git diff` per file before staging so another live session's in-flight edits are never swept into your commit.
 - **Git hooks config re-exports** - `git-hooks.config.ts` just re-exports from `config/git.ts`
+- **GitHub REST API client** - use `stacks-github` (`@stacksjs/github`) for org CI dashboards, workflow failure alerts, runner pressure detection, and programmatic multi-file PRs

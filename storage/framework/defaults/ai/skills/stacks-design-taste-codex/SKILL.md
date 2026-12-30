@@ -1,6 +1,7 @@
 ---
 name: stacks-design-taste-codex
-description: Use when you need the stricter, Codex-oriented variant of stacks-design-taste for premium / anti-slop Stacks frontend work - award-level landing pages, portfolios, heroes, and marketing sections that demand high layout variance, deterministic scroll-driven motion, strict AIDA structure, wide editorial typography, and gapless bento grids. Ships stx + ts-css + composables, tuned for the OpenAI Codex CLI as well as Claude Code.
+description: Use for the strict Codex-tuned variant of stacks-design-taste - high layout variance, deterministic scroll motion, AIDA structure, gapless bento in stx + ts-css.
+disable-model-invocation: true
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -8,7 +9,7 @@ allowed-tools: Read Edit Write Bash Grep Glob
 
 # Stacks Design Taste (Codex): Award-Level Design Engineering
 
-Related skills: [stacks-design-taste](../stacks-design-taste) (the flagship anti-slop skill this refines), [stacks-design-soft](../stacks-design-soft), [stacks-design-minimalist](../stacks-design-minimalist), [stacks-design-brutalist](../stacks-design-brutalist), [stacks-image-to-code](../stacks-image-to-code), [stacks-stx](../stacks-stx) (templating, directives, signals, SSR/hydration), [stacks-ts-css](../stacks-ts-css) (utilities, dark mode, theming), [stacks-ui](../stacks-ui) (Craft native + headless components, Transition).
+Related skills: [stacks-design-taste](../stacks-design-taste) (the flagship anti-slop skill this refines), [stacks-design-soft](../stacks-design-soft), [stacks-design-minimalist](../stacks-design-minimalist), [stacks-design-brutalist](../stacks-design-brutalist), [stacks-image-to-code](../stacks-image-to-code), [stacks-stx](../stacks-stx) (templating, directives, signals, SSR/hydration), [stacks-ts-css](../stacks-ts-css) (utilities, dark mode, theming), `stacks-ui` (Craft native + headless components, Transition).
 
 > This is the **stricter, Codex/GPT-oriented sibling** of [stacks-design-taste](../stacks-design-taste). It **composes with, and does not replace,** the flagship. Where the flagship reads the room and picks a direction, this variant clamps the dials higher, enforces AIDA page structure, forces real layout variance, and prescribes deterministic scroll-driven motion.
 > **It defers to the flagship for shared rules** (the three dials, the full AI-Tells catalogue, the em-dash ban, the redesign protocol, the glassmorphism appendix). It does NOT restate all of them. When a rule here says "see the flagship," go read that section there rather than expecting a copy.
@@ -230,7 +231,7 @@ For pointer / magnetic physics, drive a CSS custom property from `useMouse()` in
 * `requestAnimationFrame` loops that write signal state on every frame - banned. Drive one CSS custom property per frame from in its subscription callback, or let a CSS timeline do it.
 * Custom scroll-progress math written into signal state - banned. Use a `scroll()` timeline, or `useScroll()` reading into a CSS var.
 
-Allowed composables are the flagship's list PLUS `useScroll` (scroll state), `useParallax` (device-orientation parallax), and `usePreferredReducedMotion` (reduced-motion signal, the composable form of `useMediaQuery('(prefers-reduced-motion: reduce)')`). Do NOT invent any others; if you need something else, use plain CSS / a standard web API through a composable and defer to [stacks-composables](../stacks-composables).
+Allowed composables are the flagship's list PLUS `useScroll` (scroll state), `useParallax` (device-orientation parallax), and `usePreferredReducedMotion` (reduced-motion signal, the composable form of `useMediaQuery('(prefers-reduced-motion: reduce)')`). Do NOT invent any others; if you need something else, use plain CSS / a standard web API through a composable and defer to `stacks-composables`.
 
 ---
 
@@ -275,7 +276,7 @@ Only output the UI code after this verification is complete.
 
 ## 9. FINAL PRE-FLIGHT CHECK
 
-Run the flagship's **FINAL PRE-FLIGHT CHECK (Section 14) in full** - it is binding here and not restated. This variant ADDS the following strict gates on top. If any box fails, the output is not done.
+Run the flagship's [FINAL PRE-FLIGHT CHECK](../stacks-design-taste/references/preflight.md) **in full** - it is binding here and not restated. This variant ADDS the following strict gates on top. If any box fails, the output is not done.
 
 - [ ] **`<design_plan>` block output** (Section 8) before any code, with all 5 verifications?
 - [ ] **Variance computed in a `<script server>` seed**, not a mental coin-flip, and the template branches on it (`@if / @elseif / @else` or `:class`)?

@@ -21,9 +21,10 @@
  * that only finds an exact match (which is what every column had) finds
  * nothing for "act" under Status.
  */
+import type { DashboardModelAttributeDef, DashboardModelLike } from './model-types'
 import { db, sqlDateTime } from '@stacksjs/database/runtime'
 import { belongsToRelations } from './model-relations'
-import { humanizeIdentifier, modelColumnLabel, modelFieldType } from './model-write'
+import { humanizeIdentifier, isModelDate, modelColumnLabel, modelFieldType, modelValueLabel } from './model-write'
 
 /** How a filter is asked for. `text` is an exact value: only for a field the model named. */
 export type ModelFilterKind = 'choice' | 'boolean' | 'relation' | 'date' | 'datetime' | 'number' | 'text'
@@ -60,16 +61,17 @@ function snakeCase(name: string): string {
 }
 
 /** A model's attributes by the column each is stored in. */
-function attributesByColumn(Model: any): Map<string, { name: string, definition: any }> {
-  const byColumn = new Map<string, { name: string, definition: any }>()
-  for (const [name, definition] of Object.entries((Model?.attributes ?? {}) as Record<string, any>))
+function attributesByColumn(Model: DashboardModelLike | null | undefined): Map<string, { name: string, definition: DashboardModelAttributeDef }> {
+  const byColumn = new Map<string, { name: string, definition: DashboardModelAttributeDef }>()
+  for (const [name, definition] of Object.entries(Model?.attributes ?? {}))
     byColumn.set(snakeCase(name), { name, definition })
   return byColumn
 }
 
 /** The columns a model's own search trait says results are narrowed by. */
-function searchFilterable(Model: any): string[] {
-  const names = Model?.traits?.useSearch?.filterable
+function searchFilterable(Model: DashboardModelLike | null | undefined): string[] {
+  const useSearch = Model?.traits?.useSearch as { filterable?: unknown } | undefined
+  const names = useSearch?.filterable
   return Array.isArray(names) ? names.filter((name): name is string => typeof name === 'string' && name.trim() !== '').map(name => snakeCase(name.trim())) : []
 }
 
@@ -79,7 +81,7 @@ function searchFilterable(Model: any): string[] {
  * `allowed` is those columns: the list endpoint has already left out the
  * hidden ones, so a filter is never built for a column it does not hold.
  */
-export function modelFilters(Model: any, allowed: readonly string[]): { filters: ModelFilter[], problems: string[] } {
+export function modelFilters(Model: DashboardModelLike | null | undefined, allowed: readonly string[]): { filters: ModelFilter[], problems: string[] } {
   const attributes = attributesByColumn(Model)
   const relations = belongsToRelations(Model)
   const has = (column: string) => allowed.includes(column)
@@ -102,8 +104,8 @@ export function modelFilters(Model: any, allowed: readonly string[]): { filters:
       return null
     const kind = modelFieldType(attribute.name, attribute.definition)
     if (kind === 'enum') {
-      const values: unknown[] = attribute.definition?.validation?.rule?.allowedValues ?? []
-      return { name: column, label, kind: 'choice', options: values.map(value => ({ value: String(value), label: humanizeIdentifier(String(value)) })) }
+      const values: readonly unknown[] = attribute.definition?.validation?.rule?.allowedValues ?? []
+      return { name: column, label, kind: 'choice', options: values.map(value => ({ value: String(value), label: modelValueLabel(Model, column, value) })) }
     }
     if (kind === 'boolean')
       return { name: column, label, kind: 'boolean' }
@@ -174,7 +176,7 @@ export function modelFilters(Model: any, allowed: readonly string[]): { filters:
  * a structure, and not a column that points at another record: the cell
  * shows that record's name, and ordering by its id would look random.
  */
-export function modelSortableColumns(Model: any, allowed: readonly string[]): string[] {
+export function modelSortableColumns(Model: DashboardModelLike | null | undefined, allowed: readonly string[]): string[] {
   const attributes = attributesByColumn(Model)
   const relations = new Set(belongsToRelations(Model).map(relation => relation.column))
   return allowed.filter((column) => {
@@ -186,6 +188,12 @@ export function modelSortableColumns(Model: any, allowed: readonly string[]): st
     const kind = modelFieldType(attribute.name, attribute.definition)
     return kind !== 'json' && kind !== 'longtext' && kind !== 'markdown'
   })
+}
+
+/** The column a list opens on, highest first: the model's own (`dashboard.sortBy`), when the list can be ordered by it. */
+export function listSortColumn(Model: DashboardModelLike | null | undefined, sortable: ReadonlySet<string>): string | undefined {
+  const own = Model?.dashboard?.sortBy
+  return typeof own === 'string' && sortable.has(own) ? own : undefined
 }
 
 /** The most distinct values a field of text may hold and still be chosen from. */
@@ -219,6 +227,7 @@ export async function withStoredChoices(
   filters: ModelFilter[],
   read: (table: string, column: string, limit: number) => Promise<unknown[]> = distinctValues,
   now: number = Date.now(),
+  Model?: DashboardModelLike | null,
 ): Promise<ModelFilter[]> {
   const out: ModelFilter[] = []
   for (const filter of filters) {
@@ -244,7 +253,7 @@ export async function withStoredChoices(
       storedChoices.set(key, known)
     }
     out.push(known.values
-      ? { ...filter, kind: 'choice', open: true, options: known.values.map(value => ({ value, label: humanizeIdentifier(value) })) }
+      ? { ...filter, kind: 'choice', open: true, options: known.values.map(value => ({ value, label: modelValueLabel(Model, filter.name, value) })) }
       : filter)
   }
   return out
@@ -335,12 +344,9 @@ export function parseFilters(raw: string | null): Record<string, ModelFilterValu
   return out
 }
 
-/** A day as a date column stores it. */
-const DAY = /^\d{4}-\d{2}-\d{2}$/
-
 /** A model's query, as far as a filter needs it. */
 interface FilterQuery {
-  where: (...args: any[]) => FilterQuery
+  where: (...args: unknown[]) => FilterQuery
   whereIn: (column: string, values: unknown[]) => FilterQuery
 }
 
@@ -374,6 +380,22 @@ export function applyModelFilters<Query extends FilterQuery>(
       else if (filter?.kind === 'choice' && !filter.open && !filter.options!.some(option => option.value === value)) {
         return { query, error: `${called} cannot be "${value}".` }
       }
+      else if (filter?.kind === 'number') {
+        const numeric = Number(value.trim())
+        if (!value.trim() || !Number.isFinite(numeric))
+          return { query, error: `${called} must be a number.` }
+        chain = chain.where(column, numeric)
+      }
+      else if (filter?.kind === 'date') {
+        if (!isModelDate(value))
+          return { query, error: `${called} must be a day, as 2026-01-31.` }
+        chain = chain.where(column, value)
+      }
+      else if (filter?.kind === 'datetime') {
+        if (!isModelDate(value, true))
+          return { query, error: `${called} must be a date and time.` }
+        chain = chain.where(column, sqlDateTime(new Date(value)))
+      }
       else {
         chain = chain.where(column, value)
       }
@@ -401,17 +423,16 @@ export function applyModelFilters<Query extends FilterQuery>(
           continue
         if (filter!.kind === 'date') {
           // A day, compared as the column stores days: both ends included.
-          if (!DAY.test(given) || Number.isNaN(Date.parse(given)))
+          if (!isModelDate(given))
             return { query, error: `${called} ${edge} must be a day, as 2026-01-31.` }
           chain = chain.where(column, edge === 'from' ? '>=' : '<=', given)
         }
         else {
           // A moment. The page sends where the viewer's day starts and where
           // the day after their last one does, so "to" is not included.
-          const moment = new Date(given)
-          if (Number.isNaN(moment.getTime()))
+          if (!isModelDate(given, true))
             return { query, error: `${called} ${edge} must be a date and time.` }
-          chain = chain.where(column, edge === 'from' ? '>=' : '<', sqlDateTime(moment))
+          chain = chain.where(column, edge === 'from' ? '>=' : '<', sqlDateTime(new Date(given)))
         }
       }
       continue

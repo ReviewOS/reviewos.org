@@ -3,13 +3,18 @@ import { Action } from '@stacksjs/actions/runtime'
 import { shippings } from '@stacksjs/commerce'
 
 import { response } from '@stacksjs/router'
+import { deliveryRouteError } from './shipping-input'
 
 export default new Action({
   name: 'DeliveryRoute Store',
   description: 'DeliveryRoute Store ORM Action',
   method: 'POST',
   model: DeliveryRoute,
-  async handle(request: RequestInstance) {
+  async handle(request) {
+    const error = deliveryRouteError(request)
+    if (error)
+      return error
+
     await request.validate()
     const data = await request.all()
     try {

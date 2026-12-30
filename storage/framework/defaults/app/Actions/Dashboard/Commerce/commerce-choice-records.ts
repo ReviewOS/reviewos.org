@@ -25,23 +25,20 @@ export interface CustomerChoice extends ProductChoice {
   phone: string
 }
 
-export function normalizeProductChoice(record: any): ProductChoice {
+export function normalizeProductChoice(record: unknown): ProductChoice {
   const id = commerceIdentifier(commerceValue(record, 'id', 'uuid'), 'Product')
   const source = `Product ${id}`
-  const inventory = commerceNumber(
-    commerceValue(record, 'inventory_count', 'inventoryCount'),
-    source,
-    'inventory_count',
-    { min: 0, integer: true },
-  )
+  // NULL is a product whose stock is not tracked.
+  const stored = commerceValue(record, 'inventory_count', 'inventoryCount')
+  const inventory = stored == null ? null : commerceNumber(stored, source, 'inventory_count', { min: 0, integer: true })
   return {
     id,
     label: commerceRequiredString(commerceValue(record, 'name'), source, 'name'),
-    detail: `${inventory} in inventory`,
+    detail: inventory === null ? 'Stock not tracked' : `${inventory} in inventory`,
   }
 }
 
-export function normalizeCustomerChoice(record: any): CustomerChoice {
+export function normalizeCustomerChoice(record: unknown): CustomerChoice {
   const id = commerceIdentifier(commerceValue(record, 'id', 'uuid'), 'Customer')
   const source = `Customer ${id}`
   const email = commerceEmail(commerceValue(record, 'email'), source)

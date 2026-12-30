@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 /**
  * stx plugin exposing `@stacksjs/components`' ui library (<Sidebar>,
@@ -11,12 +11,33 @@ import { join } from 'node:path'
  * having a development checkout on this machine must never replace those
  * templates. `STX_COMPONENTS_DIR` selects a source directory explicitly.
  */
-const candidates = [
-  process.env.STX_COMPONENTS_DIR,
-  join(process.cwd(), 'node_modules/@stacksjs/components/src/ui'),
-].filter((dir): dir is string => Boolean(dir))
+const explicit = process.env.STX_COMPONENTS_DIR
+const library = explicit && existsSync(explicit) ? explicit : installedLibrary()
 
-const library = candidates.find(dir => existsSync(dir)) ?? candidates[candidates.length - 1]
+/**
+ * The templates in the copy an import from the working directory resolves:
+ * the nearest `node_modules/@stacksjs/components` at or above it.
+ *
+ * Only `<cwd>/node_modules` was searched, which holds no copy when a
+ * workspace hoists its dependencies or the process starts below the app
+ * root. The plugin then listed that missing directory as the library, and
+ * the names it shares with the dashboard resolved to the dashboard's
+ * components without a word (stacksjs/stacks#3593).
+ */
+function installedLibrary(): string | undefined {
+  for (let dir = process.cwd(); ; dir = dirname(dir)) {
+    const root = join(dir, 'node_modules/@stacksjs/components')
+    // The nearest copy is the one an import gets, so the search ends there.
+    if (existsSync(root))
+      return existsSync(join(root, 'src/ui')) ? join(root, 'src/ui') : undefined
+    if (dirname(dir) === dir)
+      return undefined
+  }
+}
+
+if (!library) {
+  console.warn(`[stacks] @stacksjs/components is not installed at or above ${process.cwd()}, so <Button>, <Dropdown>, <Tabs> and the library's other tags resolve to the framework's own components of the same name, or to nothing. Install it, or set STX_COMPONENTS_DIR to its src/ui directory.`)
+}
 
 /**
  * Component directories contributed by installed packages.
@@ -58,24 +79,28 @@ export default {
    * Order is the precedence, because stx searches this list and takes the
    * first match.
    *
-   * The framework's own components are listed explicitly, ahead of any
-   * package's. They already resolve today through stx's fallback directory, so
-   * naming them here changes nothing on its own - what it does is put a floor
-   * under the package roots, making an installed package purely ADDITIVE. A
-   * package shipping its own `Button.stx` gets it used where nothing else
-   * defines `<Button />`, and cannot quietly replace the framework's.
+   * The library comes first, so an app's `<Button>`, `<Dropdown>` or `<Tabs>`
+   * is the documented `@stacksjs/components` one. The framework's tree was
+   * listed above it (stacksjs/stacks#2927), and since tag lookup walks
+   * subdirectories, the dashboard's own `Dashboard/UI/Button.stx` and its
+   * siblings answered for every app view: buttons ignored the app's design
+   * tokens, and the library's `<Dropdown>` / `<Tabs>` markup rendered empty
+   * against the dashboard's different props (stacksjs/stacks#3592).
+   *
+   * The dashboard keeps its own: every dashboard component that uses one of
+   * those names `@import`s it from `Dashboard/UI` explicitly, and an import
+   * outranks this list. The dashboard servers also search the dashboard
+   * directory ahead of every plugin.
+   *
+   * The framework's components still come before any other package's, so an
+   * installed package stays purely ADDITIVE: a package shipping its own
+   * `Button.stx` is used where nothing else defines `<Button />`, and cannot
+   * quietly replace the framework's or the library's.
    */
   components: [
+    library,
     // Relative to this file, which is what stx resolves plugin entries against.
     'resources/components',
-    // `library` is a package root too, and it used to sit above the line
-    // before this one - so for 16 names present in both trees the package
-    // answered, which is the exact thing the paragraph above says cannot
-    // happen. `<EmptyState>` was the visible one: the framework's takes an
-    // Iconify class, the package's takes raw SVG and prints it through
-    // `{!! icon !!}`, so ten dashboard components rendered the class name as
-    // text inside a grey circle. See stacksjs/stacks#2927.
-    library,
     ...packageDirs(),
-  ],
+  ].filter((dir): dir is string => Boolean(dir)),
 }

@@ -117,12 +117,22 @@ function handleLicenseLogin() {
   licenseInput.value = ''
 }
 
+interface StacksDesktopWindow extends Window {
+  showLoginScreen?: typeof showLoginScreen
+  hideLoginForms?: typeof hideLoginForms
+  closeLoginScreens?: typeof closeLoginScreens
+  handleEmailLogin?: typeof handleEmailLogin
+  handleLicenseLogin?: typeof handleLicenseLogin
+  selectedPlanType?: string
+}
+
 // Make functions available globally for onclick handlers
-(window as any).showLoginScreen = showLoginScreen;
-(window as any).hideLoginForms = hideLoginForms;
-(window as any).closeLoginScreens = closeLoginScreens;
-(window as any).handleEmailLogin = handleEmailLogin;
-(window as any).handleLicenseLogin = handleLicenseLogin
+const desktopWindow = window as StacksDesktopWindow
+desktopWindow.showLoginScreen = showLoginScreen
+desktopWindow.hideLoginForms = hideLoginForms
+desktopWindow.closeLoginScreens = closeLoginScreens
+desktopWindow.handleEmailLogin = handleEmailLogin
+desktopWindow.handleLicenseLogin = handleLicenseLogin
 
 // Enter key handlers for login forms
 document.addEventListener('DOMContentLoaded', () => {
@@ -483,7 +493,7 @@ function initializeIcons() {
         openWindow(section)
       }
       else if (type === 'link' && url) {
-        window.open(url, '_blank')
+        window.open(url, '_blank', 'noopener,noreferrer')
       }
     })
   })
@@ -808,7 +818,7 @@ function toggleMaximizeWindow(windowId) {
 
 function updateTaskbar() {
   const taskbarTasks = document.getElementById('taskbar-tasks')
-  taskbarTasks.innerHTML = ''
+  taskbarTasks.replaceChildren()
 
   const windows = document.querySelectorAll('.window')
   windows.forEach((windowEl) => {
@@ -825,11 +835,15 @@ function updateTaskbar() {
     const isActive = windowEl.classList.contains('active') || windowEl.classList.contains('restoring')
 
     const taskBtn = document.createElement('button')
+    taskBtn.type = 'button'
     taskBtn.className = `taskbar-task${isActive ? ' active' : ''}`
-    taskBtn.innerHTML = `
-      <div class="taskbar-task-icon">${icon}</div>
-      <div class="taskbar-task-label">${title}</div>
-    `
+    const iconEl = document.createElement('div')
+    iconEl.className = 'taskbar-task-icon'
+    iconEl.textContent = icon || ''
+    const labelEl = document.createElement('div')
+    labelEl.className = 'taskbar-task-label'
+    labelEl.textContent = title || ''
+    taskBtn.append(iconEl, labelEl)
 
     taskBtn.addEventListener('click', () => {
       if (windowEl.classList.contains('minimized')) {
@@ -1153,10 +1167,14 @@ function showFeature(section, featureId) {
     return
 
   const contentEl = document.getElementById(`${section}-feature-content`)
-  contentEl.innerHTML = `
-    <h3>${content.title}</h3>
-    <div class="code-display">${content.code}</div>
-  `
+  if (!contentEl)
+    return
+  const heading = document.createElement('h3')
+  heading.textContent = String(content.title ?? '')
+  const codeBlock = document.createElement('div')
+  codeBlock.className = 'code-display'
+  codeBlock.textContent = String(content.code ?? '')
+  contentEl.replaceChildren(heading, codeBlock)
 }
 
 // Start menu toggle
@@ -1197,13 +1215,12 @@ async function subscribeEmail(email: string): Promise<{ success: boolean, messag
     body: JSON.stringify({ email }),
   })
 
-  if (response.ok) {
+  // The endpoint answers a bad address with 200 and `success: false`, so the
+  // status alone is not the answer: read the body.
+  const data = await response.json().catch(() => ({})) as { success?: boolean, message?: string }
+  if (response.ok && data.success === true)
     return { success: true }
-  }
-  else {
-    const data = await response.json().catch(() => ({}))
-    return { success: false, message: data.message || 'Failed to subscribe. Please try again later.' }
-  }
+  return { success: false, message: data.message || 'Failed to subscribe. Please try again later.' }
 }
 
 // Email signup (notification popup)
@@ -1347,13 +1364,13 @@ function shareVia(platform) {
 
   switch (platform) {
     case 'twitter':
-      window.open(`https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`, '_blank')
+      window.open(`https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`, '_blank', 'noopener,noreferrer')
       break
     case 'bluesky':
-      window.open(`https://bsky.app/intent/compose?text=${encodeURIComponent(`${text} ${url}`)}`, '_blank')
+      window.open(`https://bsky.app/intent/compose?text=${encodeURIComponent(`${text} ${url}`)}`, '_blank', 'noopener,noreferrer')
       break
     case 'linkedin':
-      window.open(`https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(url)}`, '_blank')
+      window.open(`https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(url)}`, '_blank', 'noopener,noreferrer')
       break
     case 'email':
       window.location.href = `mailto:?subject=${encodeURIComponent(text)}&body=${encodeURIComponent(url)}`
@@ -1446,7 +1463,7 @@ function openIconFromMenu() {
     openWindow(iconId)
   }
   else if (iconType === 'link' && iconUrl) {
-    window.open(iconUrl, '_blank')
+    window.open(iconUrl, '_blank', 'noopener,noreferrer')
   }
 }
 
@@ -1693,7 +1710,7 @@ function purchaseLicense() {
     }
 
     // Get selected edition (hobby or professional)
-    const selectedEdition = (window as any).selectedPlanType || 'professional'
+    const selectedEdition = (window as StacksDesktopWindow).selectedPlanType || 'professional'
     const editionName = selectedEdition === 'hobby' ? 'Hobby Edition' : 'Professional Edition'
 
     // Get selected pricing plan (monthly or lifetime)
@@ -1745,7 +1762,7 @@ function purchaseLicense() {
     // Fall back to sponsorship page
     const confirmed = confirm('This will open the Stacks.js sponsorship page in a new window. Continue?')
     if (confirmed) {
-      window.open('https://github.com/sponsors/chrisbbreuer', '_blank')
+      window.open('https://github.com/sponsors/chrisbbreuer', '_blank', 'noopener,noreferrer')
     }
   }
 }
@@ -1815,24 +1832,18 @@ function printWelcome() {
   if (!printWindow)
     return
 
-  printWindow.document.write(`
-    <!DOCTYPE html>
-    <html>
-      <head>
-        <title>STACKS.JS - Welcome</title>
-        <style>
-          body { font-family: 'Tahoma', sans-serif; margin: 0; padding: 20px; }
-          @media print {
-            button { display: none; }
-          }
-        </style>
-      </head>
-      <body>
-        ${welcomeContent.innerHTML}
-      </body>
-    </html>
-  `)
-  printWindow.document.close()
+  const printDoc = printWindow.document
+  printDoc.title = 'STACKS.JS - Welcome'
+  const styleEl = printDoc.createElement('style')
+  styleEl.textContent = `
+    body { font-family: 'Tahoma', sans-serif; margin: 0; padding: 20px; }
+    @media print {
+      button { display: none; }
+    }
+  `
+  printDoc.head?.replaceChildren(styleEl)
+  const imported = printDoc.importNode(welcomeContent, true)
+  printDoc.body?.replaceChildren(...Array.from(imported.childNodes))
   printWindow.focus()
   setTimeout(() => {
     printWindow.print()
@@ -1892,6 +1903,16 @@ function selectPlan(planType: string) {
   // Update features list
   const featuresSpan = document.querySelector('#window-license .license-features')
 
+  const setMultilineFeatures = (el: Element, lines: string[]) => {
+    const nodes: Array<Text | HTMLBRElement> = []
+    lines.forEach((line, index) => {
+      if (index > 0)
+        nodes.push(document.createElement('br'))
+      nodes.push(document.createTextNode(line))
+    })
+    el.replaceChildren(...nodes)
+  }
+
   if (planType === 'hobby') {
     if (licenseTitle)
       licenseTitle.textContent = 'STACKS.JS Hobby Edition'
@@ -1899,18 +1920,18 @@ function selectPlan(planType: string) {
     if (licensePriceSpan)
       licensePriceSpan.textContent = '$9/mo or $179 lifetime'
     if (featuresSpan)
-      featuresSpan.innerHTML = 'Unlimited Projects<br>Priority Support<br>Lifetime Updates'
+      setMultilineFeatures(featuresSpan, ['Unlimited Projects', 'Priority Support', 'Lifetime Updates'])
 
     // Update radio button pricing for Hobby
     if (lifetimeRadioLabel) {
       const priceDiv = lifetimeRadioLabel.querySelector('div > div:first-child') as HTMLElement
       if (priceDiv)
-        priceDiv.innerHTML = '🎉 Lifetime Access - $179'
+        priceDiv.textContent = '🎉 Lifetime Access - $179'
     }
     if (monthlyRadioLabel) {
       const priceDiv = monthlyRadioLabel.querySelector('div > div:first-child') as HTMLElement
       if (priceDiv)
-        priceDiv.innerHTML = 'Monthly Subscription - $9/mo'
+        priceDiv.textContent = 'Monthly Subscription - $9/mo'
     }
   }
   else {
@@ -1920,23 +1941,23 @@ function selectPlan(planType: string) {
     if (licensePriceSpan)
       licensePriceSpan.textContent = '$29/mo or $279 lifetime'
     if (featuresSpan)
-      featuresSpan.innerHTML = 'Unlimited Projects<br>Unlimited Team Members<br>Priority Support<br>Lifetime Updates'
+      setMultilineFeatures(featuresSpan, ['Unlimited Projects', 'Unlimited Team Members', 'Priority Support', 'Lifetime Updates'])
 
     // Update radio button pricing for Professional
     if (lifetimeRadioLabel) {
       const priceDiv = lifetimeRadioLabel.querySelector('div > div:first-child') as HTMLElement
       if (priceDiv)
-        priceDiv.innerHTML = '🎉 Lifetime Access - $279'
+        priceDiv.textContent = '🎉 Lifetime Access - $279'
     }
     if (monthlyRadioLabel) {
       const priceDiv = monthlyRadioLabel.querySelector('div > div:first-child') as HTMLElement
       if (priceDiv)
-        priceDiv.innerHTML = 'Monthly Subscription - $29/mo'
+        priceDiv.textContent = 'Monthly Subscription - $29/mo'
     }
   }
 
   // Store the selected plan type
-  (window as any).selectedPlanType = planType
+  ;(window as StacksDesktopWindow).selectedPlanType = planType
 
   // Wait for Welcome window to finish minimizing, then open License from the taskbar
   setTimeout(() => {
@@ -2047,21 +2068,30 @@ function showTaskbarContextMenu(e: MouseEvent, windowId: string, windowEl: HTMLE
   const isMinimized = windowEl.classList.contains('minimized')
   const isMaximized = windowEl.classList.contains('maximized')
 
-  taskbarContextMenu.innerHTML = `
-    <button class="context-menu-item" onclick="taskbarContextRestore()">
-      <div class="context-menu-item-icon">🗗</div>
-      <div>${isMinimized ? 'Restore' : 'Minimize'}</div>
-    </button>
-    <button class="context-menu-item" onclick="taskbarContextMaximize()" ${isMinimized ? 'disabled' : ''}>
-      <div class="context-menu-item-icon">🗖</div>
-      <div>${isMaximized ? 'Restore Down' : 'Maximize'}</div>
-    </button>
-    <div style="height: 1px; background: #ccc; margin: 4px 0;"></div>
-    <button class="context-menu-item" onclick="taskbarContextClose()">
-      <div class="context-menu-item-icon">✕</div>
-      <div>Close</div>
-    </button>
-  `
+  const makeMenuItem = (iconText: string, labelText: string, onClick: () => void, disabled = false) => {
+    const item = document.createElement('button')
+    item.type = 'button'
+    item.className = 'context-menu-item'
+    item.disabled = disabled
+    const iconDiv = document.createElement('div')
+    iconDiv.className = 'context-menu-item-icon'
+    iconDiv.textContent = iconText
+    const textDiv = document.createElement('div')
+    textDiv.textContent = labelText
+    item.append(iconDiv, textDiv)
+    item.addEventListener('click', onClick)
+    return item
+  }
+  const divider = document.createElement('div')
+  divider.style.height = '1px'
+  divider.style.background = '#ccc'
+  divider.style.margin = '4px 0'
+  taskbarContextMenu.replaceChildren(
+    makeMenuItem('🗗', isMinimized ? 'Restore' : 'Minimize', () => taskbarContextRestore()),
+    makeMenuItem('🗖', isMaximized ? 'Restore Down' : 'Maximize', () => taskbarContextMaximize(), isMinimized),
+    divider,
+    makeMenuItem('✕', 'Close', () => taskbarContextClose()),
+  )
 
   document.body.appendChild(taskbarContextMenu)
 

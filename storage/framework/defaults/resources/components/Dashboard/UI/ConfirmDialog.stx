@@ -1,3 +1,4 @@
+@import('./Button')
 <script client>
 type ConfirmVariant = 'danger' | 'warning'
 
@@ -25,7 +26,7 @@ function confirm(): void {
 
 function iconClass(): string {
   return variant() === 'warning'
-    ? 'bg-orange-500/15 text-orange-600 dark:bg-orange-400/20 dark:text-orange-400'
+    ? 'bg-amber-500/15 text-amber-700 dark:bg-amber-400/20 dark:text-amber-400'
     : 'bg-red-500/15 text-red-600 dark:bg-red-400/20 dark:text-red-400'
 }
 
@@ -41,11 +42,11 @@ function iconName(): string {
   :description="description()"
   :closable="!busy()"
   role="alertdialog"
-  size="sm"
+  size="md"
   @close="close"
 >
   <template #header-leading>
-    <div class="shrink-0 p-2.5 rounded-lg" :class="iconClass()">
+    <div aria-hidden="true" class="shrink-0 p-2.5 rounded-lg" :class="iconClass()">
       <span class="block h-5 w-5" :class="iconName()"></span>
     </div>
   </template>
@@ -61,6 +62,7 @@ function iconName(): string {
       <div class="flex gap-2 items-center justify-end">
         <Button
           variant="secondary"
+          autofocus
           :disabled="busy()"
           @click="close"
         >

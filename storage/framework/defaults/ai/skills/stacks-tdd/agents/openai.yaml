@@ -1,0 +1,3 @@
+interface:
+  display_name: "Stacks TDD"
+  short_description: "Red-green-refactor development in Stacks."

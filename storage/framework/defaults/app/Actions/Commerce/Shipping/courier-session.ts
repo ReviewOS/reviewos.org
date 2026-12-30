@@ -16,12 +16,16 @@ export type CourierSessionResult =
  */
 export async function courierFromSession(request: RequestInstance): Promise<CourierSessionResult> {
   const user = await request.user()
-  if (!user)
+  if (!user || user.id == null)
     return { error: response.unauthorized('Authentication required') }
+
+  const userId = Number(user.id)
+  if (!Number.isFinite(userId))
+    return { error: response.forbidden('This account is not a courier') }
 
   const courier = await db
     .selectFrom('couriers')
-    .where('user_id', '=', user.id)
+    .where('user_id', '=', userId)
     .select(['id'])
     .executeTakeFirst() as { id: number } | undefined
 
@@ -41,7 +45,7 @@ export async function courierFromSession(request: RequestInstance): Promise<Cour
 export async function assertStopBelongsToCourier(stopId: number, courierId: number): Promise<Response | null> {
   const row = await db
     .selectFrom('delivery_stops')
-    .innerJoin('delivery_routes', 'delivery_routes.id', 'delivery_stops.delivery_route_id')
+    .innerJoin('delivery_routes', 'delivery_routes.id', '=', 'delivery_stops.delivery_route_id')
     .where('delivery_stops.id', '=', stopId)
     .select(['delivery_routes.courier_id as courier_id'])
     .executeTakeFirst() as { courier_id: number | null } | undefined

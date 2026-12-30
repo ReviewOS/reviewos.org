@@ -19,9 +19,10 @@ export function createDashboardSidebarOrder(options: {
   let revision = 0
   let scope = ''
   let writes = Promise.resolve()
-  let detach = () => {}
+  let detachDom = () => {}
   let message = 'Loading sidebar order…'
-  const abort = new AbortController()
+  let abort = new AbortController()
+  let sessionId = 0
   const handles: HTMLButtonElement[] = []
   const targets = new Map<HTMLElement, Target>()
   const groups = new Map<string, string[]>()
@@ -37,6 +38,7 @@ export function createDashboardSidebarOrder(options: {
     const pane = options.pane()
     if (!pane) return
     const sectionNodes = new Map([...pane.querySelectorAll<HTMLElement>('[data-sidebar-section]')].map(node => [node.dataset.sectionId!, node]))
+    const sectionLinks = new Map([...pane.querySelectorAll<HTMLElement>('[data-dashboard-section-sidebar] [data-section-id]')].map(link => [link.dataset.sectionId, link]))
     const sorted = orderSidebarSections(options.sections, order)
     groups.set('sections', sorted.map(section => section.id))
     function visit(items: WebSidebarItem[], section: string, ancestors: string[] = []) {
@@ -51,6 +53,8 @@ export function createDashboardSidebarOrder(options: {
     for (const section of sorted) {
       const node = sectionNodes.get(section.id)
       if (node) node.parentElement!.append(node)
+      const link = sectionLinks.get(section.id)
+      link?.parentElement?.append(link)
       visit(section.items, section.id)
     }
   }
@@ -58,6 +62,7 @@ export function createDashboardSidebarOrder(options: {
   function save(next: SidebarOrder) {
     const mine = ++revision
     const writeScope = scope
+    const writeSession = sessionId
     order = next
     pending++
     message = 'Saving sidebar order…'
@@ -65,17 +70,43 @@ export function createDashboardSidebarOrder(options: {
     status()
     // Mutations are serialized, so an older slow response cannot overwrite the final drop.
     writes = writes.then(async () => {
+      if (destroyed || writeSession !== sessionId || !ready || abort.signal.aborted) {
+        pending--
+        if (!destroyed && !abort.signal.aborted)
+          status()
+        return
+      }
       try {
-        const result = await dashboardApi<{ order: SidebarOrder }>('/api/dashboard/sidebar-order', { method: 'PUT', body: { order: next, scope: writeScope } })
+        const result = await dashboardApi<{ order: SidebarOrder }>('/api/dashboard/sidebar-order', {
+          method: 'PUT',
+          body: { order: next, scope: writeScope },
+          signal: abort.signal,
+        })
+        if (destroyed || writeSession !== sessionId)
+          return
         acknowledged = parseSidebarOrder(result.order)
-        if (mine === revision) message = 'Order saved on this machine.'
+        if (mine === revision) message = 'Order saved'
       }
       catch (error) {
-        if (error instanceof DashboardApiError && error.status === 409) ready = false
-        if (mine === revision) { order = acknowledged; apply() }
-        message = error instanceof Error ? error.message : 'Sidebar order could not be saved.'
+        if (destroyed || writeSession !== sessionId || abort.signal.aborted)
+          return
+        if (error instanceof DashboardApiError && error.status === 409) {
+          ready = false
+          order = acknowledged
+          apply()
+          message = error.message
+        }
+        else if (mine === revision) {
+          order = acknowledged
+          apply()
+          message = error instanceof Error ? error.message : 'Sidebar order could not be saved.'
+        }
       }
-      finally { pending--; status() }
+      finally {
+        pending--
+        if (!destroyed && writeSession === sessionId && !abort.signal.aborted)
+          status()
+      }
     })
   }
 
@@ -96,9 +127,11 @@ export function createDashboardSidebarOrder(options: {
   }
 
   function attach() {
-    detach()
+    detachDom()
     const pane = options.pane()
     if (!pane || destroyed) return
+    if (abort.signal.aborted)
+      abort = new AbortController()
     pane.setAttribute('data-dashboard-sidebar-order', '')
     const findRow = (section: HTMLElement, id: string) => [...section.querySelectorAll<HTMLElement>('[data-sidebar-row]')].find(row => row.dataset.itemId === id)
     function grip(target: Target) {
@@ -224,7 +257,7 @@ export function createDashboardSidebarOrder(options: {
     pane.addEventListener('lostpointercapture', clear, true)
     pane.addEventListener('keydown', keydown, true)
     pane.addEventListener('click', click, true)
-    detach = () => {
+    detachDom = () => {
       clear()
       pane.removeEventListener('pointerdown', pointerdown, true)
       pane.removeEventListener('pointermove', pointermove, true)
@@ -242,26 +275,46 @@ export function createDashboardSidebarOrder(options: {
     status()
   }
 
+  function detach() {
+    sessionId++
+    abort.abort()
+    abort = new AbortController()
+    ready = false
+    pending = 0
+    detachDom()
+    detachDom = () => {}
+    status()
+  }
+
   async function load() {
+    if (destroyed) return
+    if (abort.signal.aborted)
+      abort = new AbortController()
+    const loadSession = sessionId
     ready = false
     status()
     try {
       const result = await dashboardApi<{ order: SidebarOrder, scope: string, warning?: string }>('/api/dashboard/sidebar-order', { signal: abort.signal })
-      if (destroyed) return
+      if (destroyed || loadSession !== sessionId) return
       order = acknowledged = parseSidebarOrder(result.order)
       scope = result.scope
       ready = true
-      message = result.warning || 'Drag grips to reorder. Arrow keys also work.'
+      message = result.warning || ''
       apply()
     }
-    catch (error) { if (!destroyed) message = error instanceof Error ? error.message : 'Sidebar order could not be loaded.' }
-    status()
+    catch (error) {
+      if (!destroyed && loadSession === sessionId && !abort.signal.aborted)
+        message = error instanceof Error ? error.message : 'Sidebar order could not be loaded.'
+    }
+    if (!destroyed && loadSession === sessionId)
+      status()
   }
 
   return {
     attach,
+    detach,
     load,
     reset() { if (ready) save(emptySidebarOrder()) },
-    destroy() { destroyed = true; abort.abort(); detach() },
+    destroy() { destroyed = true; sessionId++; abort.abort(); detachDom(); detachDom = () => {} },
   }
 }

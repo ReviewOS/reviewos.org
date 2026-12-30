@@ -1,6 +1,6 @@
 ---
 name: stacks-events
-description: Use when working with the event system in a Stacks application - dispatching events, listening for events, model events, wildcard listeners, the event emitter, or event-driven architecture. Covers @stacksjs/events, app/Events.ts, app/Listener.ts, and app/Listeners/.
+description: Use for events/listeners - dispatch, app/Events.ts, app/Listeners/, model events, wildcards.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -27,8 +27,8 @@ Use the native event bus for process-local application and model events. Use
 
 Payloadless events are supported by the emitter. Exact handlers receive the
 payload; wildcard and glob handlers receive `(eventName, payload)`. In a glob,
-`*` is any run of characters and `.` any one character (`*.created` matches
-`user:created`); every other character is literal.
+`*` is a wildcard matching any run of characters and `.` is literal (use
+`*:created` to match `user:created` or `*.created` to match `user.created`).
 
 `emitter.on(name, handler, { priority })` sorts higher priorities first
 within each handler bucket. A priority belongs to that one registration, so
@@ -58,7 +58,11 @@ dispatch('invoice:settled', { id: 1, total: 1200 })
 ~~~
 
 Built-in auth names include `user:registered`, `user:logged-in`,
-`user:logged-out`, `user:password-reset` and `user:password-changed`.
+`user:login-failed`, `user:logged-out`, `user:password-reset` and
+`user:password-changed`, with the role, permission, token, API key and
+account status (`user:disabled`, `user:enabled`) events in `SECURITY_EVENTS` (`core/auth/src/security-events.ts`). `@stacksjs/auth`
+announces those after the change commits, and records them in
+`security_events` under a compliance profile; see `stacks-auth`.
 Read their payload types from `core/events/src/index.ts` rather than guessing.
 
 ## Application listeners
@@ -104,6 +108,13 @@ removes by identity; `off(name)` clears that bucket.
 without creating another bus. Read their prefix composition in the source
 before combining them with an application's named events.
 
+## Gotchas
+
+- The application event bus is in-process only (shared across copies via a global symbol); use `stacks-queue` or `stacks-realtime` for cross-process or multi-worker delivery.
+- Model `before` hooks (`saving`, `creating`, `updating`, `deleting`) receive the model object (row under `.attributes`) and cancel the write only when returning strictly `false`; `after` hooks receive the row.
+- Adding a new listener under `app/Listeners/` or `app/Events.ts` requires a process restart because `registerAppListeners()` runs at boot.
+- `listenerCount(name)` counts only the exact event bucket, not wildcard/glob matches.
+
 ## Source and verification
 
 - Public API and async behavior: `storage/framework/core/events/src/index.ts`.
@@ -111,3 +122,7 @@ before combining them with an application's named events.
 - Retained tests: `native-emitter.test.ts`, `priority-and-collect.test.ts`,
   `scope.test.ts`, `register.test.ts`, `shared-emitter.test.ts` under
   `storage/framework/core/events/tests/`.
+
+## Related Skills
+
+- `stacks-listeners` - listener classes under `app/Listeners/` and `Console.ts`.

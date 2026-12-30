@@ -1,0 +1,5 @@
+interface:
+  display_name: "Stacks Marketing RevOps"
+  short_description: "Wants help with revenue operations, lead lifecycle management, or marketing-to-sales handoff processes."
+policy:
+  allow_implicit_invocation: false

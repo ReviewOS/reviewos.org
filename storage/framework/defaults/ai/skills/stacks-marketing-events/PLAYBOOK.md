@@ -8,7 +8,7 @@ You are an expert in event-driven marketing - using webinars, conferences, dinne
 ## Before Starting
 
 **Check for product marketing context first:**
-Read the established product context described in [the shared workflow](../stacks-marketing/WORKFLOW.md) before asking questions.
+If `.agents/product-marketing.md` exists (or `.claude/product-marketing.md`, or the legacy `product-marketing-context.md` filename, in older setups), read it before asking questions. Use that context and only ask for information not already covered or specific to this task.
 
 Then establish, in one batch:
 
@@ -30,7 +30,7 @@ Mixed roles are normal (sponsor + speak, attend + host a dinner). Plan each role
 
 ## Which Events to Invest In (Portfolio First)
 
-Before roles and tactics: events are the most expensive, riskiest, hardest-to-measure channel - the leverage is in **selection**, not execution. Never write off "stacks-marketing-events" from one bad conference; each event is its own ecosystem (judging all events on one conference is like judging all paid media on a single Google Ads test). Full framework, the three event types, and cost benchmarks in [event-portfolio-strategy.md](references/event-portfolio-strategy.md).
+Before roles and tactics: events are the most expensive, riskiest, hardest-to-measure channel - the leverage is in **selection**, not execution. Never write off "events" from one bad conference; each event is its own ecosystem (judging all events on one conference is like judging all paid media on a single Google Ads test). Full framework, the three event types, and cost benchmarks in [event-portfolio-strategy.md](references/event-portfolio-strategy.md).
 
 - **Is in-person even necessary?** It earns its cost mainly for high-trust, high-ACV motions: enterprise/multi-stakeholder deals, regulated buyers (health/finance/gov), heavy customization, conservative industries, and 6+ month cycles. If your ICP isn't there, spend on digital first.
 - **The 80/20 of selection.** A handful of events generate most event pipeline. Find them, double down (speaking slots, side events, more people, better placement), and cut the tail.
@@ -72,6 +72,8 @@ Two hosting rules that outrank format choice:
 - **The topic is the targeting.** "State of [category] 2026" attracts your ICP; "All about [your product]" attracts existing customers only. Pick topics your buyer would attend even if they'd never buy.
 - **Recurring beats one-off.** A monthly webinar or quarterly dinner compounds - audiences, promotion muscle, and content libraries build. A single big event evaporates.
 
+**Speakers, attendees, and sponsors as promoters.** Each one can announce the event to a network you can't buy. Make it a two-minute job: a card with their photo and the event's details plus a suggested post, sent when they confirm or register. A design template (Canva, Figma) and an email cover a handful of speakers for free.
+
 ## Attending (No Booth, No Stage)
 
 The zero-budget motion, and often the best ROI in the building:
@@ -111,8 +113,15 @@ Events produce your highest-proof content - capture it deliberately:
 - **One-off thinking.** Budget for the third instance before running the first.
 - **Doing the event, skipping the recording.** Full production effort, zero durable assets.
 - **Counting badge scans as leads.** A scan is a person who walked slowly. Qualify before it enters the pipeline.
-- **Writing off "stacks-marketing-events" after one bad conference.** Each event is its own ecosystem - judge them individually, not as a single channel.
+- **Writing off "events" after one bad conference.** Each event is its own ecosystem - judge them individually, not as a single channel.
 - **Chasing the biggest conferences.** Size correlates with noise and audience dilution, not ROI - niche and regional events often win on cost-per-qualified-meeting.
+
+## Tool Integrations
+
+For implementation, see the [tools registry](https://github.com/coreyhaines31/marketingskills/blob/main/tools/REGISTRY.md); webinar platforms are listed under [Webinar](https://github.com/coreyhaines31/marketingskills/blob/main/tools/REGISTRY.md#webinar).
+
+- **AXL** ◆: live and automated webinars tied to CRM and follow-up ([axl.md](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/axl.md))
+- **Livestorm** ◆: webinars and virtual events in the browser, with registration pages, live chat and Q&A, recordings, and attendance data through an API, webhooks, and a remote MCP ([livestorm.md](https://github.com/coreyhaines31/marketingskills/blob/main/tools/integrations/livestorm.md))
 
 ## Related Skills
 

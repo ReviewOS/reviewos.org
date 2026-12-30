@@ -11,8 +11,10 @@ export interface CommerceProductRecord {
   price: number
   imageUrl: string
   isAvailable: boolean
-  inventoryCount: number
-  preparationTime: number
+  /** Units on hand, or null when the product's stock is not tracked. */
+  inventoryCount: number | null
+  /** Minutes, or null when none is recorded. */
+  preparationTime: number | null
   allergens: string[]
   nutritionalInfo: Record<string, string>
   nutritionalInfoRaw: string
@@ -75,6 +77,7 @@ export interface ProductFormFields {
   price: string
   imageUrl: string
   isAvailable: boolean
+  /** Blank leaves the stock untracked. */
   inventoryCount: string
   preparationTime: string
   allergens: string
@@ -92,7 +95,7 @@ export interface ProductWritePayload {
   price: number
   imageUrl: string
   isAvailable: boolean
-  inventoryCount: number
+  inventoryCount: number | null
   preparationTime: number
   allergens: string
   nutritionalInfo: string
@@ -125,7 +128,7 @@ export function productWritePayload(form: ProductFormFields, currency: string): 
     price: parseMoneyInput(form.price, currency, { min: MIN_PRODUCT_PRICE }),
     imageUrl: form.imageUrl.trim(),
     isAvailable: form.isAvailable,
-    inventoryCount: Number(form.inventoryCount),
+    inventoryCount: String(form.inventoryCount).trim() === '' ? null : Number(form.inventoryCount),
     preparationTime: Number(form.preparationTime),
     allergens: JSON.stringify(allergens),
     nutritionalInfo: form.nutritionalInfo.trim() || '{}',
@@ -134,9 +137,12 @@ export function productWritePayload(form: ProductFormFields, currency: string): 
   }
 }
 
-function value(record: any, ...keys: string[]): unknown {
+function value(record: unknown, ...keys: string[]): unknown {
+  if (!record || typeof record !== 'object')
+    return undefined
+  const rec = record as Record<string, unknown> & { get?: (key: string) => unknown }
   for (const key of keys) {
-    const result = typeof record?.get === 'function' ? record.get(key) : record?.[key]
+    const result = typeof rec.get === 'function' ? rec.get(key) : rec[key]
     if (result !== null && result !== undefined)
       return result
   }
@@ -185,6 +191,10 @@ function number(input: unknown, source: string, field: string, options: { min?: 
   if (options.max !== undefined && result > options.max)
     throw recordError(source, field, `at most ${options.max}`)
   return result
+}
+
+function optionalNumber(input: unknown, source: string, field: string, options: { min?: number, max?: number } = {}): number | null {
+  return input === null || input === undefined ? null : number(input, source, field, options)
 }
 
 function boolean(input: unknown, source: string, field: string): boolean {
@@ -242,7 +252,7 @@ function stringRecord(input: unknown, source: string, field: string): Record<str
   return Object.fromEntries(entries.map(([key, result]) => [key, result === null ? '' : String(result)]))
 }
 
-export function commerceRecordIdentifier(record: any, source: string, ...keys: string[]): string {
+export function commerceRecordIdentifier(record: unknown, source: string, ...keys: string[]): string {
   return identifier(value(record, ...(keys.length ? keys : ['id'])), source, keys[0] || 'id')
 }
 
@@ -253,7 +263,7 @@ export function normalizeCommerceCurrency(input: unknown): string {
   return currency
 }
 
-export function countProductRelations(records: any[]): Map<string, number> {
+export function countProductRelations(records: readonly unknown[]): Map<string, number> {
   const counts = new Map<string, number>()
   for (const [index, record] of records.entries()) {
     const productId = identifier(value(record, 'product_id', 'productId'), `Product relation ${index + 1}`, 'product_id')
@@ -263,7 +273,7 @@ export function countProductRelations(records: any[]): Map<string, number> {
 }
 
 export function normalizeCommerceProductRecord(
-  product: any,
+  product: unknown,
   categories: Map<string, string>,
   manufacturers: Map<string, string>,
   variantCounts: Map<string, number>,
@@ -295,8 +305,8 @@ export function normalizeCommerceProductRecord(
     price: number(value(product, 'price'), source, 'price', { min: 0 }),
     imageUrl: optionalText(value(product, 'image_url', 'imageUrl'), source, 'image_url'),
     isAvailable: boolean(value(product, 'is_available', 'isAvailable'), source, 'is_available'),
-    inventoryCount: number(value(product, 'inventory_count', 'inventoryCount'), source, 'inventory_count', { min: 0 }),
-    preparationTime: number(value(product, 'preparation_time', 'preparationTime'), source, 'preparation_time', { min: 1 }),
+    inventoryCount: optionalNumber(value(product, 'inventory_count', 'inventoryCount'), source, 'inventory_count', { min: 0 }),
+    preparationTime: optionalNumber(value(product, 'preparation_time', 'preparationTime'), source, 'preparation_time', { min: 1 }),
     allergens: stringArray(value(product, 'allergens'), source, 'allergens'),
     nutritionalInfo: stringRecord(nutritionalInfoRaw, source, 'nutritional_info'),
     nutritionalInfoRaw,
@@ -311,17 +321,17 @@ export function normalizeCommerceProductRecord(
   }
 }
 
-export function normalizeProductOption(record: any): ProductOption {
+export function normalizeProductOption(record: unknown): ProductOption {
   const id = identifier(value(record, 'id'), 'Category')
   return { id, label: requiredText(value(record, 'name'), `Category ${id}`, 'name') }
 }
 
-export function normalizeManufacturerOption(record: any): ProductOption {
+export function normalizeManufacturerOption(record: unknown): ProductOption {
   const id = identifier(value(record, 'id'), 'Manufacturer')
   return { id, label: requiredText(value(record, 'manufacturer'), `Manufacturer ${id}`, 'manufacturer') }
 }
 
-export function normalizeProductVariantDetail(record: any): ProductVariantDetail {
+export function normalizeProductVariantDetail(record: unknown): ProductVariantDetail {
   const id = identifier(value(record, 'id'), 'ProductVariant')
   const source = `ProductVariant ${id}`
   return {
@@ -334,7 +344,7 @@ export function normalizeProductVariantDetail(record: any): ProductVariantDetail
   }
 }
 
-export function normalizeProductUnitDetail(record: any): ProductUnitDetail {
+export function normalizeProductUnitDetail(record: unknown): ProductUnitDetail {
   const id = identifier(value(record, 'id'), 'ProductUnit')
   const source = `ProductUnit ${id}`
   return {
@@ -347,17 +357,22 @@ export function normalizeProductUnitDetail(record: any): ProductUnitDetail {
   }
 }
 
+/** Whether there is any to sell: a product whose stock is not tracked always has some. */
+export function inStock(product: { inventoryCount: number | null }): boolean {
+  return product.inventoryCount === null || product.inventoryCount > 0
+}
+
 export function summarizeCommerceProducts(records: CommerceProductRecord[]): CommerceProductSummary {
   return {
     total: records.length,
     available: records.filter(record => record.isAvailable).length,
     unavailable: records.filter(record => !record.isAvailable).length,
     outOfStock: records.filter(record => record.inventoryCount === 0).length,
-    totalInventory: records.reduce((sum, record) => sum + record.inventoryCount, 0),
+    totalInventory: records.reduce((sum, record) => sum + (record.inventoryCount ?? 0), 0),
   }
 }
 
-export function summarizeProductReviews(records: any[]): ProductReviewSummary {
+export function summarizeProductReviews(records: readonly unknown[]): ProductReviewSummary {
   // A review can be words without stars; it counts toward the total, not the
   // average.
   const ratings = records.flatMap((record, index) => {

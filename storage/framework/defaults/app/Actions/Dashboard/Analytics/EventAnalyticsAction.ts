@@ -1,5 +1,5 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
+import { sqlDateTime } from '@stacksjs/database/runtime'
 import { AnalyticsEvent } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
 import { dashboardOperationalError } from '../dashboard-response'
@@ -14,13 +14,20 @@ import {
 import { buildEventAnalytics } from './event-analytics'
 import { normalizeAnalyticsRange } from './request-analytics'
 
+const RANGE_DAYS = {
+  day: 1,
+  week: 7,
+  month: 30,
+  year: 365,
+} as const
+
 export default new Action({
   name: 'EventAnalyticsAction',
   description: 'Returns privacy-safe aggregates from AnalyticsEvent records.',
   method: 'GET',
   apiResponse: true,
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     let range
     try {
       range = normalizeAnalyticsRange(request.get('range'))
@@ -31,7 +38,13 @@ export default new Action({
       }, 422)
     }
     try {
-      const events = await AnalyticsEvent.orderByDesc('id').limit(20_000).get()
+      const cutoff = sqlDateTime(new Date(Date.now() - (RANGE_DAYS[range] + 1) * 24 * 60 * 60 * 1000))
+      const events = await AnalyticsEvent
+        .select('id', 'name', 'category', 'path', 'value', 'currency', 'created_at')
+        .where('created_at', '>=', cutoff)
+        .orderByDesc('id')
+        .limit(20_000)
+        .get()
 
       return buildEventAnalytics(
         events.map((event) => {

@@ -1,5 +1,4 @@
 import type { ConfiguredAIOptions } from '@stacksjs/ai'
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { complete, completionStatus } from '@stacksjs/ai'
 import { resolveAuthenticatedUser } from '@stacksjs/auth'
@@ -25,7 +24,7 @@ export default new Action({
   method: 'POST',
   apiResponse: true,
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const aiConfig = (config.ai || {}) as ConfiguredAIOptions
     const body = {
       before: request.get('before'),
@@ -37,7 +36,7 @@ export default new Action({
     const result = await handleCompleteRequest({
       body,
       config: aiConfig,
-      authenticate: () => resolveAuthenticatedUser(request as any),
+      authenticate: () => resolveAuthenticatedUser(request as unknown as Parameters<typeof resolveAuthenticatedUser>[0]),
       limit: userId => rateLimit('ai-complete', COMPLETE_RATE_PER_MINUTE, { identity: `user:${userId}` }).per('minute'),
       available: cfg => completionStatus(cfg).available,
       complete: input => complete(input, { config: aiConfig }),

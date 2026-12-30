@@ -1,7 +1,14 @@
 import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { getUserRoles } from '@stacksjs/auth'
+import { Auth } from '@stacksjs/auth/authentication'
+import { authCookieName } from '@stacksjs/auth/cookie'
+import { sessionUser } from '@stacksjs/auth/session-auth'
+import { isLocalDeployment } from '@stacksjs/env'
+import { parseBearerToken } from '@stacksjs/router/middleware'
+import type { DashboardCapabilities } from './dashboard-capabilities'
 import { dashboardOperationalError } from '../dashboard-response'
+import { dashboardCapabilities } from './dashboard-capabilities'
 
 interface MeResponse {
   user: {
@@ -17,6 +24,15 @@ interface MeResponse {
    * dashboard remains usable without auth.
    */
   unauthenticated?: true
+  /** Whether the server is running in a local dev deployment where unauthenticated dev UI is permitted. */
+  localDev?: boolean
+  /**
+   * Which of the dashboard shell's own features this viewer may use, by the
+   * same rule as the routes that serve them. The shell offers only these, so
+   * a viewer without the admin role is not shown sidebar ordering that its
+   * request would be refused.
+   */
+  capabilities: DashboardCapabilities
 }
 
 /**
@@ -50,11 +66,58 @@ export default new Action({
   description: 'Returns the authenticated user + their RBAC roles for dashboard role gating.',
   method: 'GET',
   apiResponse: true,
-  async handle(request: RequestInstance) {
-    const user = await request.user()
+  async handle(request) {
+    let user: { id?: number | string | null, name?: unknown, email?: string | null } | null | undefined = await request.user()
+
+    // Soft-auth resolution: `/api/dashboard/auth/me` intentionally runs without
+    // mandatory `auth` middleware so local dev works with no token. When a
+    // signed-in caller DOES present a valid bearer token, auth cookie, or
+    // session cookie, resolve their real identity so role-gated sidebar items
+    // and capabilities reflect their actual RBAC roles (#3507).
+    if (!user) {
+      try {
+        const authHeader = (typeof request.header === 'function' ? request.header('authorization') : undefined)
+          ?? request.headers?.get?.('authorization')
+          ?? null
+        const reqWithCookie = request as RequestInstance & {
+          cookie?: (name: string) => string | undefined
+          cookies?: Record<string, string | undefined>
+        }
+        const readCookie = (name: string): string | undefined =>
+          typeof reqWithCookie.cookie === 'function'
+            ? reqWithCookie.cookie(name)
+            : reqWithCookie.cookies?.[name]
+        const token = parseBearerToken(typeof authHeader === 'string' ? authHeader : null)
+          ?? readCookie(authCookieName())
+          ?? null
+
+        if (token) {
+          const resolved = await Auth.getUserFromToken(token)
+          if (resolved)
+            user = resolved
+        }
+        if (!user) {
+          const sessionId = readCookie('session_id')
+          if (sessionId) {
+            const resolved = await sessionUser(sessionId)
+            if (resolved)
+              user = resolved
+          }
+        }
+      }
+      catch {
+        // Invalid or expired credentials degrade gracefully to unauthenticated.
+      }
+    }
 
     if (!user || !Number.isInteger(Number(user.id))) {
-      const res: MeResponse = { user: null, roles: [], unauthenticated: true }
+      const res: MeResponse = {
+        user: null,
+        roles: [],
+        unauthenticated: true,
+        localDev: isLocalDeployment(),
+        capabilities: dashboardCapabilities(null),
+      }
       return res
     }
 
@@ -76,6 +139,7 @@ export default new Action({
         email: user.email ?? null,
       },
       roles,
+      capabilities: dashboardCapabilities(roles),
     }
     return res
   },

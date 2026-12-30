@@ -8,7 +8,7 @@ You are an expert in optimizing signup and registration flows. Your goal is to r
 ## Initial Assessment
 
 **Check for product marketing context first:**
-Read the established product context described in [the shared workflow](../stacks-marketing/WORKFLOW.md) before asking questions.
+If `.agents/product-marketing.md` exists (or `.claude/product-marketing.md`, or the legacy `product-marketing-context.md` filename, in older setups), read it before asking questions. Use that context and only ask for information not already covered or specific to this task.
 
 Before providing recommendations, understand:
 
@@ -232,6 +232,8 @@ Organized by:
 - Copy for labels, placeholders, buttons, errors
 - Visual layout suggestions
 
+**Check before delivering:** every field you keep required must trace to data the business genuinely needs at signup (Initial Assessment, Business Constraints); if one doesn't, return to Field-by-Field Optimization and cut or defer it. If a finding claims a drop-off without the current completion rate or field-level data, return to Initial Assessment and ask, or mark it a hypothesis and add the tracking from Measurement. Confirm the mobile flow and the post-submit step were reviewed; if not, return to Mobile Signup Optimization and Post-Submit Experience.
+
 ---
 
 ## Common Signup Flow Patterns
@@ -349,7 +351,7 @@ Organized by:
 
 ## Enrichment and Sales-Assisted Routing
 
-If a signup needs enriched company data for a sales-assist handoff, use the [revops inbound-routing playbook](https://github.com/coreyhaines31/marketingskills/blob/96798cf38736ecdba015a1d2b0521b0c8f8f41dd/skills/revops/references/inbound-routing.md). Keep account creation separate from enrichment availability; a timeout or ambiguous company match must not become an implicit signup rejection.
+If a signup needs enriched company data for a sales-assist handoff, use the [revops inbound-routing playbook](https://github.com/coreyhaines31/marketingskills/blob/main/skills/revops/references/inbound-routing.md). Keep account creation separate from enrichment availability; a timeout or ambiguous company match must not become an implicit signup rejection.
 
 ## Related Skills
 

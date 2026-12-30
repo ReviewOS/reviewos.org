@@ -1,6 +1,4 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
-import { db } from '@stacksjs/database/runtime'
 import { transaction } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
 import { randomUUIDv7 } from 'bun'
@@ -18,15 +16,15 @@ export default new Action({
   name: 'PageStoreAction',
   description: 'Creates a CMS page from the dashboard.',
   method: 'POST',
-  async handle(request: RequestInstance) {
+  model: 'Page',
+  async handle(request) {
     const input = parsePageInput(request)
 
     if ('message' in input)
       return response.json({ message: input.message }, 422)
 
     try {
-      const page = await transaction(async (rawTrx) => {
-        const trx = rawTrx as unknown as typeof db
+      const page = await transaction(async (trx) => {
         const now = timestamp()
 
         const result = await trx
@@ -40,7 +38,7 @@ export default new Action({
             published_at: parsePublished(request.get('published')) ? now : null,
             created_at: now,
             updated_at: now,
-          } as any)
+          })
           // PostgreSQL reports no insert id without RETURNING (#3004).
           .returningAll()
           .executeTakeFirst()

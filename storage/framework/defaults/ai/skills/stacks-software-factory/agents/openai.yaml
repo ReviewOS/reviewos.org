@@ -1,0 +1,5 @@
+interface:
+  display_name: "Stacks Software Factory"
+  short_description: "Designing recurring agent pipelines."
+policy:
+  allow_implicit_invocation: false

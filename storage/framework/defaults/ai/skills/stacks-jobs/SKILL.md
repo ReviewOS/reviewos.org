@@ -1,6 +1,7 @@
 ---
 name: stacks-jobs
-description: Use when creating background job classes in app/Jobs/ - job structure, the handle method, job configuration (queue, tries, backoff, timeout, rate), dispatching patterns (dispatch, dispatchIf, dispatchAfter, dispatchNow), or the Every schedule constants. For the queue system internals (workers, batching, events, drivers, testing), see stacks-queue. Covers app/Jobs, the native Job class and typed by-name dispatch.
+description: Use for background jobs in app/Jobs/ - handle(), queue/tries/backoff/timeout/rate config, dispatch helpers, and Every schedules. See stacks-queue for internals.
+disable-model-invocation: true
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -46,12 +47,12 @@ export default new Job({
   queue?: string             // queue name (default: 'default')
   tries?: number             // max retry attempts
   backoff?: number | number[] // seconds between retries
-  backoffConfig?: {          // advanced backoff
-    strategy: 'fixed' | 'exponential' | 'linear'
-    initialDelay: number
-    factor: number
-    maxDelay: number
-    jitter?: { enabled: boolean, factor: number }
+  backoffConfig?: {          // computed delay in MILLISECONDS; used instead of backoff when both are set
+    strategy?: 'fixed' | 'linear' | 'exponential' | 'random' // default 'exponential'
+    initialDelay?: number    // default 1000
+    factor?: number          // default 2; linear 1
+    maxDelay?: number        // default 12 hours
+    jitter?: { enabled?: boolean, factor?: number, minDelay?: number, maxDelay?: number }
   }
   timeout?: number           // max seconds per attempt
   rate?: string              // schedule, e.g. Every.Hour; use an explicit schedule for custom policy

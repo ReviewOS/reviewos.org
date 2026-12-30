@@ -1,6 +1,7 @@
 import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { db, getDatabaseDialect, sqlHelpers } from '@stacksjs/database/runtime'
+import { decimalInput } from './kanban-input'
 import { kanbanActionError, kanbanError } from './kanban-response'
 
 interface ReorderInput {
@@ -31,17 +32,20 @@ export default new Action({
   async handle(request: RequestInstance<ReorderInput>) {
     const body = request.all()
 
-    const boardId = Number(body.boardId)
-    if (!Number.isFinite(boardId) || boardId <= 0) {
+    const boardId = decimalInput(body.boardId)
+    if (!Number.isSafeInteger(boardId) || boardId <= 0) {
       return kanbanError('`boardId` is required.', 400)
     }
     if (!Array.isArray(body.order) || body.order.length === 0) {
       return kanbanError('`order` must be a non-empty array of column ids.', 400)
     }
+    if (body.order.length > 200) {
+      return kanbanError('`order` cannot exceed 200 column ids.', 422)
+    }
     const ids: number[] = []
     for (const v of body.order) {
-      const n = Number(v)
-      if (!Number.isFinite(n) || n <= 0) {
+      const n = decimalInput(v)
+      if (!Number.isSafeInteger(n) || n <= 0) {
         return kanbanError('`order` contains an invalid id.', 400)
       }
       ids.push(n)
@@ -51,31 +55,48 @@ export default new Action({
     }
 
     try {
-      // Verify every column actually belongs to the named board.
-      // Single round-trip via a count of rows that match both criteria.
-      // Postgres numbers its parameters, so the IN list has to be numbered
-      // alongside the trailing board id rather than repeating `?`
-      // (stacksjs/stacks#2846).
+      // Verify every column belongs to the named board AND update positions
+      // atomically inside a single transaction (eliminating TOCTOU and N+1).
       const { param } = sqlHelpers(getDatabaseDialect())
-      const placeholders = ids.map((_, index) => param(index + 1)).join(',')
-      const matchRows = await db.unsafe(
-        `SELECT COUNT(*) AS c FROM board_columns WHERE id IN (${placeholders}) AND board_id = ${param(ids.length + 1)}`,
-        [...ids, boardId],
-      ).execute() as Array<{ c: number }>
-      const matched = Number(matchRows?.[0]?.c ?? 0)
-      if (matched !== ids.length) {
-        return kanbanError('One or more column ids do not belong to the named board.', 400)
-      }
+      const lock = getDatabaseDialect() === 'sqlite' ? '' : ' FOR UPDATE'
+      const result = await db.transaction(async (qb) => {
+        const rows = await qb.unsafe(
+          `SELECT id FROM board_columns WHERE board_id = ${param(1)} ORDER BY id LIMIT 201${lock}`,
+          [boardId],
+        ).execute() as Array<{ id: number }>
+        if (rows.length > ids.length)
+          return { conflict: 'The columns have changed. Reload the board and try again.' }
+        const existing = new Set(rows.map(row => Number(row.id)))
+        if (ids.some(id => !existing.has(id)))
+          return { error: 'One or more column ids do not belong to the named board.' }
 
-      await db.transaction(async (rawTrx) => {
-        const qb = rawTrx as unknown as typeof db
+        const params: number[] = []
+        const cases: string[] = []
         for (let i = 0; i < ids.length; i++) {
-          await qb.updateTable('board_columns')
-            .set({ position: i })
-            .where('id', '=', ids[i])
-            .execute()
+          const idParam = param(params.length + 1)
+          params.push(ids[i]!)
+          const posParam = param(params.length + 1)
+          params.push(i)
+          cases.push(`WHEN ${idParam} THEN ${posParam}`)
         }
+        const inPlaceholders = ids.map((id) => {
+          const p = param(params.length + 1)
+          params.push(id)
+          return p
+        }).join(',')
+        const boardParam = param(params.length + 1)
+        params.push(boardId)
+
+        await qb.unsafe(
+          `UPDATE board_columns SET position = CASE id ${cases.join(' ')} END WHERE id IN (${inPlaceholders}) AND board_id = ${boardParam}`,
+          params,
+        ).execute()
+        return { reordered: ids.length }
       })
+      if ('conflict' in result && result.conflict)
+        return kanbanError(result.conflict, 409)
+      if ('error' in result && result.error)
+        return kanbanError(result.error, 400)
       return { reordered: ids.length }
     }
     catch (err) {

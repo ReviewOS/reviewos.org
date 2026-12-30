@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Card', '../UI/EmptyState', '../UI/ErrorBanner')
 <script client>
 import type { DashboardJob } from '../../../../functions/jobs'
 import { DashboardApiError } from '../../../../functions/dashboard-api'
@@ -92,10 +93,10 @@ onMount(() => {
 </script>
 
 <div class="flex flex-col gap-6">
-  <header class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+  <header data-dashboard-page-heading class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
     <div>
       <StxLink to="/jobs" class="inline-flex gap-1 items-center mb-3 font-medium text-neutral-500 text-sm dark:text-neutral-400 hover:text-blue-600 dark:hover:text-blue-400">
-        <span class="h-4 w-4 i-hugeicons-arrow-left-02"></span>
+        <span aria-hidden="true" class="h-4 w-4 i-hugeicons-arrow-left-02"></span>
         Jobs
       </StxLink>
       <h1 class="font-bold text-2xl text-neutral-900 tracking-tight dark:text-white">Job details</h1>
@@ -103,20 +104,15 @@ onMount(() => {
     </div>
     <Button :if="canRetry()" :disabled="isRetrying()" variant="primary" @click="handleRetry">
       <template #iconLeft>
-        <span :class="'h-4 w-4 ' + (isRetrying() ? 'animate-spin i-hugeicons-loading-03' : 'i-hugeicons-refresh')"></span>
+        <span aria-hidden="true" :class="'h-4 w-4 ' + (isRetrying() ? 'motion-safe:animate-spin i-hugeicons-loading-03' : 'i-hugeicons-refresh')"></span>
       </template>
       Retry job
     </Button>
   </header>
 
-  <div :if="isLoading()" class="flex items-center justify-center py-20 text-neutral-500 text-sm dark:text-neutral-400">
-    <span class="mr-2 h-5 w-5 animate-spin i-hugeicons-loading-03"></span>
-    Loading job
-  </div>
+  <div :if="isLoading()"><SkeletonDetail label="Loading job" :sections="2" /></div>
 
-  <div :if="!isLoading() && loadError()" role="alert" class="px-4 py-3 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 rounded-lg dark:border-red-900">
-    {{ loadError() }}
-  </div>
+  <ErrorBanner :if="!isLoading()" :message="loadError()" :loading="isLoading()" @retry="loadJob" />
 
   <EmptyState
     :if="!isLoading() && !loadError() && !hasJob()"

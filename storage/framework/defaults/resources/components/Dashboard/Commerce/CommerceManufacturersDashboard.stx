@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Select')
 <script client>
 import type { ManufacturerRecord, ManufacturerSummary } from '../../../../app/Actions/Dashboard/Commerce/manufacturer-records'
 import { DashboardApiError, dashboardApi } from '../../../../functions/dashboard-api'
@@ -113,10 +114,12 @@ function closeDialog(): void {
 }
 
 async function saveManufacturer(payload: ManufacturerWritePayload): Promise<void> {
+  if (saving())
+    return
   const current = editingRecord()
   const editing = dialogMode() === 'edit' && current !== null
   const path = editing
-    ? `/api/dashboard/commerce/manufacturers/${current.id}`
+    ? `/api/dashboard/commerce/manufacturers/${encodeURIComponent(String(current.id))}`
     : '/api/dashboard/commerce/manufacturers'
   saving.set(true)
   validationErrors.set({})
@@ -150,11 +153,11 @@ function closeDelete(): void {
 
 async function deleteManufacturer(): Promise<void> {
   const current = deletingRecord()
-  if (!current)
+  if (!current || deleting())
     return
   deleting.set(true)
   try {
-    await dashboardApi(`/api/dashboard/commerce/manufacturers/${current.id}`, { method: 'DELETE' })
+    await dashboardApi(`/api/dashboard/commerce/manufacturers/${encodeURIComponent(String(current.id))}`, { method: 'DELETE' })
     deletingRecord.set(null)
     pushToast('success', 'Manufacturer deleted')
     await loadManufacturers()
@@ -175,20 +178,20 @@ onMount(() => {
 </script>
 
 <div class="flex flex-col gap-6">
-  <PageHeader title="Manufacturers" description="Manage native Manufacturer records and their product relationships.">
+  <PageHeader title="Manufacturers" description="The companies that make your products.">
   <div class="flex gap-2">
     <Button variant="secondary" :loading="loading()" @click="loadManufacturers">
-      <span :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>
+      <span aria-hidden="true" :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>
       Refresh
     </Button>
     <Button @click="openAdd()">
-      <span class="h-4 w-4 i-hugeicons-add-01"></span>
+      <span aria-hidden="true" class="h-4 w-4 i-hugeicons-add-01"></span>
       Add manufacturer
     </Button>
   </div>
   </PageHeader>
 
-  <div :if="loadError()" class="p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ loadError() }}</div>
+  <ErrorBanner :message="loadError()" @retry="loadManufacturers()" />
 
   <MetricCards label="Manufacturer metrics" columns="grid-cols-2 lg:grid-cols-4" :items="metricCards()" />
 
@@ -207,7 +210,7 @@ onMount(() => {
       </label>
     </div>
 
-    <CommerceManufacturersTable :sort-reset-key="sort()" :records="visibleRecords()" :loading="loading()" @edit="openEdit" @delete="openDelete" />
+    <CommerceManufacturersTable :sort-reset-key="sort()" :page-reset-key="JSON.stringify([search(), featuredFilter(), countryFilter(), sort()])" :records="visibleRecords()" :loading="loading()" @edit="openEdit" @delete="openDelete" />
   </section>
 </div>
 

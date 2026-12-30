@@ -1,7 +1,9 @@
+import type { Faker, ModelOwnership, StacksModelStatic } from '@stacksjs/orm'
+import type { InferredEnumValidator, NumberValidatorType, StringValidatorType, TimestampValidatorType } from '@stacksjs/validation/runtime'
 import { customerOwnership, defineModel } from '@stacksjs/orm'
 import { schema } from '@stacksjs/validation/runtime'
 
-export default defineModel({
+const definition = {
   name: 'Cart',
   table: 'carts',
   primaryKey: 'id',
@@ -10,7 +12,7 @@ export default defineModel({
   // Rows belong to the caller's customer record, one hop from the user
   // (stacksjs/stacks#2375). Without this the generated writes are reachable by
   // any authenticated caller for any row.
-  ownership: customerOwnership(),
+  ownership: customerOwnership() as ModelOwnership,
 
   traits: {
     gdpr: { subject: { via: 'Customer' }, erasure: 'anonymize', basis: 'contract', purpose: 'Shopping cart' },
@@ -29,6 +31,7 @@ export default defineModel({
 
     useApi: {
       uri: 'carts',
+      routes: ['index', 'show'],
       middleware: ['auth'],
     },
 
@@ -42,71 +45,77 @@ export default defineModel({
     status: {
       default: 'active',
       order: 1,
-      fillable: true,
+      fillable: false,
+      guarded: true,
       validation: {
-        rule: schema.enum(['active', 'abandoned', 'converted', 'expired']),
+        rule: schema.enum(['active', 'abandoned', 'converted', 'expired']) as InferredEnumValidator<'active' | 'abandoned' | 'converted' | 'expired'>,
       },
-      factory: faker => faker.helpers.arrayElement(['active', 'abandoned', 'converted', 'expired']),
+      factory: (faker: Faker): string => faker.helpers.arrayElement(['active', 'abandoned', 'converted', 'expired']),
     },
 
     totalItems: {
       default: 0,
       order: 2,
-      fillable: true,
+      fillable: false,
+      guarded: true,
       validation: {
-        rule: schema.number().min(0),
+        rule: schema.number().min(0) as NumberValidatorType,
       },
-      factory: faker => faker.number.int({ min: 0, max: 20 }),
+      factory: (faker: Faker): number => faker.number.int({ min: 0, max: 20 }),
     },
 
     subtotal: {
       default: 0,
       order: 3,
-      fillable: true,
+      fillable: false,
+      guarded: true,
       validation: {
-        rule: schema.number().min(0),
+        rule: schema.number().min(0) as NumberValidatorType,
       },
       // Integer minor units, like every commerce amount: 1999 is $19.99.
-      factory: faker => faker.number.int({ min: 1000, max: 20000 }),
+      factory: (faker: Faker): number => faker.number.int({ min: 1000, max: 20000 }),
     },
 
     taxAmount: {
       default: 0,
       order: 4,
-      fillable: true,
+      fillable: false,
+      guarded: true,
       validation: {
-        rule: schema.number().min(0),
+        rule: schema.number().min(0) as NumberValidatorType,
       },
-      factory: faker => faker.number.int({ min: 0, max: 1500 }),
+      factory: (faker: Faker): number => faker.number.int({ min: 0, max: 1500 }),
     },
 
     discountAmount: {
       default: 0,
       order: 5,
-      fillable: true,
+      fillable: false,
+      guarded: true,
       validation: {
-        rule: schema.number().min(0),
+        rule: schema.number().min(0) as NumberValidatorType,
       },
-      factory: faker => faker.number.int({ min: 0, max: 1000 }),
+      factory: (faker: Faker): number => faker.number.int({ min: 0, max: 1000 }),
     },
 
     total: {
       default: 0,
       order: 6,
-      fillable: true,
+      fillable: false,
+      guarded: true,
       validation: {
-        rule: schema.number().min(0),
+        rule: schema.number().min(0) as NumberValidatorType,
       },
-      factory: faker => faker.number.int({ min: 1000, max: 21500 }),
+      factory: (faker: Faker): number => faker.number.int({ min: 1000, max: 21500 }),
     },
 
     expiresAt: {
       order: 7,
       fillable: true,
       validation: {
-        rule: schema.timestamp().required(),
+        rule: schema.timestamp().required() as TimestampValidatorType,
       },
-      factory: (faker) => {
+      factory: (faker: Faker): string => {
         const date = faker.date.past()
         return date.toISOString().slice(0, 19).replace('T', ' ')
       },
@@ -117,9 +126,9 @@ export default defineModel({
       order: 8,
       fillable: true,
       validation: {
-        rule: schema.string().max(3),
+        rule: schema.string().max(3) as StringValidatorType,
       },
-      factory: faker => faker.helpers.arrayElement(['USD', 'EUR', 'GBP', 'JPY', 'AUD']),
+      factory: (faker: Faker): string => faker.helpers.arrayElement(['USD', 'EUR', 'GBP', 'JPY', 'AUD']),
     },
 
     notes: {
@@ -127,17 +136,18 @@ export default defineModel({
       order: 9,
       fillable: true,
       validation: {
-        rule: schema.string().max(1000),
+        rule: schema.string().max(1000) as StringValidatorType,
       },
-      factory: faker => faker.lorem.sentence(),
+      factory: (faker: Faker): string => faker.lorem.sentence(),
     },
 
     appliedCouponId: {
       order: 10,
-      fillable: true,
+      fillable: false,
+      guarded: true,
       validation: {
         // Optional: a cart without a coupon is the common case.
-        rule: schema.string(),
+        rule: schema.string() as StringValidatorType,
       },
       // Stored and shown, never resolved: nothing redeems or joins on it yet,
       // so what it holds is left to the feature that does. No factory, so a
@@ -154,8 +164,10 @@ export default defineModel({
       order: 11,
       unique: true,
       hidden: true,
+      fillable: false,
+      guarded: true,
       validation: {
-        rule: schema.string().max(255),
+        rule: schema.string().max(255) as StringValidatorType,
       },
     },
 
@@ -164,7 +176,7 @@ export default defineModel({
       order: 12,
       fillable: true,
       validation: {
-        rule: schema.enum(['cart', 'shipping', 'payment', 'placed']),
+        rule: schema.enum(['cart', 'shipping', 'payment', 'placed']) as InferredEnumValidator<'cart' | 'shipping' | 'payment' | 'placed'>,
       },
     },
 
@@ -173,7 +185,7 @@ export default defineModel({
       order: 13,
       fillable: true,
       validation: {
-        rule: schema.string().email().max(255),
+        rule: schema.string().email().max(255) as StringValidatorType,
       },
     },
 
@@ -182,7 +194,7 @@ export default defineModel({
       order: 14,
       fillable: true,
       validation: {
-        rule: schema.string().max(255),
+        rule: schema.string().max(255) as StringValidatorType,
       },
     },
 
@@ -191,7 +203,7 @@ export default defineModel({
       order: 15,
       fillable: true,
       validation: {
-        rule: schema.string().max(255),
+        rule: schema.string().max(255) as StringValidatorType,
       },
     },
 
@@ -200,7 +212,7 @@ export default defineModel({
       order: 16,
       fillable: true,
       validation: {
-        rule: schema.string().max(255),
+        rule: schema.string().max(255) as StringValidatorType,
       },
     },
 
@@ -209,7 +221,7 @@ export default defineModel({
       order: 17,
       fillable: true,
       validation: {
-        rule: schema.string().max(100),
+        rule: schema.string().max(100) as StringValidatorType,
       },
     },
 
@@ -218,7 +230,7 @@ export default defineModel({
       order: 18,
       fillable: true,
       validation: {
-        rule: schema.string().max(20),
+        rule: schema.string().max(20) as StringValidatorType,
       },
     },
 
@@ -232,7 +244,24 @@ export default defineModel({
       fillable: true,
       nullable: true,
       validation: {
-        rule: schema.string().max(64),
+        rule: schema.string().max(64) as StringValidatorType,
+      },
+    },
+
+    /**
+     * The `updated_at` this cart had when its abandonment was last announced
+     * as `commerce:cart.abandoned`. Null, or anything but the current
+     * `updated_at`, means the abandonment it is in now has not been announced.
+     * Written only by `dispatchAbandonedCartRecovery()`.
+     */
+    recoveryAnnouncedFor: {
+      order: 20,
+      nullable: true,
+      hidden: true,
+      fillable: false,
+      guarded: true,
+      validation: {
+        rule: schema.timestamp() as TimestampValidatorType,
       },
     },
   },
@@ -244,4 +273,8 @@ export default defineModel({
       notes: { input: 'longtext' },
     },
   },
-} as const)
+} as const
+
+const CartModel: StacksModelStatic<typeof definition> = defineModel(definition)
+
+export default CartModel

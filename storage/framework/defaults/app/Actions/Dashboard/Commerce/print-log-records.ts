@@ -1,3 +1,4 @@
+import { escapeCsvCell } from '../dashboard-csv'
 import {
   commerceEnum,
   commerceIdentifier,
@@ -41,7 +42,7 @@ export function printLogTimestamp(input: unknown): number {
 }
 
 export function normalizePrintLogRecord(
-  record: any,
+  record: unknown,
   printDeviceIds = new Set<string>(),
 ): PrintLogRecord {
   const id = commerceIdentifier(commerceValue(record, 'id', 'uuid'), 'Receipt')
@@ -98,8 +99,7 @@ export function summarizePrintLogs(records: PrintLogRecord[]): PrintLogSummary {
 }
 
 function csvCell(input: unknown): string {
-  const raw = String(input ?? '')
-  return /[",\n]/.test(raw) ? `"${raw.replaceAll('"', '""')}"` : raw
+  return escapeCsvCell(input)
 }
 
 export function printLogsToCsv(records: PrintLogRecord[]): string {

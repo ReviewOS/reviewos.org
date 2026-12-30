@@ -1,3 +1,11 @@
+@import('../UI/Button', '../UI/Select')
+<script server>
+import { readDashboardPageAvailability } from '@stacksjs/defaults/resources/functions/dashboard/page-availability'
+
+/** A panel made of listed pages is read by the people who run the business, not by its developer. */
+export const forDevelopers = readDashboardPageAvailability().pages === null
+defineClientPayload({ forDevelopers })
+</script>
 <script client>
 // The page every model gets for free (stacksjs/stacks#1838): a browsable,
 // sortable, filterable table over any model the app defines, with no
@@ -11,14 +19,15 @@
 // (Users, Teams, Subscribers) hosts it: it says which model, what the page is
 // called and where it lives, and puts its own summary above the table.
 import { useNavigation } from '@stacksjs/defaults/views/dashboard/composables/useNavigation'
-import { dashboardApi } from '@stacksjs/defaults/functions/dashboard-api'
+import { dashboardApi, dashboardDownload } from '@stacksjs/defaults/functions/dashboard-api'
 import type { ModelCustomAction, ModelRelationTarget, ModelWriteCapabilities } from '@stacksjs/defaults/functions/dashboard-model-record'
 import { deleteModelRecord, modelActionAsks, modelActionIconClass, modelActionNotice, modelActionsFor, modelDeleteNotice, modelDeleteWarning, modelListColumnNames, modelListFilters, modelRecordCreateHref, modelRecordEditHref, modelRecordHref, modelRelationCell, NO_WRITES, runModelAction, userInviteHref } from '@stacksjs/defaults/functions/dashboard-model-record'
 import type { ModelBulkResult } from '@stacksjs/defaults/functions/dashboard-model-bulk'
 import { deleteModelRecords, modelBulkActionConfirm, modelBulkActionScope, modelBulkActions, modelBulkDeleteConfirm, modelBulkDeleteTargets, modelBulkNotice, modelBulkTargets, runModelActionOnEach } from '@stacksjs/defaults/functions/dashboard-model-bulk'
 import type { ModelFieldDisplay, ModelFormattedValue } from '@stacksjs/defaults/functions/dashboard-model-format'
-import { modelCellDisplay, modelColumnIsNumeric } from '@stacksjs/defaults/functions/dashboard-model-format'
+import { midSentence, modelCellDisplay, modelColumnIsNumeric } from '@stacksjs/defaults/functions/dashboard-model-format'
 import { dashboardLoaderTimer, dashboardReloadingClass } from '@stacksjs/defaults/functions/dashboard-loading'
+import { parseDashboardDate } from '@stacksjs/defaults/functions/dashboard-dates'
 import type { ModelListFilter, ModelListFilterValue, ModelListFilterValues } from '@stacksjs/defaults/functions/dashboard-model-filters'
 import { modelFilterSummary, modelFiltersSet, modelListAddress } from '@stacksjs/defaults/functions/dashboard-model-filters'
 import { pushToast } from '@stacksjs/defaults/functions/toasts'
@@ -34,7 +43,9 @@ interface ColumnMeta {
 
 interface ResponseShape {
   modelName: string
+  primaryKey?: string
   modelLabel?: string
+  listLabel?: string
   tableName: string
   rows: Array<Record<string, unknown>>
   displayColumns: string[]
@@ -79,23 +90,40 @@ const home = useReactiveProp('home', '')
 // Told when a record was deleted or acted on, so a host can read its summary again.
 
 const modelName = state('')
+// What the model calls its list (`dashboard.label`), when it says.
+const listLabel = state('')
 // The class name, for the one message that tells a developer what was looked for.
 const modelClass = state('')
 const tableName = state('')
+const primaryKey = state('id')
 const rows = state<Array<Record<string, unknown>>>([])
+function rowId(row: Record<string, unknown>): string {
+  return String(row[primaryKey()] ?? '')
+}
+
 const anonymizedIds = state<string[]>([])
 // Columns that hold another model's id, and what those records are called.
 const relations = state<Record<string, ModelRelationTarget>>({})
 const relationNames = state<Record<string, Record<string, string>>>({})
+const initialPage = Math.max(1, Number.parseInt(navigation.urlQuery('page') || '1', 10) || 1)
+const initialSort = navigation.urlQuery('sort') || ''
+const initialDir = navigation.urlQuery('dir') === 'asc' ? 'asc' : 'desc'
+
 const columnMeta = state<ColumnMeta[]>([])
 const totalCount = state(0)
-const page = state(1)
+const page = state(initialPage)
 // Text, as the dropdown reports it; a number where the range and the request use it.
 const perPage = state('25')
 const lastPage = state(1)
-const sort = state('')
-const dir = state<'asc' | 'desc'>('desc')
+const sort = state(initialSort)
+const dir = state<'asc' | 'desc'>(initialDir)
 const search = state(navigation.urlQuery('q') || '')
+let loadSeq = 0
+const failedThumbnails = state<Record<string, boolean>>({})
+
+function markThumbnailFailed(href: string): void {
+  failedThumbnails.set({ ...failedThumbnails(), [href]: true })
+}
 // A list opened from a record's panel arrives narrowed to that record.
 const filters = state<ModelListFilterValues>(modelListFilters(navigation.urlQuery('filters')))
 // What the list can be narrowed and ordered by. The server derives both from
@@ -144,7 +172,15 @@ const actionErrors = state<Record<string, string[]>>({})
 const bulkActions = derived(() => modelBulkActions(actions()))
 // A tick box is only drawn when there is something to do with a tick.
 const selectable = derived(() => migrated() && (bulkActions().length > 0 || writeCapabilities().destroy))
-const allSelected = derived(() => rows().length > 0 && rows().every(row => selected().includes(String(row.id))))
+const allSelected = derived(() => rows().length > 0 && rows().every(row => selected().includes(rowId(row))))
+const someSelected = derived(() => selected().length > 0 && !allSelected())
+const selectAllRef = useRef<HTMLInputElement>('selectAllCheckbox')
+
+effect(() => {
+  const input = selectAllRef.current
+  if (input)
+    input.indeterminate = someSelected()
+})
 const selectionLabel = derived(() => `${selected().length} selected`)
 const bulkBusy = derived(() => bulkProgress() !== null)
 const bulkProgressLabel = derived(() => {
@@ -155,7 +191,7 @@ const bulkProgressLabel = derived(() => {
 const slug = derived(() => hostedModel() || navigation.urlSegment(-1) || '')
 /** Where this list lives, for the pages it opens to come back to. */
 const listHref = derived(() => home() || `/models/${slug()}`)
-const title = derived(() => heading() || modelName())
+const title = derived(() => heading() || listLabel() || modelName())
 /** "user", "social post": the model in a sentence or on a button. */
 const oneRecord = derived(() => (modelName() || 'record').toLowerCase())
 // The columns erasure empties, for a row that has been anonymized.
@@ -193,6 +229,34 @@ const filterLabel = derived(() => {
   return n === 0 ? 'Filter' : `Filter (${n})`
 })
 
+const exportingFormat = state<'' | 'csv' | 'ndjson'>('')
+
+function exportHref(format: 'csv' | 'ndjson'): string {
+  const params = new URLSearchParams({ format, dir: dir() })
+  if (sort()) params.set('sort', sort())
+  if (search()) params.set('q', search())
+  const active = activeFilters()
+  if (Object.keys(active).length > 0) params.set('filters', JSON.stringify(active))
+  return `/api/dashboard/models/${encodeURIComponent(slug())}/export?${params.toString()}`
+}
+
+async function downloadExport(format: 'csv' | 'ndjson'): Promise<void> {
+  if (exportingFormat())
+    return
+  exportingFormat.set(format)
+  try {
+    await dashboardDownload(exportHref(format), `${slug()}-export.${format}`)
+  }
+  catch (cause) {
+    pushToast('error', `Could not export ${format.toUpperCase()}`, {
+      detail: cause instanceof Error ? cause.message : String(cause),
+    })
+  }
+  finally {
+    exportingFormat.set('')
+  }
+}
+
 // Not hidden while a query is in flight: what is on the page stays until the
 // answer replaces it.
 const isEmpty = derived(() => loaded() && !error() && migrated() && rows().length === 0)
@@ -203,14 +267,14 @@ const subtitle = derived(() => {
     return description()
   if (!migrated())
     return `The ${tableName()} table has not been created yet`
-  return description() || `${recordLabel()} in the ${tableName()} table`
+  return description() || (forDevelopers ? `${recordLabel()} in the ${tableName()} table` : recordLabel())
 })
 
 const deleteDescription = derived(() => {
   const row = confirmingDelete()
   if (!row)
     return ''
-  return modelDeleteWarning(`Row ${row.id}`, writeCapabilities().anonymize)
+  return modelDeleteWarning(`Row ${rowId(row)}`, writeCapabilities().anonymize)
 })
 
 // While a query is in flight the rows already there stay, dimmed and out of
@@ -219,11 +283,11 @@ const deleteDescription = derived(() => {
 const bodyClass = derived(() => dashboardReloadingClass(loading(), 'divide-black/5 divide-y dark:divide-white/8'))
 // A hosting page's heading is known from the first paint, so the box does not
 // change its wording when the answer comes.
-const searchPlaceholder = derived(() => `Search ${(heading() || modelName() || 'records').toLowerCase()}`)
-const loadingLabel = derived(() => `Loading ${(title() || 'records').toLowerCase()}`)
+const searchPlaceholder = derived(() => `Search ${midSentence(heading() || listLabel() || modelName() || 'records')}`)
+const loadingLabel = derived(() => `Loading ${midSentence(title() || 'records')}`)
 
 function formatDate(value: unknown): string {
-  const date = new Date(value as string | number)
+  const date = parseDashboardDate(value)
   if (Number.isNaN(date.getTime())) return String(value)
   return date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
@@ -308,7 +372,8 @@ function cellClass(column: ColumnMeta): string {
 
 function headerClass(column: ColumnMeta): string {
   const align = modelColumnIsNumeric(column) ? 'justify-end' : 'justify-start'
-  return `flex items-center gap-1 w-full ${align} font-medium text-[11px] uppercase tracking-wide text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 transition-colors`
+  // 44px tall on a phone, reaching into the cell's padding rather than stretching the row.
+  return `flex items-center gap-1 w-full min-h-11 -my-2 lg:min-h-0 lg:my-0 ${align} font-medium text-[11px] uppercase tracking-wide text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 transition-colors`
 }
 
 /** A heading that is not pressed: the same line of text, without the button's hover. */
@@ -318,14 +383,16 @@ function plainHeaderClass(column: ColumnMeta): string {
 }
 
 function sortIconClass(column: ColumnMeta): string {
-  if (sort() !== column.name) return 'h-3 w-3 opacity-0 group-hover:opacity-40 i-hugeicons-arrow-up-down'
+  if (sort() !== column.name) return 'h-3 w-3 opacity-40 lg:opacity-0 lg:group-hover:opacity-40 i-hugeicons-arrow-up-down'
   return dir() === 'asc' ? 'h-3 w-3 i-hugeicons-arrow-up-01' : 'h-3 w-3 i-hugeicons-arrow-down-01'
 }
 
 async function load() {
+  const seq = ++loadSeq
   if (!slug()) {
     error.set('Missing model slug in the URL.')
     loading.set(false)
+    loaded.set(true)
     return
   }
   loading.set(true)
@@ -345,20 +412,20 @@ async function load() {
     if (Object.keys(active).length > 0) params.set('filters', JSON.stringify(active))
     // The address says what the list is narrowed by, so it can be sent to
     // someone or come back to.
-    navigation.replacePath(modelListAddress(navigation.path(), search(), active))
+    navigation.replacePath(modelListAddress(navigation.path(), search(), active, { page: page(), sort: sort(), dir: dir() }))
 
     const data = await dashboardApi<ResponseShape>(`/api/dashboard/models/${encodeURIComponent(slug())}?${params}`)
+    if (seq !== loadSeq)
+      return
 
     modelName.set(data.modelLabel ?? data.modelName ?? '')
+    listLabel.set(data.listLabel ?? '')
     modelClass.set(data.modelName ?? '')
     tableName.set(data.tableName ?? '')
+    primaryKey.set(data.primaryKey ?? 'id')
     rows.set(data.rows ?? [])
     anonymizedIds.set((data.anonymizedIds ?? []).map(String))
     anonymizedColumns.set(data.anonymizedColumns ?? [])
-    // Only reassign when the column set actually changes. It is the same for
-    // every page and every sort of a given model, and re-rendering the
-    // header `:for` on each query both wastes work and trips a reconciler
-    // bug that leaves the columns rotated out of order.
     relations.set(data.relations ?? {})
     relationNames.set(data.relationNames ?? {})
     actions.set(data.actions ?? [])
@@ -369,9 +436,7 @@ async function load() {
     const every = data.columnMeta ?? []
     const shown = modelListColumnNames(every.map(column => column.name), data.listColumns, active)
     const nextColumns = shown.map(name => every.find(column => column.name === name)!).filter(Boolean)
-    const sameColumns = nextColumns.length === columnMeta().length
-      && nextColumns.every((c, i) => c.name === columnMeta()[i]?.name)
-    if (!sameColumns) columnMeta.set(nextColumns)
+    columnMeta.set(nextColumns)
     totalCount.set(data.totalCount ?? 0)
     lastPage.set(data.lastPage ?? 1)
     // For a component the app placed on this page: it follows the list.
@@ -382,12 +447,16 @@ async function load() {
     error.set(data.error ?? null)
   }
   catch (e) {
+    if (seq !== loadSeq)
+      return
     error.set(e instanceof Error ? e.message : String(e))
   }
   finally {
-    settle()
-    loading.set(false)
-    loaded.set(true)
+    if (seq === loadSeq) {
+      settle()
+      loading.set(false)
+      loaded.set(true)
+    }
   }
 }
 
@@ -447,22 +516,28 @@ function onPerPageChange() {
 // An anonymized account keeps its eye and loses its pencil and trash: there
 // is nothing left to edit, and deleting it again changes nothing.
 function isAnonymized(row: Record<string, unknown>): boolean {
-  return anonymizedIds().includes(String(row.id))
+  return anonymizedIds().includes(rowId(row))
+}
+
+function currentReturnHref(): string | undefined {
+  const base = home() || `/models/${slug()}`
+  const address = modelListAddress(base, search(), activeFilters(), { page: page(), sort: sort(), dir: dir() })
+  return home() || address !== `/models/${slug()}` ? address : undefined
 }
 
 // The eye and the pencil each open a page of the record's own, which comes
-// back to this list wherever it is hosted.
+// back to this list wherever it is hosted, keeping active search/filters/page.
 function startEdit(row: Record<string, unknown>) {
-  navigate(modelRecordEditHref(slug(), String(row.id), { from: home() || undefined }))
+  navigate(modelRecordEditHref(slug(), rowId(row), { from: currentReturnHref() }))
 }
 
 function startView(row: Record<string, unknown>) {
-  navigate(modelRecordHref(slug(), String(row.id), home() || undefined))
+  navigate(modelRecordHref(slug(), rowId(row), currentReturnHref()))
 }
 
 // Creating has a page of its own too.
 function openCreate(): void {
-  navigate(modelRecordCreateHref(slug(), home() || undefined))
+  navigate(modelRecordCreateHref(slug(), currentReturnHref()))
 }
 
 // A user is invited, not typed in: the account's holder chooses the password.
@@ -472,13 +547,13 @@ function openInvite(): void {
 
 /** The model's own actions this row is offered in a list. */
 function actionsFor(row: Record<string, unknown>): ModelCustomAction[] {
-  return modelActionsFor(actions(), rowActions(), String(row.id), 'row')
+  return modelActionsFor(actions(), rowActions(), rowId(row), 'row')
 }
 
 /** The name of the action running on this row, if one is. */
 function runningOn(row: Record<string, unknown>): string {
   const current = runningAction()
-  return current && current.id === String(row.id) ? current.name : ''
+  return current && current.id === rowId(row) ? current.name : ''
 }
 
 function openActionForm(action: ModelCustomAction, row: Record<string, unknown> | null): void {
@@ -501,27 +576,39 @@ function startAction(payload: { action: ModelCustomAction, record: Record<string
 async function runAction(action: ModelCustomAction, row: Record<string, unknown>, input: Record<string, unknown> = {}): Promise<void> {
   if (runningAction())
     return
-  runningAction.set({ name: action.name, id: String(row.id) })
-  const result = await runModelAction(slug(), String(row.id), action.name, input)
-  runningAction.set(null)
-  confirmingAction.set(null)
-  // A refusal of what was typed is answered where it was typed.
-  if (!result.ok && askingAction()) {
-    actionError.set(result.error)
-    actionErrors.set(result.errors ?? {})
-    return
+  runningAction.set({ name: action.name, id: rowId(row) })
+  try {
+    const result = await runModelAction(slug(), rowId(row), action.name, input)
+    confirmingAction.set(null)
+    // A refusal of what was typed is answered where it was typed.
+    if (!result.ok && askingAction()) {
+      actionError.set(result.error)
+      actionErrors.set(result.errors ?? {})
+      return
+    }
+    askingAction.set(null)
+    const notice = modelActionNotice(action, result)
+    pushToast(notice.tone, notice.title, { detail: notice.detail })
+    if (!result.ok)
+      return
+    modelPageStore.listChanged(slug())
+    if (result.redirect)
+      navigate(result.redirect)
+    else
+      // The row may read differently now, and be offered different actions.
+      await load()
   }
-  askingAction.set(null)
-  const notice = modelActionNotice(action, result)
-  pushToast(notice.tone, notice.title, { detail: notice.detail })
-  if (!result.ok)
-    return
-  modelPageStore.listChanged(slug())
-  if (result.redirect)
-    navigate(result.redirect)
-  else
-    // The row may read differently now, and be offered different actions.
-    await load()
+  catch (cause) {
+    confirmingAction.set(null)
+    const message = cause instanceof Error ? cause.message : String(cause)
+    if (askingAction())
+      actionError.set(message)
+    else
+      pushToast('error', action.label, { detail: message })
+  }
+  finally {
+    runningAction.set(null)
+  }
 }
 
 function confirmAction(): void {
@@ -531,16 +618,16 @@ function confirmAction(): void {
 }
 
 function isSelected(row: Record<string, unknown>): boolean {
-  return selected().includes(String(row.id))
+  return selected().includes(rowId(row))
 }
 
 function toggleSelected(row: Record<string, unknown>): void {
-  const id = String(row.id)
+  const id = rowId(row)
   selected.set(isSelected(row) ? selected().filter(candidate => candidate !== id) : [...selected(), id])
 }
 
 function toggleAllSelected(): void {
-  selected.set(allSelected() ? [] : rows().map(row => String(row.id)))
+  selected.set(allSelected() ? [] : rows().map(row => rowId(row)))
 }
 
 /** The selected rows an action is for: the server has said which rows it applies to. */
@@ -592,29 +679,43 @@ async function runBulk(pending = confirmingBulk(), input: Record<string, unknown
   if (!pending || bulkBusy())
     return
   const track = (done: number, total: number) => bulkProgress.set({ done, total })
-  let result: ModelBulkResult
-  if (pending.kind === 'delete')
-    result = await deleteModelRecords(slug(), bulkDeleteTargets(), track)
-  else
-    result = await runModelActionOnEach(slug(), bulkTargets(pending.action), pending.action.name, { input, progress: track })
-  bulkProgress.set(null)
-  // What was typed was refused by the first record: nothing ran, and the
-  // form says which field and why.
-  if (Object.keys(result.invalid).length > 0) {
-    actionError.set(Object.keys(result.invalid).length === 1 ? 'Check the field marked below.' : `Check the ${Object.keys(result.invalid).length} fields marked below.`)
-    actionErrors.set(result.invalid)
-    return
+  try {
+    let result: ModelBulkResult
+    if (pending.kind === 'delete')
+      result = await deleteModelRecords(slug(), bulkDeleteTargets(), track)
+    else
+      result = await runModelActionOnEach(slug(), bulkTargets(pending.action), pending.action.name, { input, progress: track })
+    // What was typed was refused by the first record: nothing ran, and the
+    // form says which field and why.
+    if (Object.keys(result.invalid).length > 0) {
+      actionError.set(Object.keys(result.invalid).length === 1 ? 'Check the field marked below.' : `Check the ${Object.keys(result.invalid).length} fields marked below.`)
+      actionErrors.set(result.invalid)
+      return
+    }
+    askingAction.set(null)
+    confirmingBulk.set(null)
+    const notice = modelBulkNotice(pending.kind === 'delete' ? { kind: 'delete' } : { kind: 'action', label: pending.action.label }, modelName(), result)
+    pushToast(notice.tone, notice.title, { detail: notice.detail })
+    // Deleting every row of the final page would strand the viewer on an empty one.
+    // Anonymized rows remain in the table, so only count physically removed rows.
+    const removedCount = result.done - (result.anonymized ?? 0)
+    if (pending.kind === 'delete' && removedCount >= rows().length && page() > 1)
+      page.set(page() - 1)
+    if (result.done > 0)
+      modelPageStore.listChanged(slug())
+    await load()
   }
-  askingAction.set(null)
-  confirmingBulk.set(null)
-  const notice = modelBulkNotice(pending.kind === 'delete' ? { kind: 'delete' } : { kind: 'action', label: pending.action.label }, modelName(), result)
-  pushToast(notice.tone, notice.title, { detail: notice.detail })
-  // Deleting every row of the final page would strand the viewer on an empty one.
-  if (pending.kind === 'delete' && result.done >= rows().length && page() > 1)
-    page.set(page() - 1)
-  if (result.done > 0)
-    modelPageStore.listChanged(slug())
-  await load()
+  catch (cause) {
+    confirmingBulk.set(null)
+    const message = cause instanceof Error ? cause.message : String(cause)
+    if (askingAction())
+      actionError.set(message)
+    else
+      pushToast('error', 'Bulk action failed', { detail: message })
+  }
+  finally {
+    bulkProgress.set(null)
+  }
 }
 
 async function confirmDelete() {
@@ -622,8 +723,8 @@ async function confirmDelete() {
   if (!row) return
   saving.set(true)
   try {
-    const outcome = await deleteModelRecord(slug(), String(row.id))
-    const notice = modelDeleteNotice(`${modelName()} ${row.id}`, outcome)
+    const outcome = await deleteModelRecord(slug(), rowId(row))
+    const notice = modelDeleteNotice(`${modelName()} ${rowId(row)}`, outcome)
     pushToast('success', notice.title, { detail: notice.detail })
     confirmingDelete.set(null)
     // Deleting the last row of the final page would strand the viewer on an
@@ -664,11 +765,11 @@ onDestroy(() => {
       would stay empty for a title that only exists once the fetch resolves.
       `:text` bindings here stay reactive. -->
   <div class="flex flex-wrap gap-4 items-start justify-between">
-    <div class="min-w-0">
+    <div class="min-w-0" data-dashboard-page-heading>
       <h1 class="font-bold text-2xl text-neutral-900 truncate dark:text-white" :text="title()"></h1>
       <p class="mt-1 text-[13px] text-neutral-500 dark:text-neutral-400" :text="subtitle()"></p>
     </div>
-    <div class="flex gap-2 items-center">
+    <div class="flex flex-wrap gap-2 items-center">
       <Button
         :if="writeCapabilities().create && !writeCapabilities().invite"
         @click="openCreate"
@@ -684,6 +785,28 @@ onDestroy(() => {
         <span :text="'Invite ' + oneRecord()"></span>
       </Button>
       <Button
+        :if="migrated() && totalCount() > 0"
+        variant="secondary"
+        size="sm"
+        :loading="exportingFormat() === 'csv'"
+        :disabled="exportingFormat() !== ''"
+        @click="downloadExport('csv')"
+      >
+        <span :if="exportingFormat() !== 'csv'" aria-hidden="true" class="h-4 w-4 i-hugeicons-download-01"></span>
+        <span>Export CSV</span>
+      </Button>
+      <Button
+        :if="forDevelopers && migrated() && totalCount() > 0"
+        variant="secondary"
+        size="sm"
+        :loading="exportingFormat() === 'ndjson'"
+        :disabled="exportingFormat() !== ''"
+        @click="downloadExport('ndjson')"
+      >
+        <span :if="exportingFormat() !== 'ndjson'" aria-hidden="true" class="h-4 w-4 i-hugeicons-file-download"></span>
+        <span>Export NDJSON</span>
+      </Button>
+      <Button
         :if="migrated() && (filterable().length > 0 || activeFilterCount() > 0)"
         variant="secondary"
         size="sm"
@@ -691,7 +814,7 @@ onDestroy(() => {
         :pressed="showFilters()"
         @click="showFilters.set(!showFilters())"
       >
-        <span class="h-4 w-4 i-hugeicons-filter"></span>
+        <span aria-hidden="true" class="h-4 w-4 i-hugeicons-filter"></span>
         <span :text="filterLabel()"></span>
       </Button>
     </div>
@@ -727,7 +850,7 @@ onDestroy(() => {
 
   <!-- What is narrowing it now. Always in view, so a filtered list never looks like the whole of it. -->
   <div :if="filterChips().length > 0" data-filter-chips class="flex flex-wrap gap-2 items-center">
-    <span :for="chip in filterChips()" class="inline-flex gap-1.5 items-center pl-2.5 pr-1 h-7 text-[12px] text-neutral-700 dark:text-neutral-200 bg-neutral-100 dark:bg-white/10 rounded-full" :data-filter-chip="chip.column">
+    <span :for="chip in filterChips()" :key="chip.column" class="inline-flex gap-1.5 items-center pl-2.5 pr-1 h-7 text-[12px] text-neutral-700 dark:text-neutral-200 bg-neutral-100 dark:bg-white/10 rounded-full" :data-filter-chip="chip.column">
       <span class="font-medium" :text="chip.label + ':'"></span>
       <span class="max-w-[16rem] truncate" :text="chip.text"></span>
       <Button variant="ghost" size="xs" iconOnly :ariaLabel="'Clear ' + chip.label + ' filter'" @click="clearFilter(chip.column)">
@@ -743,7 +866,7 @@ onDestroy(() => {
       <span :if="bulkBusy()" :text="bulkProgressLabel()"></span>
     </p>
     <div class="flex flex-wrap gap-2 items-center">
-      <span :for="action in bulkActions()" class="contents">
+      <span :for="action in bulkActions()" :key="action.name" class="contents">
         <Button
           variant="secondary"
           size="sm"
@@ -762,27 +885,30 @@ onDestroy(() => {
         :disabled="bulkBusy() || bulkDeleteTargets().length === 0"
         @click="confirmingBulk.set({ kind: 'delete' })"
       >
-        <span aria-hidden="true" class="h-4 w-4 text-red-500 i-hugeicons-delete-02"></span>
+        <span aria-hidden="true" class="h-4 w-4 text-red-600 dark:text-red-400 i-hugeicons-delete-02"></span>
         Delete
       </Button>
       <Button variant="ghost" size="sm" :disabled="bulkBusy()" @click="selected.set([])">Clear</Button>
     </div>
   </div>
 
-  <div :if="error()" class="p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 rounded-xl dark:border-red-800">
-    <div class="flex gap-3 items-start">
-      <span class="flex-shrink-0 mt-0.5 h-5 w-5 text-red-500 i-hugeicons-alert-02"></span>
-      <div>
-        <h3 class="font-medium text-[13px] text-red-800 dark:text-red-200">Couldn't load <span :text="modelName()"></span></h3>
-        <p class="mt-1 text-[13px] text-red-600 dark:text-red-300" :text="error()"></p>
-        <p class="mt-2 text-[12px] text-red-500 dark:text-red-400">
-          Looked for an ORM model named <code :text="modelClass()"></code> and a table named <code :text="tableName()"></code>.
-        </p>
+  <div :if="error()" role="alert" class="p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 rounded-xl dark:border-red-800">
+    <div class="flex flex-wrap gap-3 items-start justify-between">
+      <div class="flex gap-3 items-start">
+        <span aria-hidden="true" class="flex-shrink-0 mt-0.5 h-5 w-5 text-red-600 dark:text-red-400 i-hugeicons-alert-02"></span>
+        <div>
+          <h3 class="font-medium text-[13px] text-red-800 dark:text-red-200">Couldn't load <span :text="modelName()"></span></h3>
+          <p class="mt-1 text-[13px] text-red-600 dark:text-red-300" :text="error()"></p>
+          <p class="mt-2 text-[12px] text-red-600 dark:text-red-400">
+            Looked for an ORM model named <code :text="modelClass()"></code> and a table named <code :text="tableName()"></code>.
+          </p>
+        </div>
       </div>
+      <Button variant="secondary" size="sm" @click="load">Try again</Button>
     </div>
   </div>
 
-  <div :if="loaded() && !loading() && !error() && !migrated()" role="status" class="p-12 text-center bg-white dark:bg-neutral-900 border border-black/8 rounded-xl dark:border-white/10">
+  <div :if="loaded() && !loading() && !error() && !migrated()" role="status" data-dashboard-card="default" class="p-12 text-center bg-white dark:bg-neutral-900 border border-black/8 rounded-xl dark:border-white/10">
     <span aria-hidden="true" class="mx-auto h-10 w-10 text-neutral-300 dark:text-neutral-600 i-hugeicons-database-sync-01"></span>
     <h3 class="mt-3 font-medium text-[15px] text-neutral-900 dark:text-white">
       The <code :text="tableName()"></code> table has not been created yet
@@ -792,8 +918,8 @@ onDestroy(() => {
     </p>
   </div>
 
-  <div :if="isEmpty()" class="p-12 text-center bg-white dark:bg-neutral-900 border border-black/8 rounded-xl dark:border-white/10">
-    <span class="mx-auto h-10 w-10 text-neutral-300 dark:text-neutral-600 i-hugeicons-database-01"></span>
+  <div :if="isEmpty()" data-dashboard-card="default" class="p-12 text-center bg-white dark:bg-neutral-900 border border-black/8 rounded-xl dark:border-white/10">
+    <span aria-hidden="true" class="mx-auto h-10 w-10 text-neutral-300 dark:text-neutral-600 i-hugeicons-database-01"></span>
     <h3 class="mt-3 font-medium text-[15px] text-neutral-900 dark:text-white">
       <span :if="activeFilterCount() > 0 || search()">Nothing matches those filters</span>
       <span :if="activeFilterCount() === 0 && !search()">No <span :text="modelName()"></span> records yet</span>
@@ -802,65 +928,72 @@ onDestroy(() => {
       <span :if="activeFilterCount() > 0 || search()">Try a broader search, or clear the filters.</span>
       <span :if="activeFilterCount() === 0 && !search()">Seed some with <code>./buddy seed</code>.</span>
     </p>
+    <div :if="activeFilterCount() > 0 || search()" class="mt-4">
+      <Button variant="secondary" size="sm" @click="clearFilters()">Clear filters</Button>
+    </div>
   </div>
 
-  <!-- Before the first answer: one quiet card where the table will be. No
-      column is known yet, so no table is drawn, and it says it is loading
-      only if that takes long enough to notice. -->
-  <QuietLoader :if="!loaded()" :slow="slow()" :label="loadingLabel()" />
+  <!-- Before the first answer: the shape of the table, in its frame. No
+      column is known yet, so it draws bars and no header, count or footer. -->
+  <SkeletonTable :if="!loaded()" :label="loadingLabel()" />
 
-  <div :if="loaded() && !error() && migrated() && rows().length > 0" class="overflow-hidden bg-white dark:bg-neutral-900 border border-black/8 rounded-xl dark:border-white/10">
+  <div :if="loaded() && !error() && migrated() && rows().length > 0" data-dashboard-card="default" class="overflow-hidden bg-white dark:bg-neutral-900 border border-black/8 rounded-xl dark:border-white/10" data-dashboard-table data-dashboard-framed="true">
     <div class="overflow-x-auto">
       <table class="min-w-full">
         <thead class="bg-neutral-50 dark:bg-white/5">
           <tr>
             <th :if="selectable()" scope="col" class="pl-3 pr-1 py-2 w-8">
               <input
+                ref="selectAllCheckbox"
                 type="checkbox"
                 aria-label="Select every row on this page"
                 :checked="allSelected()"
                 :disabled="loading() || bulkBusy() || rows().length === 0"
-                class="block h-4 w-4 text-blue-600 border-neutral-300 rounded"
+                class="block h-4 w-4 text-blue-600 border-neutral-300 rounded cursor-pointer disabled:cursor-not-allowed"
                 @change="toggleAllSelected()"
               />
             </th>
-            <th :for="column in columnMeta()" scope="col" class="px-3 py-2 whitespace-nowrap group" :aria-sort="sort() === column.name ? (dir() === 'asc' ? 'ascending' : 'descending') : null">
-              <button :if="canSort(column)" type="button" @click="toggleSort(column)" :class="headerClass(column)">
+            <th :for="column in columnMeta()" :key="column.name" scope="col" class="px-3 py-2 whitespace-nowrap group" :aria-sort="sort() === column.name ? (dir() === 'asc' ? 'ascending' : 'descending') : null">
+              <button :if="canSort(column)" type="button" @click="toggleSort(column)" :class="headerClass(column)" data-dashboard-muted>
                 <span>{{ column.label }}</span>
-                <span :class="sortIconClass(column)"></span>
+                <span aria-hidden="true" :class="sortIconClass(column)"></span>
               </button>
               <!-- Prose, a structure, or another record's name: nothing a list is ordered by. -->
-              <span :if="!canSort(column)" :class="plainHeaderClass(column)">{{ column.label }}</span>
+              <span :if="!canSort(column)" :class="plainHeaderClass(column)" data-dashboard-muted>{{ column.label }}</span>
             </th>
-            <th scope="col" class="right-0 sticky z-20 px-3 py-2 w-28 font-medium text-[11px] text-neutral-500 text-right tracking-wide uppercase dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-800 border-black/5 border-l dark:border-white/10">Actions</th>
+            <th scope="col" class="right-0 sticky z-20 px-3 py-2 w-28 font-medium text-[11px] text-neutral-500 text-right tracking-wide uppercase dark:text-neutral-400 bg-neutral-50 dark:bg-[#232323] border-black/10 border-l dark:border-white/15 shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.18)] dark:shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.55)]" data-dashboard-muted data-dashboard-sticky-cell>Actions</th>
           </tr>
         </thead>
 
         <tbody :class="bodyClass()" :aria-busy="loading() ? 'true' : null">
-          <tr :for="row in rows()" class="hover:bg-neutral-50 dark:hover:bg-white/5 transition-colors group">
+          <!-- One hover colour for the row and its sticky Actions cell, opaque so
+               the columns scrolling under that cell never show through it. -->
+          <tr :for="row in rows()" :key="rowId(row)" class="hover:bg-[var(--row-hover)] transition-colors [--row-hover:#fafafa] dark:[--row-hover:#232323] group">
             <td :if="selectable()" class="pl-3 pr-1 py-2 w-8">
               <input
                 type="checkbox"
-                :aria-label="'Select ' + modelName() + ' ' + row.id"
+                :aria-label="'Select ' + modelName() + ' ' + rowId(row)"
                 :checked="isSelected(row)"
                 :disabled="bulkBusy()"
-                class="block h-4 w-4 text-blue-600 border-neutral-300 rounded"
+                class="block h-4 w-4 text-blue-600 border-neutral-300 rounded cursor-pointer disabled:cursor-not-allowed"
                 @change="toggleSelected(row)"
               />
             </td>
-            <td :for="column in columnMeta()" :class="cellClass(column)" :title="cellValue(row, column)">
+            <td :for="column in columnMeta()" :key="column.name" :class="cellClass(column)" :title="cellValue(row, column)" data-dashboard-ink>
               <StxLink :if="relationHref(row, column)" :to="relationHref(row, column)" class="font-medium text-blue-600 dark:text-blue-400 hover:underline">{{ cellValue(row, column) }}</StxLink>
               <span :if="cellKind(row, column) === 'text'">{{ cellValue(row, column) }}</span>
               <ModelBadge :if="cellKind(row, column) === 'badge'" :text="cellValue(row, column)" :tone="cellTone(row, column)" />
               <span :if="cellKind(row, column) === 'removed'" class="italic text-neutral-500 dark:text-neutral-400">{{ cellValue(row, column) }}</span>
               <a :if="cellKind(row, column) === 'link'" :href="cellHref(row, column)" target="_blank" rel="noopener noreferrer" class="text-blue-600 dark:text-blue-400 hover:underline">{{ cellValue(row, column) }}</a>
-              <img :if="cellKind(row, column) === 'image'" :src="cellHref(row, column)" alt="" loading="lazy" class="inline-block object-cover h-7 w-7 bg-neutral-100 dark:bg-neutral-800 rounded" />
+              <img :if="cellKind(row, column) === 'image'" :src="cellHref(row, column)" alt="" loading="lazy" :class="failedThumbnails()[cellHref(row, column)] ? 'hidden' : 'inline-block object-cover h-7 w-7 bg-neutral-100 dark:bg-neutral-800 rounded'" @error="markThumbnailFailed(cellHref(row, column))" />
+              <span :if="cellKind(row, column) === 'image' && failedThumbnails()[cellHref(row, column)]" class="text-neutral-400 text-xs dark:text-neutral-500">-</span>
               <code :if="cellKind(row, column) === 'code'" class="font-mono text-[12px]">{{ cellValue(row, column) }}</code>
             </td>
-            <td class="right-0 sticky z-10 px-3 py-2 text-right bg-white dark:bg-neutral-900 group-hover:bg-neutral-50 dark:group-hover:bg-white/5 border-black/5 border-l dark:border-white/10 transition-colors">
+            <td class="right-0 sticky z-10 px-3 py-2 text-right bg-white dark:bg-neutral-900 group-hover:bg-[var(--row-hover)] border-black/10 border-l dark:border-white/15 shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.18)] dark:shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.55)] transition-colors" data-dashboard-sticky-cell>
               <ModelRecordActions
                 :record="row"
                 :modelName="modelName()"
+                :primaryKey="primaryKey()"
                 :canUpdate="writeCapabilities().update && !isAnonymized(row)"
                 :canDestroy="writeCapabilities().destroy && !isAnonymized(row)"
                 :actions="actionsFor(row)"
@@ -879,7 +1012,7 @@ onDestroy(() => {
     <div class="flex flex-wrap gap-3 items-center justify-between px-3 py-2 bg-neutral-50 dark:bg-white/5 border-black/5 border-t dark:border-white/10">
       <p class="flex gap-2 items-center text-[12px] text-neutral-500 dark:text-neutral-400">
         <span :text="rangeLabel()"></span>
-        <span :if="slow()" role="status" aria-label="Loading" class="h-3.5 w-3.5 animate-spin i-hugeicons-loading-03"></span>
+        <span :if="slow()" role="status" aria-label="Loading" class="h-3.5 w-3.5 motion-safe:animate-spin i-hugeicons-loading-03"></span>
       </p>
       <div class="flex gap-1 items-center">
         <Button variant="secondary" size="xs" :disabled="page() === 1" @click="goToPage(1)">First</Button>
@@ -928,6 +1061,7 @@ onDestroy(() => {
 
   <ModelActionForm
     :action="askingAction()?.action ?? null"
+    :slug="slug()"
     :note="actionFormNote()"
     :busy="Boolean(runningAction()) || bulkBusy()"
     :busyLabel="bulkProgressLabel()"

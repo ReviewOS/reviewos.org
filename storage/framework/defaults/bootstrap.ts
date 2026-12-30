@@ -45,7 +45,7 @@ import MaintenanceMiddleware from './app/Middleware/Maintenance'
 // `(req, next) => Response` shape. Without the adapter, `handle` would
 // return `undefined`, bun-router's chain treats that as a short-circuit
 // to an empty 200, and every route returns `200 OK Content-Length: 0`.
-route.use(MaintenanceMiddleware.toRouterHandler() as any)
+route.use(MaintenanceMiddleware.toRouterHandler())
 
 // Locale cookie + STX-style path redirect (`/locale/en` → `/en/…`).
 // Overridable by registering the same path in app routes first.
@@ -71,6 +71,12 @@ const selection = (globalThis as Record<string, unknown>).__stacksDefaultRouteBu
  */
 function mounts(bundle: keyof typeof DEFAULT_ROUTE_BUNDLE_FEATURES): boolean {
   return bundleMounts(selection, bundle, feature(DEFAULT_ROUTE_BUNDLE_FEATURES[bundle]))
+}
+
+/** Whether the app sells subscriptions: a `config/saas.ts` plan with a price. */
+function sellsPlans(): boolean {
+  const plans = (config as { saas?: { plans?: Array<{ pricing?: unknown[] }> } }).saas?.plans ?? []
+  return plans.some(plan => Array.isArray(plan.pricing) && plan.pricing.length > 0)
 }
 
 /**
@@ -173,9 +179,11 @@ async function registerDefaultBundles(): Promise<void> {
   }
 
   // The payment provider's webhook, which applies payments and refunds to
-  // orders. Gated with the commerce surface; it answers 401 until the driver's
-  // webhook secret is configured.
-  if (mounts('payments')) {
+  // orders and keeps subscriptions in step with Stripe. Mounted with the
+  // commerce surface, and in an app that sells `config/saas.ts` plans, whose
+  // subscriptions only reach the app through it; it answers 401 until the
+  // driver's webhook secret is configured.
+  if (mounts('payments') || bundleMounts(selection, 'payments', sellsPlans())) {
     await route.register(frameworkPath('defaults/routes/payments.ts'))
   }
 

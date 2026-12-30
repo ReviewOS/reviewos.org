@@ -62,9 +62,15 @@ export interface CampaignSummary {
   failedDeliveries: number
 }
 
-function value(record: any, ...keys: string[]): unknown {
+function value(record: unknown, ...keys: string[]): unknown {
+  if (!record || typeof record !== 'object')
+    return undefined
+  const getter = 'get' in record && typeof (record as { get?: unknown }).get === 'function'
+    ? (record as { get: (key: string) => unknown }).get.bind(record)
+    : null
+  const obj = record as Record<string, unknown>
   for (const key of keys) {
-    const result = typeof record?.get === 'function' ? record.get(key) : record?.[key]
+    const result = getter ? getter(key) : obj[key]
     if (result !== null && result !== undefined)
       return result
   }
@@ -105,7 +111,7 @@ function campaignStatus(input: unknown): CampaignStatus {
     : 'draft'
 }
 
-function groupedCounts(rows: any[], idKey: string): Map<string, Record<string, number>> {
+function groupedCounts(rows: readonly unknown[], idKey: string): Map<string, Record<string, number>> {
   const grouped = new Map<string, Record<string, number>>()
   for (const row of rows) {
     const id = text(value(row, idKey))
@@ -113,26 +119,30 @@ function groupedCounts(rows: any[], idKey: string): Map<string, Record<string, n
     if (!id || !status)
       continue
     const current = grouped.get(id) || {}
-    current[status] = number(value(row, 'count'))
+    current[status] = (current[status] || 0) + number(value(row, 'count'))
     grouped.set(id, current)
   }
   return grouped
 }
 
-function countMap(rows: any[], idKey: string): Map<string, number> {
+function countMap(rows: readonly unknown[], idKey: string): Map<string, number> {
   return new Map(rows.map(row => [
     text(value(row, idKey)),
     number(value(row, 'count')),
   ]))
 }
 
+function rate(count: number, sent: number): number {
+  return sent > 0 ? count / sent * 100 : 0
+}
+
 export function normalizeCampaigns(
-  campaignRows: any[],
-  listRows: any[],
-  membershipRows: any[],
-  sendRows: any[],
-  openedRows: any[],
-  clickedRows: any[],
+  campaignRows: readonly unknown[],
+  listRows: readonly unknown[],
+  membershipRows: readonly unknown[],
+  sendRows: readonly unknown[],
+  openedRows: readonly unknown[],
+  clickedRows: readonly unknown[],
   defaultCurrency = 'USD',
 ): { records: CampaignRecord[], summary: CampaignSummary, lists: CampaignListOption[], defaultCurrency: string } {
   const activeMembers = countMap(membershipRows, 'email_list_id')
@@ -154,7 +164,10 @@ export function normalizeCampaigns(
     const id = text(value(campaign, 'id'))
     const emailListId = text(value(campaign, 'email_list_id', 'emailListId'))
     const delivery = sends.get(id) || {}
-    const sentCount = delivery.sent || number(value(campaign, 'sent_count', 'sentCount'))
+    // A send changes status after provider feedback. Keep it in the rate denominator.
+    const sentCount = sends.has(id)
+      ? (delivery.sent || 0) + (delivery.delivered || 0) + (delivery.bounced || 0) + (delivery.complained || 0)
+      : number(value(campaign, 'sent_count', 'sentCount'))
     const openedCount = opens.get(id) || 0
     const clickedCount = clicks.get(id) || 0
     const list = listsById.get(emailListId)
@@ -173,16 +186,16 @@ export function normalizeCampaigns(
       emailListName: list?.name || (emailListId ? `Email list ${emailListId}` : 'Not assigned'),
       scheduledAt: text(value(campaign, 'scheduled_at', 'scheduledAt')),
       sentAt: text(value(campaign, 'sent_at', 'sentAt')),
-      audienceSize: list?.activeMembers || number(value(campaign, 'audience_size', 'audienceSize')),
+      audienceSize: list?.activeMembers ?? number(value(campaign, 'audience_size', 'audienceSize')),
       sentCount,
       queuedCount: delivery.queued || 0,
-      failedCount: delivery.failed || 0,
+      failedCount: (delivery.failed || 0) + (delivery.undelivered || 0),
       bouncedCount: delivery.bounced || 0,
       complainedCount: delivery.complained || 0,
       openedCount,
       clickedCount,
-      openRate: sentCount > 0 ? openedCount / sentCount * 100 : number(value(campaign, 'open_rate', 'openRate')),
-      clickRate: sentCount > 0 ? clickedCount / sentCount * 100 : number(value(campaign, 'click_rate', 'clickRate')),
+      openRate: sends.has(id) ? rate(openedCount, sentCount) : number(value(campaign, 'open_rate', 'openRate')),
+      clickRate: sends.has(id) ? rate(clickedCount, sentCount) : number(value(campaign, 'click_rate', 'clickRate')),
       conversionRate: number(value(campaign, 'conversion_rate', 'conversionRate')),
       budget: number(value(campaign, 'budget')),
       spent: number(value(campaign, 'spent')),
@@ -225,7 +238,13 @@ export function campaignWriteData(input: Record<string, unknown>, defaultCurrenc
   start_date: string | null
   end_date: string | null
 } {
-  const emailListId = Number(input.emailListId ?? input.email_list_id)
+  const list = input.emailListId === undefined ? input.email_list_id : input.emailListId
+  // Only an empty selection clears the audience. As with budget, keep
+  // malformed numbers distinguishable from null until validation.
+  const listId = typeof list === 'string' ? list.trim() : list
+  const emailListId = listId == null || listId === ''
+    ? null
+    : typeof listId === 'number' || (typeof listId === 'string' && /^\d+$/.test(listId)) ? Number(listId) : Number.NaN
   // Integer minor units of the campaign's currency: the dialog converts what
   // was typed through @stacksjs/commerce/money before sending it, and
   // validateCampaignWriteData refuses anything that is not a whole amount.
@@ -241,7 +260,7 @@ export function campaignWriteData(input: Record<string, unknown>, defaultCurrenc
     text: text(input.text).trim() || null,
     from_name: text(input.fromName ?? input.from_name).trim() || null,
     from_address: text(input.fromAddress ?? input.from_address).trim() || null,
-    email_list_id: Number.isInteger(emailListId) && emailListId > 0 ? emailListId : null,
+    email_list_id: emailListId,
     scheduled_at: text(input.scheduledAt ?? input.scheduled_at).trim() || null,
     budget: budget ? Number(budget) : null,
     spent: spent ? Number(spent) : 0,
@@ -252,13 +271,20 @@ export function campaignWriteData(input: Record<string, unknown>, defaultCurrenc
 }
 
 export function validateCampaignWriteData(
-  data: ReturnType<typeof campaignWriteData>,
+  data: ReturnType<typeof campaignWriteData> & { segment_definition?: string | null },
   now = new Date(),
 ): string {
   if (data.name.length < 3)
     return 'Campaign names must contain at least 3 characters.'
-  if (data.type === 'email' && !data.email_list_id)
+  const hasRecoverySegment = typeof data.segment_definition === 'string'
+    && data.segment_definition.trim().length > 0
+    && data.segment_definition.trim() !== '{}'
+    && data.segment_definition.trim() !== 'null'
+  const validList = data.email_list_id !== null && Number.isSafeInteger(data.email_list_id) && data.email_list_id > 0
+  if (data.type === 'email' && !validList && !hasRecoverySegment)
     return 'Email campaigns require an email list.'
+  if (data.email_list_id !== null && !validList)
+    return 'Choose a valid email list.'
   if (data.type === 'email' && !data.subject)
     return 'Email campaigns require a subject.'
   if (data.type === 'email' && !data.template)
@@ -272,6 +298,8 @@ export function validateCampaignWriteData(
     if (scheduledAt <= now.getTime())
       return 'Campaign schedule time must be in the future.'
   }
+  if (!/^[A-Z]{3}$/.test(data.currency))
+    return 'Enter a three-letter currency code.'
   if (data.budget !== null && !isMinorAmount(data.budget))
     return 'Campaign budgets must be a whole number of minor units, for example 1999 for 19.99.'
   if (!isMinorAmount(data.spent))

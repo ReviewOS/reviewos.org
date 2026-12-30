@@ -1,41 +1,29 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { waitlists } from '@stacksjs/commerce'
 import { response } from '@stacksjs/router'
+import { waitlistReportRange } from './WaitlistReportRange'
 
 export default new Action({
   name: 'WaitlistProduct Status Statistics',
   description: 'WaitlistProduct Status Statistics Action',
   method: 'GET',
-  async handle(request: RequestInstance) {
-    // Params arrive as strings; `getParam` has no type parameter to change
-    // that, and asking for `<Date>` only made the file stop typechecking
-    // while still handing the query layer a string.
-    const startDate = new Date(String(request.getParam('startDate')))
-    const endDate = new Date(String(request.getParam('endDate')))
+  async handle(request) {
+    const range = waitlistReportRange(request)
+    if (range instanceof Response)
+      return range
+    const { startDate, endDate } = range
 
-    if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()))
-      return response.json({ message: 'startDate and endDate must be valid dates.' }, 422)
-
-    const [
-      totalCount,
-      waitingCount,
-      notifiedCount,
-      purchasedCount,
-      conversionRates,
-    ] = await Promise.all([
-      waitlists.products.fetchCountBetweenDates(startDate, endDate),
-      waitlists.products.fetchCountByStatus('waiting', startDate, endDate),
-      waitlists.products.fetchCountByStatus('notified', startDate, endDate),
-      waitlists.products.fetchCountByStatus('purchased', startDate, endDate),
-      waitlists.products.fetchConversionRates(startDate, endDate),
-    ])
+    const conversionRates = await waitlists.products.fetchConversionRates(startDate, endDate)
+    const { statusBreakdown } = conversionRates
+    const totalCount = Object.values(statusBreakdown).reduce((sum, entry) => sum + Number(entry.count), 0)
 
     return response.json({
       totalCount,
       statusCounts: {
-        waiting: waitingCount,
-        notified: notifiedCount,
-        purchased: purchasedCount,
+        waiting: Number(statusBreakdown.waiting?.count ?? 0),
+        notified: Number(statusBreakdown.notified?.count ?? 0),
+        purchased: Number(statusBreakdown.purchased?.count ?? 0),
+        cancelled: Number(statusBreakdown.cancelled?.count ?? 0),
       },
       conversionRates,
     })

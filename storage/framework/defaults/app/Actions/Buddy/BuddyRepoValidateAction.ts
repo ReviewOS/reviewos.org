@@ -9,8 +9,8 @@ export default new Action({
   name: 'BuddyRepoValidateAction',
   description: 'Validate a repository path',
   method: 'POST',
-  async handle(request: RequestInstance) {
-    const path = request.get('path')
+  async handle(request) {
+    const path = request.get<string>('path')
 
     if (!path) {
       return response.json({ valid: false, error: 'No path provided' })

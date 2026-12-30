@@ -1,5 +1,7 @@
 import { Action } from '@stacksjs/actions/runtime'
-import { createSessionHandoff, resolveSocialSignIn, SocialSignInRefusedError } from '@stacksjs/auth'
+import { createSessionHandoff, greetingName, linkSocialAccount, optionalRequestUser, resolveSocialSignIn, SocialAccountError, SocialSignInRefusedError } from '@stacksjs/auth'
+import { dispatch } from '@stacksjs/events'
+import { logActivity } from '@stacksjs/orm'
 import { log } from '@stacksjs/logging'
 import { response } from '@stacksjs/router'
 import {
@@ -12,7 +14,7 @@ import {
   socialHandoffFailureRedirect,
   socialProvider,
 } from '@stacksjs/socials'
-import { safeSocialReturnPath, socialFlowCookieOptions, socialFlowPurpose } from './social-flow'
+import { configuredSocialReturnSchemes, handoffLanding, safeHandoffChallenge, safeSocialReturnPath, socialFlowCookieOptions, socialFlowPurpose } from './social-flow'
 
 /**
  * `GET|POST /auth/{provider}/callback` — complete a social sign-in
@@ -26,9 +28,11 @@ import { safeSocialReturnPath, socialFlowCookieOptions, socialFlowPurpose } from
  *    nonce, X's exchange gets the flow's PKCE verifier back.
  * 3. `resolveSocialSignIn` decides which local user that is (find-or-create,
  *    refusing to link an address the provider or the local account has not
- *    verified).
+ *    verified). A user it creates gets a personal team when
+ *    `auth.registration.personalTeams` is on, and `user:registered` fires.
  * 4. No session is minted here. The browser gets a 60-second, single-use
- *    handoff code in the fragment, bound to a new HttpOnly cookie, and
+ *    handoff code in the fragment, bound to a new HttpOnly cookie, on
+ *    `/login?redirect=<destination>` (see `handoffLanding`), and
  *    `useAuth().completeSocialLogin()` redeems it at `POST /auth/handoff`
  *    (SessionHandoffAction), which answers with the session. Bearer and
  *    refresh tokens therefore never appear in a URL or in browser history.
@@ -46,7 +50,7 @@ export default new Action({
   description: 'Completes a social provider OAuth flow and hands the browser a one-use sign-in code.',
   method: 'GET',
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const provider = String(request.getParam('provider') ?? '').toLowerCase()
 
     if (!isSocialProviderConfigured(provider))
@@ -99,18 +103,44 @@ export default new Action({
       if (descriptor.nonce) {
         // The driver already refuses a mismatched nonce when given one; this
         // also refuses a flow that somehow carried none.
-        if (!flow.nonce || identity.raw?.nonce !== flow.nonce)
+        const rawNonce = identity.raw && typeof identity.raw === 'object' ? (identity.raw as { nonce?: unknown }).nonce : undefined
+        if (!flow.nonce || rawNonce !== flow.nonce)
           return failure('Sign-in could not be completed. Please try again.')
         // Apple sends the name once, on the first authorization, in the form body.
         if (!identity.name)
           identity.name = appleDisplayName(field('user'))
       }
 
-      const { userId } = await resolveSocialSignIn(provider, identity)
+      const linkUserId = typeof flow.data?.linkUserId === 'number' ? flow.data.linkUserId : undefined
+      if (linkUserId !== undefined)
+        return await withClearedFlow(await linkFromSettings(request, provider, identity, linkUserId, safeSocialReturnPath(flow.data?.redirectTo, { allowedSchemes: [] }) ?? '/'))
 
-      const handoff = await createSessionHandoff(userId, { bindTo: 'cookie' })
-      const redirectTo = safeSocialReturnPath(flow.data?.redirectTo) ?? '/'
-      const redirect = socialHandoffCodeRedirect(handoff.code, { redirectTo })
+      const { userId, createdUser } = await resolveSocialSignIn(provider, identity)
+
+      // A first sign-in through a provider is a registration like any other:
+      // the same `user:registered` listeners (welcome mail, a default
+      // project, CRM sync) run for it as for RegisterAction. `provider` lets
+      // a listener tell the two apart; no terms fields are set, because no
+      // terms checkbox was ticked on this path.
+      if (createdUser) {
+        const email = identity.email?.trim().toLowerCase() ?? ''
+        dispatch('user:registered', {
+          id: userId,
+          email,
+          name: greetingName(identity.name ?? identity.nickname),
+          to: email,
+          provider,
+        })
+      }
+
+      const handoffChallenge = safeHandoffChallenge(flow.data?.handoffChallenge)
+      const handoff = await createSessionHandoff(
+        userId,
+        handoffChallenge ? { bindTo: { challenge: handoffChallenge } } : { bindTo: 'cookie' },
+      )
+      const allowedSchemes = configuredSocialReturnSchemes()
+      const redirectTo = safeSocialReturnPath(flow.data?.redirectTo, { allowedSchemes }) ?? '/'
+      const redirect = socialHandoffCodeRedirect(handoff.code, { redirectTo: handoffLanding(redirectTo), allowedSchemes })
       if (handoff.cookie)
         redirect.headers.append('Set-Cookie', handoff.cookie)
       return await withClearedFlow(redirect)
@@ -143,4 +173,31 @@ function appleDisplayName(value: string): string {
   catch {
     return ''
   }
+}
+
+/**
+ * Finish a connect started from account settings (`?intent=link`): link the
+ * provider account to the user who started it, who must still be the one
+ * signed in, and land back with `?social_linked=<provider>` or
+ * `?social_error=<message>`.
+ */
+async function linkFromSettings(request: RequestInstance, provider: string, identity: Parameters<typeof linkSocialAccount>[2], linkUserId: number, redirectTo: string): Promise<Response> {
+  const land = (key: string, value: string) => {
+    const target = new URL(redirectTo, 'https://stacks.invalid')
+    target.searchParams.set(key, value)
+    return new Response(null, { status: 303, headers: { 'Location': `${target.pathname}${target.search}`, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } })
+  }
+  const user = await optionalRequestUser(request)
+  if (!user?.id || Number(user.id) !== linkUserId)
+    return land('social_error', 'Sign in to the account you want to connect, then try again.')
+  try {
+    await linkSocialAccount(linkUserId, provider, identity)
+  }
+  catch (error) {
+    if (error instanceof SocialAccountError)
+      return land('social_error', error.message)
+    throw error
+  }
+  await logActivity({ type: 'account.social_linked', description: `Connected ${provider}`, subject: { type: 'User', id: linkUserId }, properties: { provider } })
+  return land('social_linked', provider)
 }

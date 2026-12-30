@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Select')
 <script client>
 import type { CustomerChoice } from '../../../../app/Actions/Dashboard/Commerce/commerce-choice-records'
 import type { RestaurantWaitlistRecord, RestaurantWaitlistWritePayload } from '../../../../app/Actions/Dashboard/Commerce/restaurant-waitlist-records'
@@ -34,7 +35,7 @@ const customerChoices = state<CustomerChoice[]>([])
 const customerMatches = state(0)
 const customerQuery = state('')
 let customerRequest = 0
-let customerTimer: ReturnType<typeof setTimeout> | null = null
+const searchCustomersSoon = useDebounce(() => { void loadCustomers(customerQuery().trim()) }, 250)
 
 async function loadCustomers(term: string): Promise<void> {
   const request = ++customerRequest
@@ -56,12 +57,6 @@ async function loadCustomers(term: string): Promise<void> {
       customerMatches.set(0)
     }
   }
-}
-
-function searchCustomersSoon(): void {
-  if (customerTimer)
-    clearTimeout(customerTimer)
-  customerTimer = setTimeout(() => { void loadCustomers(customerQuery().trim()) }, 250)
 }
 
 /** The choices to show: the search results, with the party's own customer kept in. */
@@ -111,6 +106,7 @@ effect(() => {
   const entry = record()
   if (!open()) {
     lastSync = ''
+    searchCustomersSoon.cancel()
     return
   }
 
@@ -122,6 +118,10 @@ effect(() => {
   reset(entry)
   customerQuery.set('')
   void loadCustomers('')
+})
+
+onDestroy(() => {
+  searchCustomersSoon.cancel()
 })
 
 /** The customer just chosen, by the id the select reports. */
@@ -138,6 +138,8 @@ function hydrateCustomer(selectedId: string): void {
 }
 
 function submitForm(): void {
+  if (busy())
+    return
   const payload: RestaurantWaitlistWritePayload = {
     customerId: relationId(customerId()),
     name: name().trim(),
@@ -153,8 +155,12 @@ function submitForm(): void {
   const position = optionalPositiveInteger(queuePosition())
   if (actual !== undefined)
     payload.actual_wait_time = actual
+  else if (mode() === 'edit')
+    (payload as unknown as Record<string, unknown>).actual_wait_time = null
   if (position !== undefined && position > 0)
     payload.queue_position = position
+  else if (mode() === 'edit')
+    (payload as unknown as Record<string, unknown>).queue_position = null
 
   emit('submit', payload)
 }
@@ -167,13 +173,13 @@ function errorMessages(): string[] {
 <Modal
   :isOpen="open()"
   :title="mode() === 'edit' ? 'Edit waitlist party' : 'Add waitlist party'"
-  description="Save this party through the WaitlistRestaurant model API."
+  description="Add the party and its contact details."
   size="lg"
   :closable="!busy()"
   @close="emit('close')"
 >
   <form id="restaurant-waitlist-entry-form" @submit.prevent="submitForm()">
-    <ul :if="errorMessages().length > 0" class="p-3 space-y-1 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">
+    <ul :if="errorMessages().length > 0" role="alert" class="p-3 space-y-1 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">
       <li :for="message in errorMessages()" :key="message">{{ message }}</li>
     </ul>
 

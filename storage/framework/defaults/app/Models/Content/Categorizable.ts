@@ -1,9 +1,11 @@
+import type { StacksModelStatic } from '@stacksjs/orm'
+import type { BooleanValidatorType, NumberValidatorType, StringValidatorType } from '@stacksjs/validation/runtime'
 import { defineModel } from '@stacksjs/orm'
 import { schema } from '@stacksjs/validation/runtime'
 
 // The CMS catalogue already exists in categorizables. Commerce's Category
 // model owns a different table and its IDs cannot be used by this pivot.
-export default defineModel({
+const definition = {
   name: 'Categorizable',
   table: 'categorizables',
   primaryKey: 'id',
@@ -11,7 +13,9 @@ export default defineModel({
   ownership: false,
   traits: { useTimestamps: true },
   indexes: [
-    { name: 'categorizables_type_slug_unique', columns: ['categorizable_type', 'slug'], unique: true },
+    // Scoped by owner (UNSCOPED_OWNER_ID = 0 for CMS catalogue rows), matching
+    // traitTableIndexSql() so multiple owners can share a category slug while
+    // catalogue rows stay unique per model type.
     { name: 'categorizables_owner_slug_unique', columns: ['categorizable_type', 'categorizable_id', 'slug'], unique: true },
   ],
   // The inverse of Post.belongsToMany.categories, mirroring Tag.belongsToMany.posts.
@@ -36,25 +40,25 @@ export default defineModel({
     name: {
       required: true,
       fillable: true,
-      validation: { rule: schema.string() },
+      validation: { rule: schema.string() as StringValidatorType },
     },
     slug: {
       required: true,
       fillable: true,
-      validation: { rule: schema.string() },
+      validation: { rule: schema.string() as StringValidatorType },
     },
     description: {
       required: false,
       nullable: true,
       fillable: true,
       type: 'text',
-      validation: { rule: schema.string() },
+      validation: { rule: schema.string() as StringValidatorType },
     },
     isActive: {
       required: true,
       fillable: true,
       default: true,
-      validation: { rule: schema.boolean() },
+      validation: { rule: schema.boolean() as BooleanValidatorType },
     },
     categorizableId: {
       // Runtime trait-table setup adds this column to older catalogues.
@@ -63,12 +67,16 @@ export default defineModel({
       required: true,
       fillable: true,
       default: 0,
-      validation: { rule: schema.number().integer().min(0) },
+      validation: { rule: schema.number().integer().min(0) as NumberValidatorType },
     },
     categorizableType: {
       required: true,
       fillable: true,
-      validation: { rule: schema.string() },
+      validation: { rule: schema.string() as StringValidatorType },
     },
   },
-} as const)
+} as const
+
+const CategorizableModel: StacksModelStatic<typeof definition> = defineModel(definition)
+
+export default CategorizableModel

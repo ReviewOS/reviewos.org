@@ -1,7 +1,9 @@
+import type { Faker, StacksModelStatic } from '@stacksjs/orm'
+import type { BooleanValidatorType, InferredEnumValidator, NumberValidatorType, StringValidatorType } from '@stacksjs/validation/runtime'
 import { defineModel } from '@stacksjs/orm'
 import { schema } from '@stacksjs/validation/runtime'
 
-export default defineModel({
+const definition = {
   name: 'EmailList',
   table: 'email_lists',
   primaryKey: 'id',
@@ -23,7 +25,9 @@ export default defineModel({
     useApi: {
       uri: 'email-lists',
       routes: ['index', 'store', 'show', 'update', 'destroy'],
-      middleware: ['auth'],
+      // List settings, not a person's rows: `auth` alone let any signed-in
+      // person change them.
+      middleware: { read: ['auth'], write: ['auth', 'role:admin'] },
     },
     useSearch: {
       displayable: ['id', 'name', 'slug', 'description', 'status', 'subscriberCount', 'activeCount'],
@@ -39,9 +43,9 @@ export default defineModel({
       required: true,
       fillable: true,
       validation: {
-        rule: schema.string().min(2).max(100),
+        rule: schema.string().min(2).max(100) as StringValidatorType,
       },
-      factory: faker => faker.helpers.arrayElement([
+      factory: (faker: Faker): string => faker.helpers.arrayElement([
         'Newsletter Subscribers', 'VIP Customers', 'Product Updates',
         'Beta Testers', 'Blog Subscribers', 'Marketing List',
         'Enterprise Leads', 'Event Attendees',
@@ -53,18 +57,18 @@ export default defineModel({
       required: false,
       fillable: true,
       validation: {
-        rule: schema.string().max(120),
+        rule: schema.string().max(120) as StringValidatorType,
       },
-      factory: faker => faker.helpers.slugify(faker.lorem.words(2)).toLowerCase(),
+      factory: (faker: Faker): string => faker.helpers.slugify(faker.lorem.words(2)).toLowerCase(),
     },
 
     description: {
       required: false,
       fillable: true,
       validation: {
-        rule: schema.string().max(500),
+        rule: schema.string().max(500) as StringValidatorType,
       },
-      factory: faker => faker.lorem.sentence(),
+      factory: (faker: Faker): string => faker.lorem.sentence(),
     },
 
     subscriberCount: {
@@ -72,9 +76,9 @@ export default defineModel({
       fillable: true,
       default: 0,
       validation: {
-        rule: schema.number().min(0),
+        rule: schema.number().min(0) as NumberValidatorType,
       },
-      factory: faker => faker.number.int({ min: 100, max: 25000 }),
+      factory: (faker: Faker): number => faker.number.int({ min: 100, max: 25000 }),
     },
 
     activeCount: {
@@ -82,9 +86,9 @@ export default defineModel({
       fillable: true,
       default: 0,
       validation: {
-        rule: schema.number().min(0),
+        rule: schema.number().min(0) as NumberValidatorType,
       },
-      factory: faker => faker.number.int({ min: 50, max: 20000 }),
+      factory: (faker: Faker): number => faker.number.int({ min: 50, max: 20000 }),
     },
 
     unsubscribedCount: {
@@ -92,9 +96,9 @@ export default defineModel({
       fillable: true,
       default: 0,
       validation: {
-        rule: schema.number().min(0),
+        rule: schema.number().min(0) as NumberValidatorType,
       },
-      factory: faker => faker.number.int({ min: 0, max: 500 }),
+      factory: (faker: Faker): number => faker.number.int({ min: 0, max: 500 }),
     },
 
     bouncedCount: {
@@ -102,9 +106,9 @@ export default defineModel({
       fillable: true,
       default: 0,
       validation: {
-        rule: schema.number().min(0),
+        rule: schema.number().min(0) as NumberValidatorType,
       },
-      factory: faker => faker.number.int({ min: 0, max: 100 }),
+      factory: (faker: Faker): number => faker.number.int({ min: 0, max: 100 }),
     },
 
     status: {
@@ -112,9 +116,9 @@ export default defineModel({
       fillable: true,
       default: 'active',
       validation: {
-        rule: schema.enum(['active', 'inactive', 'archived']),
+        rule: schema.enum(['active', 'inactive', 'archived']) as InferredEnumValidator<'active' | 'inactive' | 'archived'>,
       },
-      factory: faker => faker.helpers.arrayElement(['active', 'active', 'active', 'inactive']),
+      factory: (faker: Faker): string => faker.helpers.arrayElement(['active', 'active', 'active', 'inactive']),
     },
 
     // Yes or no, and declared as one: a switch in a form, `true` or `false`
@@ -124,9 +128,9 @@ export default defineModel({
       fillable: true,
       default: true,
       validation: {
-        rule: schema.boolean(),
+        rule: schema.boolean() as BooleanValidatorType,
       },
-      factory: faker => faker.datatype.boolean(),
+      factory: (faker: Faker): boolean => faker.datatype.boolean(),
     },
 
     doubleOptIn: {
@@ -134,9 +138,9 @@ export default defineModel({
       fillable: true,
       default: true,
       validation: {
-        rule: schema.boolean(),
+        rule: schema.boolean() as BooleanValidatorType,
       },
-      factory: () => true,
+      factory: (): boolean => true,
     },
   },
 
@@ -147,4 +151,8 @@ export default defineModel({
       description: { input: 'longtext' },
     },
   },
-} as const)
+} as const
+
+const EmailListModel: StacksModelStatic<typeof definition> = defineModel(definition)
+
+export default EmailListModel

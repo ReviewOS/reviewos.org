@@ -1,3 +1,4 @@
+@import('../UI/ErrorBanner')
 <script client>
 import type {
   AnalyticsRange,
@@ -25,16 +26,23 @@ const emptyMessage = useReactiveProp('emptyMessage', 'No analytics data was reco
 const analytics = state<WebAnalyticsResponse | null>(null)
 const analyticsRange = state<AnalyticsRange>('month')
 const dateRangeDisplay = state('Last 30 days')
-const isLoading = state(false)
+const isLoading = state(true)
 const loadError = state('')
+let loadSeq = 0
 
 function formatNumber(value: number): string {
   return new Intl.NumberFormat().format(value)
 }
 
-function formatDateRange(start: string, end: string): string {
+function formatDateRange(start?: string | null, end?: string | null): string {
+  if (!start || !end)
+    return 'Selected period'
+  const startDate = new Date(start)
+  const endDate = new Date(end)
+  if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()))
+    return 'Selected period'
   const formatter = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
-  return `${formatter.format(new Date(start))} to ${formatter.format(new Date(end))}`
+  return `${formatter.format(startDate)} to ${formatter.format(endDate)}`
 }
 
 function currentRows(): BreakdownRow[] {
@@ -71,6 +79,14 @@ function rowName(row: BreakdownRow): string {
   return row.name
 }
 
+function rowEntries(row: BreakdownRow): number {
+  return 'entries' in row ? row.entries : 0
+}
+
+function rowViews(row: BreakdownRow): number {
+  return 'views' in row ? row.views : 0
+}
+
 function rowVisitors(row: BreakdownRow): number {
   return row.visitors
 }
@@ -85,25 +101,34 @@ function setAnalyticsRange(value: string | CustomEvent<string>): void {
   void loadAnalytics()
 }
 
-async function loadAnalytics(): Promise<void> {
+async function loadAnalytics(currentScope = scope()): Promise<void> {
+  const req = ++loadSeq
   isLoading.set(true)
   loadError.set('')
   try {
-    const data = await fetchWebAnalytics(analyticsRange(), scope())
+    const data = await fetchWebAnalytics(analyticsRange(), currentScope)
+    if (req !== loadSeq)
+      return
     analytics.set(data)
     dateRangeDisplay.set(formatDateRange(data.dateRange.start, data.dateRange.end))
   }
   catch (error) {
+    if (req !== loadSeq)
+      return
     loadError.set('Analytics data could not be loaded.')
     pushToast('error', 'Could not load analytics', { detail: String(error) })
   }
   finally {
-    isLoading.set(false)
+    if (req === loadSeq)
+      isLoading.set(false)
   }
 }
 
-onMount(() => {
-  void loadAnalytics()
+effect(() => {
+  const nextScope = scope()
+  const nextKind = kind()
+  void nextKind
+  void loadAnalytics(nextScope)
 })
 </script>
 
@@ -118,31 +143,29 @@ onMount(() => {
     @refresh="loadAnalytics"
   />
 
-  <div :if="loadError()" class="p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">
-    {{ loadError() }}
-  </div>
+  <ErrorBanner :message="loadError()" :loading="isLoading()" @retry="loadAnalytics" />
 
   <section class="grid gap-3 grid-cols-1 sm:grid-cols-3">
-    <div class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+    <div data-dashboard-card="default" class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
       <p class="text-gray-500 text-xs tracking-wide uppercase dark:text-neutral-400">Unique visitors</p>
       <p class="mt-2 font-semibold text-2xl text-gray-900 dark:text-white">{{ formatNumber(totalVisitors()) }}</p>
     </div>
-    <div class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+    <div data-dashboard-card="default" class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
       <p class="text-gray-500 text-xs tracking-wide uppercase dark:text-neutral-400">Page views</p>
       <p class="mt-2 font-semibold text-2xl text-gray-900 dark:text-white">{{ formatNumber(totalViews()) }}</p>
     </div>
-    <div class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+    <div data-dashboard-card="default" class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
       <p class="text-gray-500 text-xs tracking-wide uppercase dark:text-neutral-400">Recorded rows</p>
       <p class="mt-2 font-semibold text-2xl text-gray-900 dark:text-white">{{ formatNumber(currentRows().length) }}</p>
     </div>
   </section>
 
-  <section :show="kind() === 'pages'" class="overflow-hidden bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+  <section :show="kind() === 'pages'" data-dashboard-card="default" class="overflow-hidden bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
     <div class="px-4 py-3 border-b border-gray-200 dark:border-neutral-700">
       <h2 class="font-semibold text-gray-900 dark:text-white">Traffic timeline</h2>
       <p class="mt-1 text-gray-500 text-sm dark:text-neutral-400">Recorded page requests grouped by the selected period.</p>
     </div>
-    <div :if="trafficRows().length === 0" class="px-4 py-10 text-center text-gray-500 text-sm dark:text-neutral-400">
+    <div :if="!isLoading() && !loadError() && trafficRows().length === 0" class="px-4 py-10 text-center text-gray-500 text-sm dark:text-neutral-400">
       No page requests were recorded for this period.
     </div>
     <div :if="trafficRows().length > 0" class="overflow-x-auto">
@@ -155,7 +178,7 @@ onMount(() => {
           </tr>
         </thead>
         <tbody class="divide-gray-200 divide-y dark:divide-neutral-700">
-          <tr :for="point in trafficRows()">
+          <tr :for="point in trafficRows()" :key="point.date">
             <td class="px-4 py-3 text-gray-900 text-sm dark:text-white">{{ point.date }}</td>
             <td class="px-4 py-3 text-gray-500 text-right text-sm dark:text-neutral-300">{{ formatNumber(point.visitors) }}</td>
             <td class="px-4 py-3 text-gray-500 text-right text-sm dark:text-neutral-300">{{ formatNumber(point.pageViews) }}</td>
@@ -165,17 +188,15 @@ onMount(() => {
     </div>
   </section>
 
-  <section class="overflow-hidden bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+  <section data-dashboard-card="default" class="overflow-hidden bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
     <div class="px-4 py-3 border-b border-gray-200 dark:border-neutral-700">
       <h2 class="font-semibold text-gray-900 dark:text-white">{{ title() }} breakdown</h2>
       <p class="mt-1 text-gray-500 text-sm dark:text-neutral-400">Privacy-safe aggregates from recorded application requests.</p>
     </div>
 
-    <div :if="isLoading() && !analytics()" class="px-4 py-10 text-center text-gray-500 text-sm dark:text-neutral-400">
-      Loading analytics...
-    </div>
-    <div :if="!isLoading() && currentRows().length === 0" class="px-4 py-10 text-center">
-      <div class="mb-3 mx-auto h-8 w-8 text-gray-400 i-hugeicons-chart-line-data-02"></div>
+    <div :if="isLoading() && !analytics()"><SkeletonTable label="Loading analytics" :framed="false" :rows="6" :columns="3" /></div>
+    <div :if="!isLoading() && !loadError() && currentRows().length === 0" class="px-4 py-10 text-center">
+      <div aria-hidden="true" class="mb-3 mx-auto h-8 w-8 text-gray-400 i-hugeicons-chart-line-data-02"></div>
       <p class="font-medium text-gray-700 text-sm dark:text-neutral-200">No recorded data</p>
       <p class="mt-1 mx-auto max-w-xl text-gray-500 text-sm dark:text-neutral-400">{{ emptyMessage() }}</p>
     </div>
@@ -192,11 +213,11 @@ onMount(() => {
           </tr>
         </thead>
         <tbody class="divide-gray-200 divide-y dark:divide-neutral-700">
-          <tr :for="row in currentRows()" class="hover:bg-gray-50 dark:hover:bg-neutral-700/50">
+          <tr :for="row in currentRows()" :key="kind() + ':' + ('path' in row ? row.path : row.name)" class="hover:bg-gray-50 dark:hover:bg-neutral-700/50">
             <td class="px-4 py-3 font-medium text-gray-900 text-sm dark:text-white">{{ rowName(row) }}</td>
-            <td :show="kind() === 'pages'" class="px-4 py-3 text-gray-500 text-right text-sm dark:text-neutral-300">{{ formatNumber(row.entries || 0) }}</td>
+            <td :show="kind() === 'pages'" class="px-4 py-3 text-gray-500 text-right text-sm dark:text-neutral-300">{{ formatNumber(rowEntries(row)) }}</td>
             <td class="px-4 py-3 text-gray-500 text-right text-sm dark:text-neutral-300">{{ formatNumber(rowVisitors(row)) }}</td>
-            <td :show="kind() === 'pages' || kind() === 'referrers'" class="px-4 py-3 text-gray-500 text-right text-sm dark:text-neutral-300">{{ formatNumber(row.views || 0) }}</td>
+            <td :show="kind() === 'pages' || kind() === 'referrers'" class="px-4 py-3 text-gray-500 text-right text-sm dark:text-neutral-300">{{ formatNumber(rowViews(row)) }}</td>
             <td class="px-4 py-3 text-gray-500 text-right text-sm dark:text-neutral-300">{{ rowPercentage(row) }}%</td>
           </tr>
         </tbody>

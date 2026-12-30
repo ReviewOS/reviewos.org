@@ -1,0 +1,3 @@
+interface:
+  display_name: "Stacks Docs"
+  short_description: "Authoring, auditing, building, or configuring BunPress docs."

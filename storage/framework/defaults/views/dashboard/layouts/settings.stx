@@ -1,0 +1,327 @@
+<script server>
+import { dashboardPageVisibility } from '@stacksjs/defaults/resources/functions/dashboard/page-availability'
+import { resolveSettingsPaneLabels, translatedSettingsPanes } from '@stacksjs/defaults/resources/functions/dashboard/settings-panes-server'
+
+const isDashboardPageAvailable = dashboardPageVisibility()
+export const builtInPanes = translatedSettingsPanes().filter(item => isDashboardPageAvailable(item.href))
+export const settingsPaneLabels = resolveSettingsPaneLabels()
+export const tourAvailable = isDashboardPageAvailable('/onboarding')
+/** Editing the project's configuration, which a panel of listed pages leaves out unless it lists `/settings`. */
+export const projectSettings = isDashboardPageAvailable('/settings/config')
+defineClientPayload({ builtInPanes, projectSettings, settingsPaneLabels, tourAvailable })
+</script>
+
+@head
+<link rel="icon" href="/images/logos/favicon.svg" type="image/svg+xml" data-dashboard-app-icon>
+<link rel="icon" href="/images/logos/favicon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)" data-dashboard-app-icon>
+<link rel="stylesheet" href="/__deps/dashboard-theme.css">
+<link rel="stylesheet" href="/__deps/dashboard-icons.css">
+<script src="/__deps/dashboard-preferences.js"></script>
+<script src="/__deps/dashboard-theme.js" data-settings-router></script>
+@endhead
+
+<!-- Kept after the head block on purpose: stx lifts that block out before it
+     expands directives, so a directive written inside it reaches the browser as
+     text. Here it becomes a synchronous script ahead of the first painted element. -->
+@appearanceBootstrap({
+  storageKey: 'stacks-dashboard-appearance',
+  appearance: {
+    key: 'sidebarStyle',
+    attribute: 'appearance',
+    allowed: ['macos', 'arc'],
+    default: 'macos',
+  },
+  colorMode: {
+    key: 'colorMode',
+    attribute: 'color-mode',
+    default: 'system',
+  },
+})
+
+<script client>
+import type { ToastType } from '@stacksjs/defaults/functions/toasts'
+import { dismissToast, pauseToast, resumeToast, useToasts } from '@stacksjs/defaults/functions/toasts'
+import { navigate } from '@stacksjs/stx/composables/use-router'
+import { dragSettingsWindow, isNativeSettingsWindow, listenForSettingsPane, returnToDashboard, setSettingsWindowAppearance } from '@stacksjs/defaults/views/dashboard/composables/settings-window'
+import { projectConfigSections, sectionForConfig, projectConfigHref } from '@stacksjs/defaults/resources/functions/dashboard/project-config-sections'
+import { settingsPaneLabel } from '@stacksjs/defaults/resources/functions/dashboard/settings-panes'
+import { hasUnsavedProjectConfig, useProjectConfigInventory } from '@stacksjs/defaults/views/dashboard/composables/useProjectConfigEditor'
+import { useSettingsWindow } from '@stacksjs/defaults/views/dashboard/composables/useSettingsWindow'
+import { DASHBOARD_ONBOARDING_PATH, needsDashboardOnboarding } from '@stacksjs/defaults/views/dashboard/composables/dashboard-onboarding'
+import { dashboardPreferences } from '@stacksjs/defaults/views/dashboard/composables/useDashboardPreferences'
+import { useAppearance } from '@stacksjs/defaults/views/dashboard/composables/useAppearance'
+
+const { toasts } = useToasts()
+
+const toastIconClass = (type: ToastType) => `flex-shrink-0 h-5 w-5 mt-0.5 ${({
+  success: 'i-hugeicons-checkmark-circle-02 text-green-500 dark:text-green-400',
+  error: 'i-hugeicons-alert-02 text-red-500 dark:text-red-400',
+  warning: 'i-hugeicons-alert-circle text-yellow-500 dark:text-yellow-400',
+  info: 'i-hugeicons-information-circle text-blue-500 dark:text-blue-400',
+}[type] || 'i-hugeicons-information-circle text-gray-500 dark:text-neutral-400')}`
+
+const toastWrapperClass = (type: ToastType) => `pointer-events-auto overflow-hidden bg-white dark:bg-neutral-800 ring-1 ${({
+  success: 'ring-green-500/20',
+  error: 'ring-red-500/30',
+  warning: 'ring-yellow-500/20',
+  info: 'ring-blue-500/20',
+}[type] || 'ring-black/5 dark:ring-white/10')} rounded-lg shadow-lg`
+
+const settingsWindow = useSettingsWindow
+const inventory = useProjectConfigInventory
+const query = settingsWindow.query
+const browserNavOpen = settingsWindow.browserNavOpen
+const native = state(isNativeSettingsWindow())
+const builtIn = builtInPanes
+const activePath = settingsWindow.activePath
+
+const projectEntries = derived(() => {
+  if (!projectSettings)
+    return []
+  const populated = new Set(inventory.files().map(file => sectionForConfig(file.name)))
+  return projectConfigSections
+    .filter(section => section.id === 'general' || projectConfigHref(section.id) === activePath() || populated.has(section.id))
+    .map(section => ({ ...section, href: projectConfigHref(section.id), detail: '', keywords: section.description }))
+})
+
+const groups = derived(() => [
+  { id: 'project', label: 'Project', items: projectEntries().filter(section => section.id !== 'environment-schema') },
+  { id: 'environment', label: 'Environment', items: [...builtIn.filter(item => item.group === 'environment'), ...projectEntries().filter(section => section.id === 'environment-schema')] },
+  { id: 'dashboard', label: 'Dashboard', items: builtIn.filter(item => item.group === 'dashboard') },
+].filter(group => group.items.length > 0).map(group => ({ ...group, items: group.items.map(item => ({ detail: '', ...item })) })))
+
+const searchResults = derived(() => {
+  const terms = query().trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (!terms.length)
+    return []
+  const sections = projectEntries()
+  const files = inventory.files().flatMap((file) => {
+    const section = sections.find(item => item.id === sectionForConfig(file.name))
+    if (!section)
+      return []
+    return [{ id: file.name, label: file.title, href: projectConfigHref(section.id, file.name), detail: section.label, icon: 'i-f7-doc-text', tone: section.tone, keywords: `${file.name}.ts` }]
+  })
+  return [...groups().flatMap(group => group.items), ...files]
+    .filter(item => terms.every(term => `${item.label} ${item.keywords}`.toLowerCase().includes(term)))
+    .sort((left, right) => Number(right.label.toLowerCase() === terms.join(' ')) - Number(left.label.toLowerCase() === terms.join(' ')))
+})
+
+const settingsMain = useRef<HTMLElement>('settingsMain')
+
+function navigateSearchResult(href: string): void {
+  query.set('')
+  browserNavOpen.set(false)
+  navigate(href, { instant: true })
+  void nextTick(() => settingsMain.current?.focus({ preventScroll: true }))
+}
+
+function openSearchResult(): void {
+  const [first] = searchResults()
+  if (first)
+    navigateSearchResult(first.href)
+}
+
+function activateSearchLink(event: MouseEvent, href: string): void {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+    return
+  event.preventDefault()
+  navigateSearchResult(href)
+}
+
+let stopListening: (() => void) | undefined
+
+function attachSettingsPaneListener(): void {
+  stopListening?.()
+  stopListening = listenForSettingsPane((href) => {
+    navigate(href, { instant: true })
+    void nextTick(() => settingsMain.current?.focus({ preventScroll: true }))
+  })
+}
+
+onMount(() => {
+  if (projectSettings)
+    void inventory.load()
+})
+useEventListener('craft:ready', () => {
+  native.set(isNativeSettingsWindow())
+  attachSettingsPaneListener()
+})
+useEventListener('beforeunload', (event: BeforeUnloadEvent) => {
+  if (hasUnsavedProjectConfig()) {
+    event.preventDefault()
+    event.returnValue = ''
+  }
+})
+const appearance = useAppearance()
+onMount(() => {
+  dashboardPreferences.start()
+  const onboardingRoute = useRoute()
+  effect(() => {
+    if (tourAvailable && dashboardPreferences.ready() && needsDashboardOnboarding(dashboardPreferences.onboarding())
+      && onboardingRoute.query['dashboard-preview'] !== '1') {
+      const next = encodeURIComponent(onboardingRoute.fullPath || '/')
+      navigate(`${DASHBOARD_ONBOARDING_PATH}?next=${next}`, { replace: true, reload: true })
+    }
+  })
+})
+
+effect(() => {
+  native()
+  const mode = appearance.colorMode()
+  setSettingsWindowAppearance(mode)
+})
+
+const settingsToastHost = useRef<HTMLElement>('settingsToastHost')
+effect(() => {
+  const count = toasts().length
+  const host = settingsToastHost.current as (HTMLElement & { showPopover?: () => void, hidePopover?: () => void }) | null
+  if (!host || typeof host.showPopover !== 'function')
+    return
+  try {
+    if (count > 0) {
+      if (!host.matches(':popover-open'))
+        host.showPopover()
+    }
+    else if (host.matches(':popover-open')) {
+      host.hidePopover?.()
+    }
+  }
+  catch {
+    // Ignore unsupported or disconnected popover state
+  }
+})
+
+let stopWindowListening: (() => void) | undefined
+
+onMount(() => {
+  stopWindowListening = settingsWindow.listen()
+  attachSettingsPaneListener()
+})
+onDestroy(() => {
+  stopListening?.()
+  stopWindowListening?.()
+})
+</script>
+
+<a
+  href="#settings-main"
+  class="focus:fixed focus:left-4 focus:top-4 focus:z-[120] focus:px-3 focus:py-2 focus:font-medium focus:text-sm focus:text-white focus:bg-blue-600 focus:rounded-lg focus:shadow-lg sr-only focus:not-sr-only"
+>
+  Skip to main content
+</a>
+
+<div data-dashboard-settings class="dashboard-settings" :data-settings-native="String(native())">
+  <aside class="dashboard-settings-sidebar">
+    <div class="dashboard-settings-sidebar-chrome">
+      <SidebarHeader windowControls="native" />
+      <a href="/" class="dashboard-settings-back" @click="returnToDashboard($event, () => !hasUnsavedProjectConfig())">
+        <span class="i-f7-chevron-left" aria-hidden="true"></span>
+        Dashboard
+      </a>
+    </div>
+    <button type="button" class="dashboard-settings-mobile-menu" aria-controls="settings-navigation"
+      :aria-expanded="String(browserNavOpen())" @click="browserNavOpen.update(open => !open)">
+      Browse settings
+      <span class="i-f7-chevron-down" aria-hidden="true"></span>
+    </button>
+    <div id="settings-navigation" class="dashboard-settings-navigation" :data-menu-open="String(browserNavOpen())">
+      <DashboardSettingsSearch @open-result="openSearchResult" />
+      <nav aria-label="Settings" class="dashboard-settings-nav" data-stx-scroll="settings-navigation">
+        <div :if="!query().trim()">
+          <section :for="group in groups()" :key="group.id" class="dashboard-settings-nav-group">
+            <h2 :text="group.label"></h2>
+            <a :for="item in group.items" :key="item.href" :href="item.href" data-stx-link data-stx-transition="none" class="dashboard-settings-nav-item"
+              :aria-current="item.href === activePath() ? 'page' : null">
+              <span class="dashboard-settings-tile" :data-tone="item.tone" aria-hidden="true">
+                <span :class="item.icon"></span>
+              </span>
+              <span :text="item.label"></span>
+            </a>
+          </section>
+        </div>
+        <div :if="query().trim()" aria-label="Search results">
+          <a :for="item in searchResults()" :key="item.href" :href="item.href" class="dashboard-settings-nav-item" @click="activateSearchLink($event, item.href)">
+            <span class="dashboard-settings-tile" :data-tone="item.tone" aria-hidden="true">
+              <span :class="item.icon"></span>
+            </span>
+            <span class="min-w-0">
+              <span class="block" :text="item.label"></span>
+              <span :if="item.detail" class="dashboard-settings-result-detail" :text="item.detail"></span>
+            </span>
+          </a>
+          <p :if="searchResults().length === 0" class="dashboard-settings-search-empty" role="status">No matching settings</p>
+        </div>
+      </nav>
+    </div>
+  </aside>
+
+  <div class="dashboard-settings-detail">
+    <header class="dashboard-settings-toolbar" @mousedown="dragSettingsWindow($event)">
+      <div class="dashboard-settings-history" role="group" aria-label="Settings history">
+        <button type="button" aria-label="Back" disabled :disabled="settingsWindow.index() === 0" @click="goBack()">
+          <span class="i-f7-chevron-left" aria-hidden="true"></span>
+        </button>
+        <button type="button" aria-label="Forward" disabled :disabled="settingsWindow.index() >= settingsWindow.lastIndex()" @click="goForward()">
+          <span class="i-f7-chevron-right" aria-hidden="true"></span>
+        </button>
+      </div>
+      <h1 :text="settingsPaneLabel(activePath(), settingsPaneLabels)"></h1>
+    </header>
+    <main id="settings-main" ref="settingsMain" tabindex="-1" class="dashboard-settings-outlet" data-stx-content data-dashboard-content data-dashboard-settings-content>
+      <div class="dashboard-settings-pane" data-stx-scroll="settings">
+        <div class="dashboard-settings-inner">
+          @slot('content')
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<div ref="settingsToastHost" popover="manual" class="flex fixed inset-auto overflow-visible right-4 top-16 z-[110] flex-col gap-2 m-0 p-0 max-w-sm w-[calc(100%-2rem)] bg-transparent border-0 pointer-events-none">
+  <div aria-live="assertive" aria-atomic="false" class="flex flex-col gap-2">
+    <div
+      :for="toast in toasts().filter(item => item.type === 'error' || item.type === 'warning')"
+      :key="toast.id"
+      role="alert"
+      :class="toastWrapperClass(toast.type)"
+      @mouseenter="pauseToast(toast.id)"
+      @mouseleave="resumeToast(toast.id)"
+      @focusin="pauseToast(toast.id)"
+      @focusout="resumeToast(toast.id)"
+    >
+      <div class="flex gap-3 items-start p-4">
+        <div aria-hidden="true" :class="toastIconClass(toast.type)"></div>
+        <div class="flex-1 min-w-0">
+          <p class="font-medium text-gray-900 text-sm dark:text-neutral-100">{{ toast.title }}</p>
+          <p :if="toast.detail" class="mt-1 break-words text-gray-500 text-xs dark:text-neutral-400">{{ toast.detail }}</p>
+        </div>
+        <Button variant="ghost" size="xs" iconOnly ariaLabel="Dismiss notification" @click="dismissToast(toast.id)">
+          <span aria-hidden="true" class="h-4 w-4 i-hugeicons-cancel-01"></span>
+        </Button>
+      </div>
+    </div>
+  </div>
+  <div aria-live="polite" aria-atomic="false" class="flex flex-col gap-2">
+    <div
+      :for="toast in toasts().filter(item => item.type !== 'error' && item.type !== 'warning')"
+      :key="toast.id"
+      role="status"
+      :class="toastWrapperClass(toast.type)"
+      @mouseenter="pauseToast(toast.id)"
+      @mouseleave="resumeToast(toast.id)"
+      @focusin="pauseToast(toast.id)"
+      @focusout="resumeToast(toast.id)"
+    >
+      <div class="flex gap-3 items-start p-4">
+        <div aria-hidden="true" :class="toastIconClass(toast.type)"></div>
+        <div class="flex-1 min-w-0">
+          <p class="font-medium text-gray-900 text-sm dark:text-neutral-100">{{ toast.title }}</p>
+          <p :if="toast.detail" class="mt-1 break-words text-gray-500 text-xs dark:text-neutral-400">{{ toast.detail }}</p>
+        </div>
+        <Button variant="ghost" size="xs" iconOnly ariaLabel="Dismiss notification" @click="dismissToast(toast.id)">
+          <span aria-hidden="true" class="h-4 w-4 i-hugeicons-cancel-01"></span>
+        </Button>
+      </div>
+    </div>
+  </div>
+</div>

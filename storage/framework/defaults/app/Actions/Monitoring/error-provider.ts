@@ -15,11 +15,8 @@ import { dashboardHqClient, DashboardProviderUnavailableError, hqUnavailableReas
  * in a single file, so replacing the store later is a change here rather than
  * a change in nine actions.
  *
- * Read paths only. Resolving, ignoring, unresolving and deleting an error stay
- * exactly where they were and always act on the local store. A section reading
- * from a remote provider while writing to a local one would silently disagree
- * with itself, so the write actions are deliberately left untouched until a
- * provider exists that can actually accept a write.
+ * Read paths only. Group writes check the same driver and refuse hosted
+ * changes until BugHQ has a write API.
  */
 
 /**
@@ -137,7 +134,7 @@ export interface DashboardErrorsProvider {
   grouped: (query: DashboardErrorGroupQuery) => Promise<DashboardGroupedErrorPage>
   stats: () => Promise<DashboardErrorStats>
   timeline: () => Promise<DashboardErrorTimelinePoint[]>
-  byGroup: (type: string, message: string) => Promise<DashboardErrorRecord[]>
+  byGroup: (type: string, message: string, options?: { page?: number, perPage?: number }) => Promise<DashboardErrorRecord[]>
   byId: (id: string | number) => Promise<DashboardErrorRecord | undefined>
 }
 
@@ -198,8 +195,13 @@ function toGroupedError(row: Awaited<ReturnType<typeof errors.fetchGroupedPage>>
  * accepted (stacksjs/stacks#2915).
  */
 export function localErrorId(id: string | number): number | undefined {
-  const numeric = typeof id === 'number' ? id : Number.parseInt(String(id), 10)
-  return Number.isInteger(numeric) ? numeric : undefined
+  if (typeof id === 'number')
+    return Number.isSafeInteger(id) && id > 0 ? id : undefined
+  const text = String(id).trim()
+  if (!/^[1-9]\d*$/.test(text))
+    return undefined
+  const numeric = Number(text)
+  return Number.isSafeInteger(numeric) && numeric > 0 ? numeric : undefined
 }
 
 export const localErrorsProvider: DashboardErrorsProvider = {
@@ -209,7 +211,7 @@ export const localErrorsProvider: DashboardErrorsProvider = {
   },
   stats: () => errors.fetchStats(),
   timeline: () => errors.fetchTimeline(),
-  byGroup: (type, message) => errors.fetchByGroup(type, message),
+  byGroup: (type, message, options) => errors.fetchByGroup(type, message, options),
   byId: async (id) => {
     const numeric = localErrorId(id)
     return numeric === undefined ? undefined : errors.fetchById(numeric)
@@ -256,6 +258,14 @@ export function hqErrorsProvider(client: Pick<HqClient, 'issues'>, now: () => nu
     return result.data
   }
 
+  function compareSeen(left: string | null, right: string | null, direction: number): number {
+    const a = Date.parse(left ?? '')
+    const b = Date.parse(right ?? '')
+    if (Number.isNaN(a) || Number.isNaN(b))
+      return Number(Number.isNaN(a)) - Number(Number.isNaN(b))
+    return (a - b) * direction
+  }
+
   const typeOf = (issue: Issue): string => issue.errorType || 'Error'
   // BugHQ titles an issue `Type: message`.
   const messageOf = (issue: Issue): string =>
@@ -290,13 +300,15 @@ export function hqErrorsProvider(client: Pick<HqClient, 'issues'>, now: () => nu
       const search = query.search.toLowerCase()
       const matching = all
         .filter(issue => !query.type || typeOf(issue) === query.type)
-        .filter(issue => !search || `${issue.title} ${issue.culprit ?? ''}`.toLowerCase().includes(search))
+        .filter(issue => !search || `${typeOf(issue)} ${issue.title} ${issue.culprit ?? ''}`.toLowerCase().includes(search))
         .map(toGroup)
 
       const direction = query.direction === 'asc' ? 1 : -1
       const key = (group: DashboardGroupedError): string | number =>
-        query.sort === 'count' ? group.count : query.sort === 'type' ? group.type : query.sort === 'status' ? group.status : group.last_seen
+        query.sort === 'count' ? group.count : query.sort === 'type' ? group.type : group.status
       matching.sort((a, b) => {
+        if (query.sort === 'last_seen')
+          return compareSeen(a.last_seen, b.last_seen, direction)
         const left = key(a)
         const right = key(b)
         return (left < right ? -1 : left > right ? 1 : 0) * direction
@@ -313,7 +325,8 @@ export function hqErrorsProvider(client: Pick<HqClient, 'issues'>, now: () => nu
 
     async stats() {
       const all = await issues()
-      const since = now() - 86400000
+      const end = now()
+      const since = end - 86400000
       const sum = (status: DashboardErrorStatus): number =>
         all.filter(issue => toErrorStatus(issue.status) === status).reduce((total, issue) => total + issue.count, 0)
       return {
@@ -321,7 +334,10 @@ export function hqErrorsProvider(client: Pick<HqClient, 'issues'>, now: () => nu
         unresolved: sum('unresolved'),
         resolved: sum('resolved'),
         ignored: sum('ignored'),
-        last_24h: all.filter(issue => issue.lastSeen && Date.parse(issue.lastSeen) >= since).length,
+        last_24h: all.filter((issue) => {
+          const seen = Date.parse(issue.lastSeen ?? '')
+          return seen >= since && seen <= end
+        }).length,
         trend: 0,
       }
     },
@@ -330,8 +346,14 @@ export function hqErrorsProvider(client: Pick<HqClient, 'issues'>, now: () => nu
       throw new DashboardProviderUnavailableError('BugHQ has no hourly timeline to read yet. Open BugHQ for the full history.')
     },
 
-    async byGroup(type, message) {
-      return (await issues()).filter(issue => typeOf(issue) === type && messageOf(issue) === message).map(toRecord)
+    async byGroup(type, message, options) {
+      const page = Math.max(1, Math.trunc(options?.page ?? 1))
+      const perPage = Math.min(100, Math.max(1, Math.trunc(options?.perPage ?? 100)))
+      return (await issues())
+        .filter(issue => typeOf(issue) === type && messageOf(issue) === message)
+        .sort((a, b) => compareSeen(a.lastSeen, b.lastSeen, -1))
+        .slice((page - 1) * perPage, page * perPage)
+        .map(toRecord)
     },
 
     async byId(id) {
@@ -429,8 +451,12 @@ export function readErrorTimeline(): Promise<DashboardErrorsEnvelope<DashboardEr
   return readErrors([], provider => provider.timeline(), Array.isArray)
 }
 
-export function readErrorsByGroup(type: string, message: string): Promise<DashboardErrorsEnvelope<DashboardErrorRecord[]>> {
-  return readErrors([], provider => provider.byGroup(type, message), Array.isArray)
+export function readErrorsByGroup(
+  type: string,
+  message: string,
+  options?: { page?: number, perPage?: number },
+): Promise<DashboardErrorsEnvelope<DashboardErrorRecord[]>> {
+  return readErrors([], provider => provider.byGroup(type, message, options), Array.isArray)
 }
 
 export function readErrorById(id: string | number): Promise<DashboardErrorsEnvelope<DashboardErrorRecord | undefined>> {

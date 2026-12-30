@@ -1,3 +1,16 @@
+<script server>
+/*
+ * What the server can say before hydration. Every attribute below is bound
+ * again on the client, which takes over once mounted; until then the field is
+ * this HTML. Without it the field has no name for assistive tech, and a form
+ * posted without JavaScript sends nothing under the field's name. A prop bound
+ * to a client signal is not here (stx keeps it for the client), so only values
+ * the server knows are rendered.
+ */
+export const ssrName = typeof $props.name === 'string' ? $props.name : ''
+export const ssrLabel = [$props.ariaLabel, $props['aria-label'], $props.label].find(value => typeof value === 'string' && value !== '') ?? ''
+</script>
+
 <script client>
 interface SelectOption {
   value?: string | number
@@ -25,15 +38,18 @@ const emit = defineEmits(['change', 'update:value'])
 const generatedId = useId('select')
 
 const sizeClasses: Record<SelectSize, string> = {
-  xs: 'h-6 text-[11px] px-2',
-  sm: 'h-7 text-[12px] px-2.5',
-  md: 'h-8 text-[13px] px-3',
-  lg: 'h-9 text-[14px] px-3.5',
+  xs: 'h-6 leading-[22px] text-[11px] pl-2 py-0',
+  sm: 'h-7 leading-[26px] text-[12px] pl-2.5 py-0',
+  md: 'h-8 leading-[30px] text-[13px] pl-3 py-0',
+  lg: 'h-9 leading-[34px] text-[14px] pl-3.5 py-0',
 }
 
 const selectId = derived(() => liveId() || generatedId)
+const errorId = derived(() => `${selectId()}-error`)
+const hintId = derived(() => `${selectId()}-hint`)
+const describedBy = derived(() => liveError() ? errorId() : (liveHint() ? hintId() : null))
 const selectClass = derived(() => [
-  'w-full flex items-center justify-between gap-2 rounded-lg border transition-all duration-150',
+  'w-full rounded-lg border transition-all duration-150 whitespace-nowrap',
   // Its own text colour: without one the chosen value took the page's muted
   // colour and read as disabled beside an Input.
   'text-stone-900 dark:text-neutral-100',
@@ -44,7 +60,7 @@ const selectClass = derived(() => [
     : 'border-black/10 dark:border-white/15 focus:ring-blue-500/40 focus:border-blue-500/50 hover:border-black/20 dark:hover:border-white/25',
   liveDisabled()
     ? 'bg-black/5 dark:bg-white/5 text-neutral-400 cursor-not-allowed border-black/5 dark:border-white/10 opacity-40'
-    : 'bg-white dark:bg-white/10',
+    : 'bg-white dark:bg-white/10 cursor-pointer',
 ].join(' '))
 
 function optionValue(option: SelectOption | string | number): string | number {
@@ -76,26 +92,31 @@ function handleChange(event: Event): void {
   <template :if="liveLabel()">
     <label :for="selectId()" class="block mb-1.5 font-medium text-[13px] tracking-tight" :class="liveError() ? 'text-red-600 dark:text-red-400' : 'text-stone-600 dark:text-neutral-400'">
       <span :text="liveLabel()"></span>
-      <span :if="liveRequired()" class="ml-0.5 text-red-500">*</span>
+      <span :if="liveRequired()" aria-hidden="true" class="ml-0.5 text-red-600 dark:text-red-400">*</span>
     </label>
   </template>
 
   <div class="relative">
     <select
       data-ui-select
+      data-dashboard-field
+      @if(ssrName)name="{{ ssrName }}"@endif
+      @if(ssrLabel)aria-label="{{ ssrLabel }}"@endif
       :id="selectId()"
       :name="liveName() || null"
       :aria-label="liveAriaLabel() || liveLabel() || null"
       :aria-invalid="liveError() ? 'true' : null"
+      :aria-describedby="describedBy()"
       x-model="liveValue"
       :class="selectClass()"
       @change="handleChange"
       :disabled="liveDisabled()"
       :required="liveRequired()"
     >
-      <option :if="livePlaceholder()" value="" disabled>{{ livePlaceholder() }}</option>
+      <option :if="livePlaceholder()" value="" :disabled="liveRequired()">{{ livePlaceholder() }}</option>
       <option
         :for="option in liveOptions()"
+        :key="optionValue(option)"
         :value="optionValue(option)"
         :selected="String(optionValue(option)) === String(liveValue())"
         :disabled="optionDisabled(option)"
@@ -103,11 +124,25 @@ function handleChange(event: Event): void {
         {{ optionLabel(option) }}
       </option>
     </select>
-    <div class="flex absolute inset-y-0 right-0 items-center pr-2 pointer-events-none">
-      <div class="h-3.5 w-3.5 text-neutral-400 i-hugeicons-arrow-down-01"></div>
+    <div aria-hidden="true" class="flex absolute inset-y-0 right-0 items-center pr-2 pointer-events-none">
+      <div aria-hidden="true" class="h-3.5 w-3.5 text-neutral-400 i-hugeicons-arrow-down-01"></div>
     </div>
   </div>
 
-  <p :if="liveError()" class="mt-1.5 text-[12px] text-red-600 dark:text-red-400" :text="liveError()"></p>
-  <p :if="!liveError() && liveHint()" class="mt-1.5 text-[12px] text-stone-500 dark:text-neutral-400" :text="liveHint()"></p>
+  <p :if="liveError()" :id="errorId()" role="alert" class="mt-1.5 text-[12px] text-red-600 dark:text-red-400" :text="liveError()"></p>
+  <p :if="!liveError() && liveHint()" :id="hintId()" class="mt-1.5 text-[12px] text-stone-500 dark:text-neutral-400" :text="liveHint()"></p>
 </div>
+
+<style>
+select[data-ui-select] {
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  background-image: none;
+  white-space: nowrap;
+  padding-block: 0;
+}
+select[data-ui-select]::picker-icon {
+  display: none;
+}
+</style>

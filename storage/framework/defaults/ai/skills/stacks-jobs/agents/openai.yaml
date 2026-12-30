@@ -1,0 +1,5 @@
+interface:
+  display_name: "Stacks Jobs"
+  short_description: "Background jobs in app/Jobs/."
+policy:
+  allow_implicit_invocation: false

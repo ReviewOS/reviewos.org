@@ -1,0 +1,5 @@
+interface:
+  display_name: "Stacks Marketing Image"
+  short_description: "Create, generate, edit, or optimize images for marketing."
+policy:
+  allow_implicit_invocation: false

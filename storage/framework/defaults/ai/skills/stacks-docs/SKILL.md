@@ -1,6 +1,6 @@
 ---
 name: stacks-docs
-description: Use when auditing, writing, building or configuring Stacks documentation - source accuracy, generated references, snippets, links, BunPress navigation, metadata or SEO. Covers @stacksjs/docs and config/docs.ts.
+description: Use for BunPress docs - authoring, auditing, building, generated refs, links, SEO. Covers config/docs.ts.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -74,19 +74,22 @@ The framework provides these freshness checks. They are contributor tooling;
 an application need not carry the framework's documentation inventory.
 
 ```bash
-buddy docs:buddy:check
-buddy docs:artifacts:check
-buddy docs:capabilities:check
-buddy docs:desktop-matrix:check
-buddy docs:links:check
-buddy docs:snippets:check
-buddy docs:agent-counts:check
-buddy docs:native-skills:check
+buddy docs:buddy --check
+buddy docs:artifacts --check
+buddy docs:capabilities --check
+buddy docs:desktop-matrix --check
+buddy docs:links --check
+buddy docs:snippets --check
+buddy docs:agent-counts --check
+buddy docs:native-skills --check
 ```
 
 The corresponding command without `:check` regenerates an inventory where
-supported. `docs:links` reports links. `docs:snippets` writes an exception
-baseline, so fix broken examples instead of using it to accept regressions.
+supported. `docs:links` reports links to missing pages, `#anchors` their page
+does not render, and sidebar or nav entries in `config/docs.ts` that lead
+nowhere, so there is no need to script those checks. `docs:snippets` writes an
+exception baseline, so fix broken examples instead of using it to accept
+regressions.
 
 In a fresh contributor checkout, install the frozen dependency graph and build
 the packages listed by `.github/scripts/subpath-packages.ts`, as CI does, before
@@ -106,15 +109,33 @@ including a changed guide and a skill page. A successful build alone does not
 prove the prose or API examples are correct. For deployment work, read
 `stacks-deploy` and verify the CI run for the pushed commit plus the live docs.
 
-## Automated screen documentation
+## Screen documentation
 
-Use `buddy docs:screenshots` for an explicit UI inventory rather than one-off
-page captures. `config/screenshots.ts` uses `defineScreenshotConfig` from
-`@stacksjs/docs/screenshots`: pages describe purpose, concrete paths, profiles,
-readiness selectors, optional hooks and masks. Each profile owns a separate
-Bun WebView process. `--list` verifies template coverage without a browser;
-`--check` verifies the complete saved inventory, source/config hashes and PNG
-bytes. Failed or deliberately excluded screens remain visible in the manifest.
-Read `docs/guide/screenshots.md` for the full configuration and CI workflow.
+Use `buddy docs:screenshots` to picture every screen rather than one-off page
+captures. `config/screenshots.ts` uses `defineScreenshotConfig` from
+`@stacksjs/docs/screenshots`. Build `pages` with `screensFromViews()` from the
+same module: it reads the stx route table, so a new view is captured on the
+next run and a deleted one loses its pictures. Its `each` and `routes` rules
+assign the signed-in profile and bind a seeded example to each parameterised
+address; unbound ones stay listed as explained gaps. Hand-written pages are
+still accepted, alone or through `extra`. Each profile owns a separate Bun
+WebView process.
+
+`film: true` writes one walkthrough MP4 per viewport (encoded by the capture's
+browser and written by ts-videos; no FFmpeg) and
+`docs: { page, base }` writes a generated page of every screen. `--list`
+verifies the inventory and template coverage without a browser, `--publish`
+rebuilds films and page from the saved manifest, and `--check` verifies the
+saved output against source, config and file hashes. Failed or excluded
+screens remain visible in the manifest. `buddy docs:stories` is the separate
+tool for recorded journeys. Read `docs/guide/screenshots.md` for rules, the CI
+workflow that commits the output, troubleshooting and the reference.
+## Gotchas
+
+- `buddy dev` only starts the docs dev server when the app actually has a `docs/` directory.
+- Every bundled skill in `storage/framework/defaults/ai/skills/` must have a matching `docs/skills/<section>/<slug>.md` page and sidebar entry in `config/docs.ts` (`skills-docs-contract.test.ts`).
+- Always quote YAML frontmatter values containing `: ` (a colon plus space); unquoted colons silently blank out the rendered page title and description.
+- Screenshot captures (`config/screenshots.ts`) must use seeded accounts, keep real credentials out of committed artifacts, and never substitute phone-width web captures for native mobile app verification.
+
 Use seeded accounts, keep credentials out of artifacts, review every image, and
 verify native apps separately from phone-width web captures.

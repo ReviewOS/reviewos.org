@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Select', '../UI/ErrorBanner')
 <script client>
 import type { DiscountRecord, DiscountSummary } from '../../../../app/Actions/Dashboard/Commerce/discount-records'
 import { DashboardApiError, dashboardApi } from '../../../../functions/dashboard-api'
@@ -111,12 +112,14 @@ function closeDialog(): void {
 }
 
 async function saveDiscount(payload: Record<string, unknown>): Promise<void> {
+  if (saving())
+    return
   const current = editingRecord()
   const editing = dialogMode() === 'edit' && current !== null
   saving.set(true)
   validationErrors.set({})
   try {
-    await dashboardApi(editing ? `/api/dashboard/commerce/discounts/${current.id}` : '/api/dashboard/commerce/discounts', {
+    await dashboardApi(editing ? `/api/dashboard/commerce/discounts/${encodeURIComponent(String(current.id))}` : '/api/dashboard/commerce/discounts', {
       method: editing ? 'PATCH' : 'POST',
       body: payload,
     })
@@ -154,11 +157,11 @@ function closeDelete(): void {
 
 async function deleteDiscount(): Promise<void> {
   const current = deletingRecord()
-  if (!current)
+  if (!current || deleting())
     return
   deleting.set(true)
   try {
-    await dashboardApi(`/api/dashboard/commerce/discounts/${current.id}`, { method: 'DELETE' })
+    await dashboardApi(`/api/dashboard/commerce/discounts/${encodeURIComponent(String(current.id))}`, { method: 'DELETE' })
     deletingRecord.set(null)
     detailsRecord.set(null)
     pushToast('success', 'Discount deleted', { detail: current.title })
@@ -180,12 +183,12 @@ onMount(() => {
 <div class="flex flex-col gap-6">
   <PageHeader title="Discounts" description="Automatic discounts and discount codes: buy X get Y, volume tiers, amounts off and free shipping.">
   <div class="flex flex-wrap gap-2">
-    <Button variant="secondary" :loading="loading()" @click="load()"><span :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>Refresh</Button>
-    <Button @click="openAdd()"><span class="h-4 w-4 i-hugeicons-add-01"></span>Add discount</Button>
+    <Button variant="secondary" :loading="loading()" @click="load()"><span aria-hidden="true" :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>Refresh</Button>
+    <Button @click="openAdd()"><span aria-hidden="true" class="h-4 w-4 i-hugeicons-add-01"></span>Add discount</Button>
   </div>
   </PageHeader>
 
-  <div :if="loadError()" class="p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ loadError() }}</div>
+  <ErrorBanner :message="loadError()" :loading="loading()" @retry="load()" />
 
   <MetricCards label="Discount metrics" columns="grid-cols-2 lg:grid-cols-4" :items="metricCards()" />
 

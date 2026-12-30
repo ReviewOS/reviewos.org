@@ -1,0 +1,291 @@
+<script server>
+const { compact } = defineProps<{ compact?: boolean }>()
+export const compactThemePicker = compact === true
+defineClientPayload({ compactThemePicker })
+</script>
+
+<script client>
+import type { ColorMode } from '@stacksjs/defaults/views/dashboard/composables/useAppearance'
+import type { DashboardTheme, DashboardThemeSide } from '@stacksjs/defaults/views/dashboard/composables/dashboard-themes'
+import {
+  bundledDashboardThemes,
+  ORIGINAL_DASHBOARD_PALETTE,
+  resolveDashboardTheme,
+  ORIGINAL_DASHBOARD_THEME,
+} from '@stacksjs/defaults/views/dashboard/composables/dashboard-themes'
+import { COLOR_MODE_OPTIONS, useAppearance } from '@stacksjs/defaults/views/dashboard/composables/useAppearance'
+import { moveDashboardCardFocus } from '@stacksjs/defaults/views/dashboard/composables/dashboard-card-focus'
+import { useDashboardThemes } from '@stacksjs/defaults/views/dashboard/composables/useDashboardThemes'
+
+const themes = useDashboardThemes()
+const appearance = useAppearance()
+const colorMode = appearance.colorMode
+const systemDark = appearance.systemDark
+const installed = themes.installed
+const search = state('')
+const compact = {{ compactThemePicker }}
+const expanded = state(!compact)
+const initialThemeCount = 8
+
+type ThemeOption = Pick<DashboardTheme, 'id' | 'name' | 'description'>
+
+// The theme a dashboard starts with leads, then the look it had before.
+const [startingTheme, ...otherThemes] = bundledDashboardThemes()
+const bundled: readonly ThemeOption[] = [
+  startingTheme!,
+  {
+    id: ORIGINAL_DASHBOARD_THEME,
+    name: 'The Original',
+    description: 'The classic Stacks Admin Panel with your choice of sidebar style.',
+  },
+  ...otherThemes,
+]
+const showSearch = derived(() => expanded() && bundled.length + installed().length > 12)
+const groups = derived(() => [
+  { id: 'bundled', label: 'Bundled', themes: matchingThemes(bundled) },
+  ...(expanded() ? [{ id: 'installed', label: 'Your themes', themes: matchingThemes(installed()) }] : []),
+].filter(group => group.themes.length > 0))
+
+function matchingThemes(choices: readonly ThemeOption[]): readonly ThemeOption[] {
+  const query = search().trim().toLowerCase()
+  return query ? choices.filter(theme => `${theme.name} ${theme.description ?? ''}`.toLowerCase().includes(query)) : choices
+}
+
+function updateSearch(event: Event): void {
+  search.set((event.currentTarget as HTMLInputElement).value)
+}
+
+const pickers = [
+  { side: 'light', label: 'Light theme' },
+  { side: 'dark', label: 'Dark theme' },
+] as const
+
+const modeCards = derived(() => COLOR_MODE_OPTIONS.map((option) => {
+  const side = option.id === 'system' ? (systemDark() ? 'dark' : 'light') : option.id
+  const theme = resolveDashboardTheme(themes.preferences()[side], installed())
+  return { ...option, ...preview(side, theme, themes.tint()) }
+}))
+
+function preview(side: DashboardThemeSide, theme?: DashboardTheme, tint = true) {
+  const original = ORIGINAL_DASHBOARD_PALETTE[side]
+  const palette = theme?.[side] ?? original
+  const chrome = tint ? palette : original
+  const immersive = theme?.overview === 'immersive'
+  const inset = theme && !appearance.themeSidebarOverride() ? theme.layout === 'inset' : appearance.sidebarStyle() === 'arc'
+  return {
+    style: [
+      `--preview-window:${chrome.window}`,
+      `--preview-canvas:${palette.canvas}`,
+      `--preview-surface:${palette.surface}`,
+      `--preview-accent:${chrome.accentFill}`,
+      `--preview-hero-start:${palette.heroStart}`,
+      `--preview-hero-end:${palette.heroEnd}`,
+      `--preview-gap:${inset ? '4px' : '0'}`,
+    ].join(';'),
+    immersive,
+  }
+}
+
+function themeCards(side: DashboardThemeSide, choices: readonly ThemeOption[]) {
+  let visible = choices
+  if (!expanded() && choices.length > initialThemeCount) {
+    const initial = choices.slice(0, initialThemeCount)
+    const selected = themes.preferences()[side]
+    const extra = initial.some(theme => theme.id === selected) ? undefined
+      : choices.find(theme => theme.id === selected) ?? installed().find(theme => theme.id === selected)
+    visible = extra ? [...initial.slice(0, -1), extra] : initial
+  }
+  return visible.map(theme => ({
+    id: theme.id,
+    name: theme.name,
+    description: theme.description,
+    ...preview(side, resolveDashboardTheme(theme.id, installed())),
+  }))
+}
+
+function toggleThemeLibrary(): void {
+  expanded.update(value => !value)
+  if (!expanded())
+    search.set('')
+}
+
+function selectColorMode(mode: ColorMode): void {
+  appearance.setColorMode(mode)
+}
+
+function selectTheme(side: DashboardThemeSide, id: string): void {
+  themes.select(side, id)
+}
+</script>
+
+<style>
+.dashboard-theme-choice {
+  border-color: var(--dashboard-border, light-dark(#e7e5e4, #ffffff24));
+  background: var(--dashboard-surface, light-dark(#fff, #262626));
+}
+.dashboard-theme-choice:hover {
+  background: var(--dashboard-surface-muted, light-dark(#fafaf9, #333));
+}
+.dashboard-theme-choice[aria-pressed="true"] {
+  border-color: var(--dashboard-accent, light-dark(#2563eb, #60a5fa));
+  box-shadow: 0 0 0 1px var(--dashboard-accent, light-dark(#2563eb, #60a5fa));
+}
+.dashboard-theme-choice:focus-visible {
+  outline: 2px solid var(--dashboard-accent, light-dark(#2563eb, #60a5fa));
+  outline-offset: 3px;
+}
+.dashboard-theme-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px;
+}
+.dashboard-theme-choice-grid[data-color-modes] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.dashboard-theme-choice {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dashboard-theme-preview {
+  height: 5.25rem;
+  background: var(--preview-window, light-dark(#e7e7ec, #1c1c1e));
+  box-shadow: inset 0 0 0 1px rgb(127 127 127 / .18);
+}
+.dashboard-theme-preview[data-immersive="true"] .dashboard-theme-preview-page {
+  background: linear-gradient(155deg, var(--preview-hero-start), var(--preview-hero-end));
+}
+.dashboard-theme-preview[data-immersive="true"] .dashboard-theme-preview-page > span {
+  background: rgb(255 255 255 / .15);
+}
+.dashboard-theme-preview-nav {
+  width: 30%;
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 9px 5px;
+}
+.dashboard-theme-preview-nav > span {
+  height: 5px;
+  border-radius: 2px;
+  background: rgb(127 127 127 / .25);
+}
+.dashboard-theme-preview-nav > span:first-child {
+  background: var(--preview-accent, #007aff);
+}
+.dashboard-theme-preview-page {
+  display: grid;
+  flex: 1;
+  grid-template: 2fr 1fr / repeat(3, 1fr);
+  gap: 4px;
+  padding: 7px;
+  margin: var(--preview-gap, 0) var(--preview-gap, 0) var(--preview-gap, 0) 0;
+  border-radius: var(--preview-gap, 0);
+  background: var(--preview-canvas, light-dark(#f6f6f9, #121318));
+}
+.dashboard-theme-preview-page > span {
+  border-radius: 3px;
+  background: var(--preview-surface, light-dark(#fff, #27272a));
+}
+.dashboard-theme-preview-page > span:first-child {
+  grid-column: 1 / -1;
+  background: linear-gradient(155deg, var(--preview-hero-start, light-dark(#e4e4eb, #2d2e36)), var(--preview-hero-end, light-dark(#ececf1, #23242b)));
+}
+.onboarding-theme-picker:not([data-picker-compact="true"]) {
+  display: contents;
+}
+.onboarding-theme-picker[data-picker-compact="true"] .stx-settings-section {
+  margin-block: 0;
+}
+.onboarding-theme-picker[data-picker-compact="true"] .dashboard-theme-choice-grid {
+  gap: 7px;
+  padding: 8px 0;
+}
+.onboarding-theme-picker[data-picker-compact="true"] .dashboard-theme-choice-grid:not([data-color-modes]) {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.onboarding-theme-picker[data-picker-compact="true"] .dashboard-theme-choice {
+  padding: 5px;
+}
+.onboarding-theme-picker[data-picker-compact="true"] .dashboard-theme-preview {
+  height: 2.375rem;
+}
+.onboarding-theme-picker[data-picker-compact="true"] .dashboard-theme-preview-nav {
+  gap: 2px;
+  padding: 5px 3px;
+}
+.onboarding-theme-picker[data-picker-compact="true"] .dashboard-theme-preview-nav > span {
+  height: 3px;
+}
+.onboarding-theme-picker[data-picker-compact="true"] .dashboard-theme-preview-page {
+  padding: 4px;
+  gap: 2px;
+}
+</style>
+
+<template>
+<div class="onboarding-theme-picker" :data-picker-compact="String(compact)">
+<SettingsGroup header="Color mode" footer="Auto follows your device’s light or dark appearance.">
+  <div class="dashboard-theme-choice-grid" data-color-modes data-setting="color-mode" role="group" aria-label="Color mode" @keydown="moveDashboardCardFocus($event)">
+    <button
+      :for="mode in modeCards()"
+      type="button"
+      class="flex flex-col gap-2 p-2 text-left border rounded-xl dashboard-theme-choice"
+      :aria-pressed="String(colorMode() === mode.id)"
+      @click="selectColorMode(mode.id)"
+    >
+      <span class="flex overflow-hidden w-full rounded-lg dashboard-theme-preview" :style="mode.style" :data-immersive="String(mode.immersive)" aria-hidden="true">
+        <span class="dashboard-theme-preview-nav"><span></span><span></span><span></span></span>
+        <span class="dashboard-theme-preview-page"><span></span><span></span><span></span><span></span></span>
+      </span>
+      <span class="font-medium text-neutral-900 text-sm dark:text-white" :text="mode.label"></span>
+    </button>
+  </div>
+</SettingsGroup>
+
+<button :if="compact" type="button" class="font-medium text-sm underline" :aria-expanded="String(expanded())" @click="toggleThemeLibrary()" :text="expanded() ? 'Fewer themes' : 'More themes'">More themes</button>
+<div :if="!compact"><DashboardThemeManager /></div>
+
+<div :if="showSearch()" class="stx-settings-section" data-settings-section>
+  <label for="dashboard-theme-search" class="stx-settings-section-header">Find a theme</label>
+  <input
+    id="dashboard-theme-search"
+    type="search"
+    class="px-3 py-2 w-full text-sm border rounded-lg"
+    data-dashboard-field
+    placeholder="Search by name or description"
+    :value="search()"
+    @input="updateSearch($event)"
+  />
+  <p :if="groups().length === 0" class="mt-2 text-sm" data-dashboard-muted role="status">No themes match your search.</p>
+</div>
+
+<section :for="picker in pickers" class="stx-settings-section" data-settings-section>
+  <h3 class="stx-settings-section-header" :text="picker.label"></h3>
+  <div class="stx-settings-card" role="group" :aria-label="picker.label" :data-theme-side="picker.side" @keydown="moveDashboardCardFocus($event)">
+    <div :for="group in groups()" :data-theme-group="group.id">
+      <h4 :if="expanded()" class="pt-3 px-3 font-medium text-sm" data-dashboard-muted :text="group.label"></h4>
+      <div class="dashboard-theme-choice-grid">
+        <button
+          :for="theme in themeCards(picker.side, group.themes)"
+          type="button"
+          class="flex flex-col gap-2 p-2 text-left border rounded-xl dashboard-theme-choice"
+          :data-theme-id="theme.id"
+          :aria-pressed="String(themes.preferences()[picker.side] === theme.id)"
+          :title="compact ? theme.description : ''"
+          @click="selectTheme(picker.side, theme.id)"
+        >
+          <span class="flex overflow-hidden w-full rounded-lg dashboard-theme-preview" :style="theme.style" :data-immersive="String(theme.immersive)" aria-hidden="true">
+            <span class="dashboard-theme-preview-nav"><span></span><span></span><span></span></span>
+            <span class="dashboard-theme-preview-page"><span></span><span></span><span></span><span></span></span>
+          </span>
+          <span class="font-medium text-neutral-900 text-sm dark:text-white" :text="theme.name"></span>
+          <span :if="theme.description && !compact" class="text-neutral-500 text-xs dark:text-neutral-400" :text="theme.description"></span>
+        </button>
+      </div>
+    </div>
+  </div>
+</section>
+
+</div>
+</template>

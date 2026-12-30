@@ -1,9 +1,10 @@
 ---
 name: stacks-new-app
-description: Use when starting a Stacks app with buddy new or structuring one in its first days - choosing feature bundles, picking free dev ports, laying out layouts, partials, components and page data, setting theme tokens, placing plan limits, or running the first verification loop. Covers buddy new, the starter under resources/, config/ui.ts and config/css.ts.
+description: Use when starting/structuring a fresh Stacks app with buddy new - bundles, ports, layouts, first verify loop.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
+argument-hint: "[app name or setup step]"
 ---
 
 # From buddy new to a structured app
@@ -17,7 +18,15 @@ step names.
 ```bash
 buddy new my-app            # dashboard, marketing, monitoring, queue, realtime on
 buddy new my-app --minimal  # none of them; add back with ./buddy <feature>:install
+buddy new my-app --provider aws  # config/cloud.ts for one EC2 instance (also: hetzner, ssh)
 ```
+
+`--provider` picks the deploy target `config/cloud.ts` is written for. Without
+it an interactive shell is asked, and a non-interactive one gets `hetzner`, as
+before. `aws` writes a server-mode config (instance type, SSM instance profile,
+disk), notes the AWS keys in `.env.example`, and drops the SSH key from the
+deploy workflow, since an EC2 box is reached over SSM. `buddy new` prints the
+provider's next steps at the end.
 
 `buddy new --help` lists the flags, and every one of them does something.
 `./buddy list` shows the `<feature>:install` commands. Commerce, cms and forms

@@ -2,11 +2,22 @@
 
 The 13-section plan structure stays consistent across client types. What changes is the **content emphasis** within each section. This doc names the dominant patterns by client archetype.
 
+## Contents
+- [Archetype 1: B2B SaaS](#archetype-1---b2b-saas)
+- [Archetype 2: D2C Consumer App (Subscription)](#archetype-2---d2c-consumer-app-subscription)
+- [Archetype 3: Hybrid Hardware + Software](#archetype-3---hybrid-hardware--software)
+- [Archetype 4: Marketplace](#archetype-4---marketplace)
+- [Archetype 5: Developer Tool / Open Source](#archetype-5---developer-tool--open-source)
+- [Archetype 6: Deep-Tech / Scientific / Clinical](#archetype-6---deep-tech--scientific--clinical)
+- [Archetype 7: Commerce / DTC (non-subscription)](#archetype-7---commerce--dtc-non-subscription)
+- [How to use this doc when drafting a plan](#how-to-use-this-doc-when-drafting-a-plan)
+- [When the client doesn't fit cleanly](#when-the-client-doesnt-fit-cleanly)
+
 ## Archetype 1 - B2B SaaS
 
 ### Core characteristics
 - Subscription revenue
-- Often higher ACV ($1K-$100K+ per year)
+- Often higher ACV ($1K - $100K+ per year)
 - Sales-assisted or self-serve depending on tier
 - Buyer often different from user (champion vs. end-user)
 
@@ -40,10 +51,10 @@ The 13-section plan structure stays consistent across client types. What changes
 - Tier upgrades, seat expansion, usage-based add-ons
 
 ### Skills emphasis
-- `stacks-marketing-cold-email`, `stacks-marketing-programmatic-seo`, `stacks-marketing-competitors`, `stacks-marketing-seo-audit`, `stacks-marketing-ai-seo`
-- `stacks-marketing-ads` weighted toward LinkedIn + Google
-- `stacks-marketing-emails` for trial nurture + lifecycle
-- `stacks-marketing-pricing` for tier optimization
+- `cold-email`, `programmatic-seo`, `competitors`, `seo-audit`, `ai-seo`
+- `ads` weighted toward LinkedIn + Google
+- `emails` for trial nurture + lifecycle
+- `pricing` for tier optimization
 
 ### Tier-1 budget priority
 - SEO + content > everything else
@@ -56,7 +67,7 @@ The 13-section plan structure stays consistent across client types. What changes
 ## Archetype 2 - D2C Consumer App (Subscription)
 
 ### Core characteristics
-- Lower ACV ($5-$30/mo typically)
+- Lower ACV ($5 - $30/mo typically)
 - High volume, lower margin per user
 - App Store / Play Store as the primary acquisition surface
 - Lifecycle email + push for retention
@@ -93,10 +104,10 @@ The 13-section plan structure stays consistent across client types. What changes
 - In-app upsells
 
 ### Skills emphasis
-- `stacks-marketing-onboarding`, `stacks-marketing-paywalls`, `stacks-marketing-emails`
-- `stacks-marketing-ads`, `stacks-marketing-ad-creative` (heavy creative iteration)
-- `stacks-marketing-referrals`
-- `stacks-marketing-pricing` for annual default + tier consolidation
+- `onboarding`, `paywalls`, `emails`
+- `ads`, `ad-creative` (heavy creative iteration)
+- `referrals`
+- `pricing` for annual default + tier consolidation
 
 ### Tier-1 budget priority
 - ASO first (highest organic leverage)
@@ -143,11 +154,11 @@ The 13-section plan structure stays consistent across client types. What changes
 - Annual plan default for software
 
 ### Skills emphasis
-- `stacks-marketing-seo-audit` for Shopify product pages
-- `stacks-marketing-emails` for both hardware post-purchase and software lifecycle
-- `stacks-marketing-referrals` with gifting layer
-- `stacks-marketing-pricing` for blended-bundle math
-- `stacks-marketing-ads` with creative-heavy Meta presence
+- `seo-audit` for Shopify product pages
+- `emails` for both hardware post-purchase and software lifecycle
+- `referrals` with gifting layer
+- `pricing` for blended-bundle math
+- `ads` with creative-heavy Meta presence
 
 ### Tier-1 budget priority
 - Shopify product page optimization
@@ -194,10 +205,10 @@ The 13-section plan structure stays consistent across client types. What changes
 - Lead-gen vs. transaction-fee monetization
 
 ### Skills emphasis
-- `stacks-marketing-programmatic-seo` for city pages, vertical pages
-- `stacks-marketing-cold-email` for supply-side recruitment
-- `stacks-marketing-referrals` for both sides
-- `stacks-marketing-pricing` for take-rate decisions
+- `programmatic-seo` for city pages, vertical pages
+- `cold-email` for supply-side recruitment
+- `referrals` for both sides
+- `pricing` for take-rate decisions
 
 ### Tier-1 budget priority
 - Programmatic SEO build for one side
@@ -243,10 +254,10 @@ The 13-section plan structure stays consistent across client types. What changes
 - Support / SLA upsells
 
 ### Skills emphasis
-- `stacks-marketing-programmatic-seo` for docs
-- Less emphasis on traditional `stacks-marketing-ads`
-- Heavy `stacks-marketing-content-strategy` + technical content
-- `stacks-marketing-cold-email` to engineering leads at target companies
+- `programmatic-seo` for docs
+- Less emphasis on traditional `ads`
+- Heavy `content-strategy` + technical content
+- `cold-email` to engineering leads at target companies
 
 ### Tier-1 budget priority
 - Docs + technical content production
@@ -294,8 +305,8 @@ The 13-section plan structure stays consistent across client types. What changes
 
 ### Skills emphasis
 - Light traditional marketing
-- Heavy `stacks-marketing-product-marketing`, `stacks-marketing-sales-enablement`, `stacks-marketing-pricing`
-- `stacks-marketing-cold-email` to specific researchers / practitioners
+- Heavy `product-marketing`, `sales-enablement`, `pricing`
+- `cold-email` to specific researchers / practitioners
 - PR + investor marketing
 
 ### Tier-1 budget priority
@@ -342,10 +353,10 @@ The 13-section plan structure stays consistent across client types. What changes
 - Subscription option for repeat purchases
 
 ### Skills emphasis
-- `stacks-marketing-ads` + `stacks-marketing-ad-creative` (heavy weight)
-- `stacks-marketing-emails` for post-purchase + abandoned cart
-- `stacks-marketing-referrals` with gifting
-- `stacks-marketing-pricing` for bundles + subscription option
+- `ads` + `ad-creative` (heavy weight)
+- `emails` for post-purchase + abandoned cart
+- `referrals` with gifting
+- `pricing` for bundles + subscription option
 
 ### Tier-1 budget priority
 - Shopify storefront optimization

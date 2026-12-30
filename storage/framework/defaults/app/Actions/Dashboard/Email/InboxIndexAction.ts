@@ -1,7 +1,6 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { emailSDK } from '@stacksjs/email'
-import { dashboardMailbox, inboxActionError } from './inbox-request'
+import { dashboardMailbox, inboxActionError, isUnprovisionedInboxError } from './inbox-request'
 
 export interface InboxItem {
   messageId: string
@@ -22,9 +21,16 @@ export default new Action({
   method: 'GET',
   apiResponse: true,
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
+    let mailbox: string
     try {
-      const mailbox = dashboardMailbox(request)
+      mailbox = dashboardMailbox(request)
+    }
+    catch (err) {
+      return inboxActionError(err, 'Inbox messages could not be loaded.')
+    }
+
+    try {
       const emails = await emailSDK.getInbox(mailbox, { limit: 1000 })
 
       return {
@@ -34,6 +40,14 @@ export default new Action({
       }
     }
     catch (err) {
+      if (isUnprovisionedInboxError(err)) {
+        return {
+          mailbox,
+          total: 0,
+          emails: [],
+          unconfigured: true,
+        }
+      }
       return inboxActionError(err, 'Inbox messages could not be loaded.')
     }
   },

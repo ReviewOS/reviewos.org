@@ -1,3 +1,10 @@
+<script server>
+export const ssrName = typeof $props.name === 'string' ? $props.name : ''
+export const ssrLabel = [$props.ariaLabel, $props['aria-label'], $props.label].find(value => typeof value === 'string' && value !== '') ?? 'Checkbox'
+export const ssrLabelText = typeof $props.label === 'string' ? $props.label : ''
+export const ssrDescription = typeof $props.description === 'string' ? $props.description : ''
+</script>
+
 <script client>
 type CheckboxSize = 'sm' | 'md' | 'lg'
 
@@ -21,6 +28,16 @@ const sizeClasses: Record<CheckboxSize, { control: string, icon: string, label: 
 }
 
 const checkboxId = derived(() => liveId() || generatedId)
+const errorId = derived(() => `${checkboxId()}-error`)
+const descriptionId = derived(() => `${checkboxId()}-description`)
+const describedBy = derived(() => {
+  const ids: string[] = []
+  if (liveDescription())
+    ids.push(descriptionId())
+  if (liveError())
+    ids.push(errorId())
+  return ids.length ? ids.join(' ') : null
+})
 const hasCopy = derived(() => Boolean(liveLabel() || liveDescription()))
 const wrapperClass = derived(() => [
   'relative flex items-start',
@@ -29,12 +46,11 @@ const wrapperClass = derived(() => [
 ].join(' '))
 const controlClass = derived(() => [
   sizeClasses[liveSize()]?.control || sizeClasses.md.control,
-  'relative mt-0.5 flex shrink-0 items-center justify-center rounded border-2 transition-all duration-150',
+  'relative mt-0.5 flex shrink-0 items-center justify-center rounded border-2 transition-all duration-150 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500/40 peer-focus-visible:ring-offset-1',
   liveChecked() || liveIndeterminate()
     ? 'border-blue-600 bg-blue-600'
     : 'border-neutral-300 bg-white hover:border-blue-400 dark:border-neutral-600 dark:bg-neutral-900 dark:hover:border-blue-500',
   liveError() ? 'border-red-500' : '',
-  liveDisabled() ? 'opacity-60' : '',
 ].join(' '))
 const iconClass = derived(() => [
   sizeClasses[liveSize()]?.icon || sizeClasses.md.icon,
@@ -44,13 +60,21 @@ const iconClass = derived(() => [
 const labelClass = derived(() => [
   sizeClasses[liveSize()]?.label || sizeClasses.md.label,
   'font-medium',
-  liveDisabled() ? 'text-neutral-500 dark:text-neutral-500' : 'text-neutral-700 dark:text-neutral-200',
+  liveDisabled() ? 'text-neutral-500 dark:text-neutral-400' : 'text-neutral-700 dark:text-neutral-200',
 ].join(' '))
 const descriptionClass = derived(() => [
   sizeClasses[liveSize()]?.description || sizeClasses.md.description,
   'mt-0.5',
-  liveDisabled() ? 'text-neutral-300 dark:text-neutral-600' : 'text-neutral-500 dark:text-neutral-400',
+  liveDisabled() ? 'text-neutral-400 dark:text-neutral-400' : 'text-neutral-500 dark:text-neutral-400',
 ].join(' '))
+
+const inputRef = useRef<HTMLInputElement>('dashboardCheckboxInput')
+
+effect(() => {
+  const input = inputRef.current
+  if (input)
+    input.indeterminate = Boolean(liveIndeterminate())
+})
 
 function handleChange(event: Event): void {
   const target = event.target as HTMLInputElement
@@ -64,14 +88,18 @@ function handleChange(event: Event): void {
 <div>
   <label :class="wrapperClass()">
     <input
+      ref="dashboardCheckboxInput"
       :id="checkboxId()"
       type="checkbox"
+      @if(ssrName) name="{{ ssrName }}" @endif
       :name="liveName() || null"
+      aria-label="{{ ssrLabel }}"
       :aria-label="liveAriaLabel() || liveLabel() || 'Checkbox'"
+      :aria-checked="liveIndeterminate() ? 'mixed' : undefined"
       :aria-invalid="liveError() ? 'true' : null"
-      class="sr-only"
+      :aria-describedby="describedBy()"
+      class="sr-only peer"
       x-model="liveChecked"
-      :indeterminate="liveIndeterminate()"
       :disabled="liveDisabled()"
       @change="handleChange"
     >
@@ -81,10 +109,10 @@ function handleChange(event: Event): void {
     </span>
 
     <span :if="hasCopy()" class="flex-1 min-w-0">
-      <span :if="liveLabel()" class="block" :class="labelClass()" :text="liveLabel()"></span>
-      <span :if="liveDescription()" class="block" :class="descriptionClass()" :text="liveDescription()"></span>
+      <span :if="liveLabel()" class="block" :class="labelClass()" :text="liveLabel()">{{ ssrLabelText }}</span>
+      <span :if="liveDescription()" :id="descriptionId()" class="block" :class="descriptionClass()" :text="liveDescription()">{{ ssrDescription }}</span>
     </span>
   </label>
 
-  <p :if="liveError()" class="mt-1.5 text-red-600 text-sm dark:text-red-400" :text="liveError()"></p>
+  <p :if="liveError()" :id="errorId()" role="alert" class="mt-1.5 text-red-600 text-sm dark:text-red-400" :text="liveError()"></p>
 </div>

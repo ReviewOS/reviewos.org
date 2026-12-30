@@ -2,17 +2,22 @@ import { Action } from '@stacksjs/actions/runtime'
 import { shippings } from '@stacksjs/commerce'
 import { response } from '@stacksjs/router'
 import { commerceIdentifier, commerceNotFound } from '../commerce-action'
+import { shippingZoneError } from './shipping-input'
 
 export default new Action({
   name: 'ShippingZone Update',
   description: 'ShippingZone Update ORM Action',
   method: 'PATCH',
   model: ShippingZone,
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const identifier = commerceIdentifier(request, 'Shipping zone')
     if (identifier.error)
       return identifier.error
     const { id } = identifier
+
+    const error = shippingZoneError(request)
+    if (error)
+      return error
 
     await request.validate()
     const data = await request.all()

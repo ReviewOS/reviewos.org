@@ -1,6 +1,6 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { response } from '@stacksjs/router'
+import { requireDashboardAdmin } from '../dashboard-response'
 import { appendOperatorEvent } from './control-plane'
 import { recoveryEnvironment, recoveryRuntime } from './recovery-runtime'
 
@@ -9,7 +9,11 @@ export default new Action({
   description: 'Queues independent verification for one available recovery point.',
   method: 'POST',
   apiResponse: true,
-  async handle(request: RequestInstance) {
+  async handle(request) {
+    const denied = await requireDashboardAdmin(request)
+    if (denied)
+      return denied
+
     const runtime = recoveryRuntime()
     const { controlPlane } = recoveryEnvironment()
     const point = runtime.store.getRecoveryPoint(String(request.getParam('id') || ''))

@@ -1,5 +1,21 @@
 import { confirmCardSetup, confirmPayment, loadCardElement, loadPaymentElement } from '@stacksjs/browser/utils/billable'
+import { computed } from '@stacksjs/stx'
 import { usePaymentStore } from '../../stores/payment'
+
+const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+]
 
 export function useBillable() {
   // Imported modules own their dependencies. STX browser auto-imports are
@@ -8,58 +24,32 @@ export function useBillable() {
   const paymentStore = usePaymentStore()
 
   function convertUnixTimestampToDate(timestamp: number): string {
-    // Create a Date object from the Unix timestamp
-    const date = new Date(timestamp * 1000) // Multiply by 1000 to convert to milliseconds
+    if (!Number.isFinite(timestamp))
+      return ''
 
-    // Define arrays for month names
-    const monthNames = [
-      'January',
-      'February',
-      'March',
-      'April',
-      'May',
-      'June',
-      'July',
-      'August',
-      'September',
-      'October',
-      'November',
-      'December',
-    ]
+    const date = new Date(timestamp * 1000)
+    if (Number.isNaN(date.getTime()))
+      return ''
 
-    // Extract day, month, and year
     const day = date.getDate()
-    const month = monthNames[date.getMonth()]
+    const month = MONTH_NAMES[date.getMonth()]
     const year = date.getFullYear()
 
-    // Return the formatted string in "Month Day, Year" format
     return `${month} ${day}, ${year}`
   }
 
   function formatTimestampDate(timestamp: string): string {
+    if (!timestamp)
+      return ''
+
     const date = new Date(timestamp)
+    if (Number.isNaN(date.getTime()))
+      return ''
 
-    const monthNames = [
-      'January',
-      'February',
-      'March',
-      'April',
-      'May',
-      'June',
-      'July',
-      'August',
-      'September',
-      'October',
-      'November',
-      'December',
-    ]
-
-    // Extract day, month, and year
     const day = date.getDate()
-    const month = monthNames[date.getMonth()]
+    const month = MONTH_NAMES[date.getMonth()]
     const year = date.getFullYear()
 
-    // Return the formatted string in "Month Day, Year" format
     return `${month} ${day}, ${year}`
   }
 
@@ -75,7 +65,7 @@ export function useBillable() {
     return isCreated
   }
 
-  async function handleAddPaymentMethod(clientSecret: string, elements: any) {
+  async function handleAddPaymentMethod(clientSecret: string, elements: Parameters<typeof confirmCardSetup>[1]) {
     try {
       const { error, setupIntent } = await confirmCardSetup(clientSecret, elements)
 
@@ -96,7 +86,7 @@ export function useBillable() {
     }
   }
 
-  async function handlePayment(elements: any) {
+  async function handlePayment(elements: Parameters<typeof confirmPayment>[0]) {
     try {
       await confirmPayment(elements)
     }
@@ -106,7 +96,7 @@ export function useBillable() {
     }
   }
 
-  function isEmpty(object: any) {
+  function isEmpty(object: unknown): boolean {
     return !object // Checks for null or undefined
       || (typeof object === 'object'
         && Object.keys(object).length === 0)

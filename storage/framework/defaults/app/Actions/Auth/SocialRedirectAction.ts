@@ -1,9 +1,10 @@
 import { Buffer } from 'node:buffer'
 import { randomBytes } from 'node:crypto'
 import { Action } from '@stacksjs/actions/runtime'
+import { optionalRequestUser } from '@stacksjs/auth'
 import { response } from '@stacksjs/router'
 import { isSocialProviderConfigured, issueOAuthFlow, SOCIAL_PROVIDERS, socialProvider } from '@stacksjs/socials'
-import { safeSocialReturnPath, SOCIAL_FLOW_TTL_MS, socialFlowCookieOptions, socialFlowPurpose } from './social-flow'
+import { safeHandoffChallenge, safeSocialReturnPath, SOCIAL_FLOW_TTL_MS, socialFlowCookieOptions, socialFlowPurpose } from './social-flow'
 
 /**
  * `GET /auth/{provider}` — send the browser to the provider's consent page
@@ -22,13 +23,18 @@ import { safeSocialReturnPath, SOCIAL_FLOW_TTL_MS, socialFlowCookieOptions, soci
  *
  * `?redirect_to=/path` picks where the browser lands afterwards. Only a
  * same-origin relative path is kept; anything else lands on `/`.
+ *
+ * `?intent=link` connects the provider account to the signed-in user instead
+ * of signing in (account settings). The route is public, so the signed-in
+ * user is read from the session cookie the navigation carries; the flow records
+ * who asked, and the callback links only for that same signed-in user.
  */
 export default new Action({
   name: 'SocialRedirectAction',
   description: 'Redirects the browser to a social provider\'s OAuth consent page.',
   method: 'GET',
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const provider = String(request.getParam('provider') ?? '').toLowerCase()
 
     if (!isSocialProviderConfigured(provider))
@@ -41,6 +47,21 @@ export default new Action({
     const descriptor = SOCIAL_PROVIDERS[provider as keyof typeof SOCIAL_PROVIDERS]
     const verifier = descriptor.pkce ? Buffer.from(randomBytes(32)).toString('base64url') : undefined
     const redirectTo = safeSocialReturnPath(request.get('redirect_to'))
+    const rawHandoffChallenge = request.get('handoff_challenge')
+    const handoffChallenge = safeHandoffChallenge(rawHandoffChallenge)
+    if (rawHandoffChallenge !== undefined && rawHandoffChallenge !== null && rawHandoffChallenge !== '' && !handoffChallenge)
+      return response.badRequest('Invalid handoff_challenge: expected 64 lowercase hex characters (SHA-256).')
+    let linkUserId: number | undefined
+    if (request.get('intent') === 'link') {
+      // Started from this app's settings page, never from another site: a
+      // cross-site page must not be able to start a connect for the visitor.
+      if (request.headers.get('sec-fetch-site') === 'cross-site')
+        return response.forbidden('Connect accounts from your account settings.')
+      const user = await optionalRequestUser(request)
+      if (!user?.id)
+        return response.unauthorized('Sign in to connect an account.')
+      linkUserId = Number(user.id)
+    }
 
     const flow = await issueOAuthFlow({
       purpose: socialFlowPurpose(provider),
@@ -49,6 +70,8 @@ export default new Action({
       data: {
         ...(redirectTo && { redirectTo }),
         ...(verifier && { verifier }),
+        ...(linkUserId !== undefined && { linkUserId }),
+        ...(handoffChallenge && { handoffChallenge }),
       },
       cookie: socialFlowCookieOptions(descriptor.postCallback),
     })

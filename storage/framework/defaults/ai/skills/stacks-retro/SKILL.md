@@ -1,9 +1,11 @@
 ---
 name: stacks-retro
-description: Use for a retrospective on Stacks work - proposing concrete improvements to the agent's environment (navigation pointers, automated checks, AGENTS.md, skills, tool economy) from what actually went wrong, backed by git-derived session data. Invoke with /stacks-retro.
+description: Use after a session to turn real friction and git history into concrete environment improvements (AGENTS.md, skills, checks, tooling).
+disable-model-invocation: true
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
+argument-hint: "[since commit or session]"
 ---
 
 # /stacks-retro - session retrospective
@@ -13,9 +15,10 @@ A retrospective here is not a report card. You are proposing improvements to the
 become impossible or cheap to catch. Pass 1 finds the improvements. Pass 2 backs
 them with data from git.
 
-Call the Skill tool with `stacks-writing-for-agents` before proposing any change
-to a document. Half the candidates below are edits to files agents read, and a
-retro that adds sediment to `AGENTS.md` has made things worse.
+Call the Skill tool with `stacks-writing-for-agents` for the style guide to
+steering files before proposing any change to a document. Half the candidates
+below are edits to files agents read, and a retro that adds sediment to
+`AGENTS.md` has made things worse.
 
 Credit: the environment-improvement framing is adapted from Matt Pocock's `retro`
 skill (MIT), <https://github.com/mattpocock/skills>.

@@ -1,4 +1,4 @@
-@import('../UI/Table')
+@import('../UI/Table', '../UI/Card', '../UI/Select', '../UI/ErrorBanner')
 
 <script client>
 import { dashboardApi } from '@stacksjs/defaults/functions/dashboard-api'
@@ -77,7 +77,11 @@ function seoScore(post: PostRow): number {
   return score
 }
 
+let mounted = true
+let loadSeq = 0
+
 async function loadEntries(): Promise<void> {
+  const req = ++loadSeq
   loading.set(true)
   error.set('')
   try {
@@ -88,6 +92,8 @@ async function loadEntries(): Promise<void> {
       const response = await dashboardApi<PostResponse>(
         `/api/dashboard/models/post?per_page=200&page=${page}&sort=updated_at&dir=desc`,
       )
+      if (!mounted || req !== loadSeq)
+        return
       if (response.error)
         throw new Error(response.error)
       rows.push(...(response.rows ?? []))
@@ -95,13 +101,16 @@ async function loadEntries(): Promise<void> {
       page += 1
     } while (page <= lastPage)
 
-    entries.set(rows.map(post => ({ ...post, score: seoScore(post) })))
+    if (mounted && req === loadSeq)
+      entries.set(rows.map(post => ({ ...post, score: seoScore(post) })))
   }
   catch (cause) {
-    error.set(cause instanceof Error ? cause.message : 'Unable to load SEO data.')
+    if (mounted && req === loadSeq)
+      error.set(cause instanceof Error ? cause.message : 'Unable to load SEO data.')
   }
   finally {
-    loading.set(false)
+    if (mounted && req === loadSeq)
+      loading.set(false)
   }
 }
 
@@ -133,6 +142,7 @@ const SEO_COLUMNS = [
   { key: 'meta_description', label: 'Meta description', emptyText: 'Not set', class: 'max-w-md truncate text-neutral-600 dark:text-neutral-300' },
   {
     key: 'scoreBand',
+    sortKey: 'score',
     label: 'Score',
     type: 'badge' as const,
     align: 'right' as const,
@@ -144,7 +154,7 @@ const SEO_COLUMNS = [
       poor: 'bg-red-100 text-red-800 dark:bg-red-900/50 dark:text-red-200',
     },
   },
-  { key: 'updatedLabel', label: 'Updated', sortable: true, class: 'whitespace-nowrap text-neutral-500 dark:text-neutral-400' },
+  { key: 'updatedLabel', sortKey: 'updatedSort', label: 'Updated', sortable: true, class: 'whitespace-nowrap text-neutral-500 dark:text-neutral-400' },
 ]
 
 /** The page's own filter bar still owns search and the score filter. */
@@ -152,6 +162,7 @@ const seoRows = derived(() => filteredEntries().map(entry => ({
   ...entry,
   postMetaLabel: `Post #${entry.id} \u00B7 ${entry.status || 'unknown'}`,
   scoreBand: entry.score >= 80 ? 'good' : entry.score >= 50 ? 'medium' : 'poor',
+  updatedSort: entry.updated_at || entry.created_at || '',
   updatedLabel: formatDate(entry.updated_at || entry.created_at),
 })))
 
@@ -223,7 +234,13 @@ async function saveEdit(draft: SeoDraft): Promise<void> {
   }
 }
 
-void loadEntries()
+onMount(() => {
+  void loadEntries()
+})
+
+onDestroy(() => {
+  mounted = false
+})
 </script>
 
 <template>
@@ -244,11 +261,11 @@ void loadEntries()
     </Card>
     <Card variant="default" padding="md">
       <dt class="font-medium text-neutral-500 text-xs dark:text-neutral-400">Optimized</dt>
-      <dd class="mt-2 font-semibold tabular-nums text-3xl text-green-600 dark:text-green-400">{{ optimizedCount() }}</dd>
+      <dd class="mt-2 font-semibold tabular-nums text-3xl text-green-700 dark:text-green-400">{{ optimizedCount() }}</dd>
     </Card>
     <Card variant="default" padding="md">
       <dt class="font-medium text-neutral-500 text-xs dark:text-neutral-400">Needs work</dt>
-      <dd class="mt-2 font-semibold tabular-nums text-3xl text-amber-600 dark:text-amber-400">{{ needsWorkCount() }}</dd>
+      <dd class="mt-2 font-semibold tabular-nums text-3xl text-amber-700 dark:text-amber-400">{{ needsWorkCount() }}</dd>
     </Card>
     <Card variant="default" padding="md">
       <dt class="font-medium text-neutral-500 text-xs dark:text-neutral-400">Total posts</dt>
@@ -265,11 +282,7 @@ void loadEntries()
     </div>
   </div>
 
-  @if(error())
-    <div role="alert" class="px-4 py-3 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-500/10 border border-red-200 rounded-lg dark:border-red-500/20">
-      {{ error() }}
-    </div>
-  @endif
+  <ErrorBanner :message="error()" :loading="loading()" @retry="loadEntries()" />
 
   <Card variant="default" padding="none">
     {{-- `UI/Table` renders its own loading and empty states, so the three-way
@@ -281,6 +294,7 @@ void loadEntries()
          adding one to a working table, watching `/dependencies` stop
          responding, and removing it again. See stacksjs/stx#2101. --}}
     <Table
+      :if="!error() || entries().length > 0"
       :framed="false"
       :columns="SEO_COLUMNS"
       :data="seoRows()"

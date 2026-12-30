@@ -16,7 +16,9 @@
  * the account in place with its name, email and password removed and its
  * sign-ins revoked, and keeps the records that still refer to it.
  */
+import type { WritableDashboardModel } from './model-types'
 import { isForeignKeyViolation } from '@stacksjs/error-handling'
+import type { RowKey } from './model-write'
 import { isErasureSubject } from './model-write'
 
 export interface ErasureOutcome {
@@ -25,7 +27,7 @@ export interface ErasureOutcome {
 }
 
 export interface DestroyModelRecordDependencies {
-  Model: any
+  Model: WritableDashboardModel
   /** Apply the app's erasure rules to this user, recorded against `actor`. */
   erase: (id: number, actor: string) => Promise<ErasureOutcome>
   /** Who asked, for the erasure's audit row. */
@@ -41,19 +43,20 @@ export type DestroyModelRecordResult
     | { ok: false, reason: 'failed', cause: unknown }
     | { ok: false, reason: 'erasure-failed', cause: unknown }
 
-export async function destroyModelRecord(id: number, dependencies: DestroyModelRecordDependencies): Promise<DestroyModelRecordResult> {
+export async function destroyModelRecord(id: RowKey, dependencies: DestroyModelRecordDependencies): Promise<DestroyModelRecordResult> {
   const { Model } = dependencies
   try {
     const row = await Model.find(id)
     if (!row)
       return { ok: false, reason: 'missing' }
-    await row.delete()
+    await (typeof row.delete === 'function' ? row.delete() : Model.delete(id))
     return { ok: true, outcome: 'deleted' }
   }
   catch (error) {
     if (!isForeignKeyViolation(error))
       return { ok: false, reason: 'failed', cause: error }
-    if (!isErasureSubject(Model))
+    // Erasure is about the account model, which is keyed by number.
+    if (!isErasureSubject(Model) || typeof id !== 'number')
       return { ok: false, reason: 'referenced' }
   }
 

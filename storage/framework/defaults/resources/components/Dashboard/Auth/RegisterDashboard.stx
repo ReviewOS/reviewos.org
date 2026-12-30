@@ -1,9 +1,44 @@
+<script server>
+// The fewest characters the password policy asks of a new password
+// (stacksjs/stacks#3604): 12 under a compliance profile, 8 without one.
+import { passwordPolicy } from '@stacksjs/auth/password-policy'
+import { resolveAuthI18n } from '../../../../functions/auth-i18n-server'
+// What the page passed, rendered into the first paint (see Register).
+const text = (value: unknown, fallback: string): string => typeof value === 'string' && value !== '' ? value : fallback
+export const ssrIcon = text($props.icon, 'i-hugeicons-cube')
+export const ssrEyebrow = text($props.eyebrow, '')
+export const ssrDefaultRedirect = text($props.defaultRedirect, '/')
+export const ssrTermsUrl = text($props.termsUrl, '')
+export const ssrPrivacyUrl = text($props.privacyUrl, '')
+export const ssrTermsVersion = text($props.termsVersion, '')
+export const ssrMinimumLength = passwordPolicy().minLength
+const authI18n = await resolveAuthI18n($props.locale)
+export const ssrLocale = authI18n.locale
+export const ssrAuth = authI18n.messages
+defineClientPayload({
+  ssrAuth,
+  ssrDefaultRedirect,
+  ssrEyebrow,
+  ssrIcon,
+  ssrPrivacyUrl,
+  ssrTermsUrl,
+  ssrTermsVersion,
+})
+</script>
 <script client>
+import type { AuthMessageKey } from '../../../../functions/auth-i18n'
 import type { RegisterCredentials } from '../../../../types/dashboard'
-import { describeAuthError, safeAuthRedirect, useAuth } from '../../../../functions/auth'
+import { afterSignIn, describeAuthError, safeAuthRedirect, useAuth } from '../../../../functions/auth'
+import { authMessage } from '../../../../functions/auth-i18n'
 // Branding passes through to the card: an Iconify class for the mark and a short line above the title (stacksjs/stacks#3086).
-const icon = useReactiveProp<string>('icon', 'i-hugeicons-cube')
-const eyebrow = useReactiveProp<string>('eyebrow', '')
+const icon = useReactiveProp<string>('icon', ssrIcon)
+const eyebrow = useReactiveProp<string>('eyebrow', ssrEyebrow)
+const defaultRedirect = useReactiveProp<string>('defaultRedirect', ssrDefaultRedirect)
+// `auth.registration.terms`, read by the page and passed through to the form.
+const termsUrl = useReactiveProp<string>('termsUrl', ssrTermsUrl)
+const privacyUrl = useReactiveProp<string>('privacyUrl', ssrPrivacyUrl)
+const termsVersion = useReactiveProp<string>('termsVersion', ssrTermsVersion)
+const msg = (key: AuthMessageKey): string => authMessage(ssrAuth, key)
 
 const { register } = useAuth()
 const route = useRoute()
@@ -13,36 +48,50 @@ const error = state('')
 
 function safeRedirect(): string {
   // Same destinations as sign-in: `?redirect=` from links, `?next=` from the page gate.
-  return safeAuthRedirect(route.query.redirect ?? route.query.next)
+  return safeAuthRedirect(route.query.redirect ?? route.query.next ?? defaultRedirect())
 }
 
 async function handleRegister(credentials: RegisterCredentials): Promise<void> {
+  if (isLoading()) return
   isLoading.set(true)
   error.set('')
+  let handedOff = false
 
   try {
     const result = await register(credentials)
 
     if (!result || !('token' in result)) {
-      error.set(describeAuthError(result, 'Registration failed'))
+      error.set(describeAuthError(result, msg('errors.registrationFailed'), ssrAuth))
       return
     }
 
-    navigate(safeRedirect())
+    // A new account that must have a second factor sets one up first (stacksjs/stacks#3601).
+    navigate(afterSignIn(result, safeRedirect()), { replace: true, reload: true })
+    handedOff = true
   }
   catch (err) {
-    error.set(err instanceof Error ? err.message : 'An error occurred during registration')
+    error.set(err instanceof Error ? err.message : msg('errors.registrationError'))
   }
   finally {
-    isLoading.set(false)
+    if (!handedOff) isLoading.set(false)
   }
 }
 </script>
 
 <template>
   <Register
+    icon="{{ ssrIcon }}"
     :icon="icon()"
+    eyebrow="{{ ssrEyebrow }}"
     :eyebrow="eyebrow()"
+    locale="{{ ssrLocale }}"
+    terms-url="{{ ssrTermsUrl }}"
+    :termsUrl="termsUrl()"
+    privacy-url="{{ ssrPrivacyUrl }}"
+    :privacyUrl="privacyUrl()"
+    terms-version="{{ ssrTermsVersion }}"
+    :termsVersion="termsVersion()"
+    password-min-length="{{ ssrMinimumLength }}"
     @submit="handleRegister"
     :isLoading="isLoading()"
     :error="error()"

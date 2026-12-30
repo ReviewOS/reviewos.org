@@ -1,12 +1,13 @@
 import type { QueryBuilderDialect } from '@stacksjs/database/runtime'
 import { db, getDatabaseDialect } from '@stacksjs/database/runtime'
+import { escapeCsvCell } from '../dashboard-csv'
 import type { QueryReader } from '../Content/content-list'
 import { containsPattern, countOf, LIST_PAGE_SIZES, pageWithin, queryText } from '../Content/content-list'
 import type { CommerceProductRecord, CommerceProductSummary, ProductOption } from './commerce-product-records'
 import { normalizeCommerceProductRecord, normalizeManufacturerOption, normalizeProductOption } from './commerce-product-records'
 import { referencedIds } from './commerce-record'
 import type { CommerceSqlRunner } from './commerce-sql'
-import { asText, binder, idPlaceholders, isTrue, sqlRows } from './commerce-sql'
+import { asText, binder, idPlaceholders, isTrue, MAX_COMMERCE_EXPORT_ROWS, sqlRows } from './commerce-sql'
 
 /**
  * One page of products, searched, filtered, sorted and counted by the database,
@@ -21,7 +22,7 @@ export type ProductSort = typeof PRODUCT_SORTS[number]
 
 /**
  * `sellable` is what the point of sale can ring up: available with stock on
- * hand; `unsellable` is everything else.
+ * hand, or with stock that is not tracked; `unsellable` is everything else.
  */
 export const PRODUCT_AVAILABILITY = ['available', 'unavailable', 'out-of-stock', 'sellable', 'unsellable'] as const
 export type ProductAvailability = typeof PRODUCT_AVAILABILITY[number]
@@ -89,6 +90,11 @@ function sortExpression(sort: ProductSort, dialect: QueryBuilderDialect): string
 export const PRODUCT_FROM = ' FROM products p LEFT JOIN categories c ON c.id = p.category_id LEFT JOIN manufacturers m ON m.id = p.manufacturer_id'
 const FROM = PRODUCT_FROM
 
+/** The `sellable` condition, on `products` as `alias` (`'p.'`, or `''`). */
+export function sellableSql(alias: string, dialect: QueryBuilderDialect): string {
+  return `${isTrue(`${alias}is_available`, dialect)} AND (${alias}inventory_count IS NULL OR ${alias}inventory_count > 0)`
+}
+
 export function productFilter(query: Pick<ProductListQuery, 'search' | 'category' | 'availability'>, dialect: QueryBuilderDialect): { where: string, values: unknown[] } {
   const { bind, values } = binder(dialect)
   const clauses: string[] = []
@@ -101,9 +107,9 @@ export function productFilter(query: Pick<ProductListQuery, 'search' | 'category
   if (query.availability === 'out-of-stock')
     clauses.push('p.inventory_count = 0')
   if (query.availability === 'sellable')
-    clauses.push(`${isTrue('p.is_available', dialect)} AND p.inventory_count > 0`)
+    clauses.push(sellableSql('p.', dialect))
   if (query.availability === 'unsellable')
-    clauses.push(`NOT (${isTrue('p.is_available', dialect)} AND p.inventory_count > 0)`)
+    clauses.push(`NOT (${sellableSql('p.', dialect)})`)
   if (query.search) {
     const pattern = containsPattern(query.search)
     const columns = [
@@ -236,25 +242,28 @@ export async function readProductsForExport(
   run: CommerceSqlRunner = db,
   dialect: QueryBuilderDialect = getDatabaseDialect(),
   batchSize: number = 500,
+  maxRows: number = MAX_COMMERCE_EXPORT_ROWS,
 ): Promise<CommerceProductRecord[]> {
   const { where, values } = productFilter(query, dialect)
   const records: CommerceProductRecord[] = []
-  for (let offset = 0; ; offset += batchSize) {
+  for (let offset = 0; records.length < maxRows; offset += batchSize) {
+    const take = Math.min(batchSize, maxRows - records.length)
     const batch = sqlRows(await run.unsafe(
-      `SELECT p.*${FROM}${where}${orderBy(query, dialect)} LIMIT ${batchSize} OFFSET ${offset}`,
+      `SELECT p.*${FROM}${where}${orderBy(query, dialect)} LIMIT ${take} OFFSET ${offset}`,
       values,
     ).execute())
     records.push(...await productRecordsFor(batch, run, dialect))
-    if (batch.length < batchSize)
+    if (batch.length < take)
       return records
   }
+  return records
 }
 
 const CSV_HEADER = ['Product ID', 'Name', 'Description', 'Price', 'Currency', 'Availability', 'Inventory', 'Preparation minutes', 'Category', 'Manufacturer', 'Allergens', 'Variants', 'Units', 'Reviews', 'Created at']
 
 /** The CSV "Export filtered" downloads: the page's columns, for every matching product. */
 export function productsCsv(records: CommerceProductRecord[], currency: string, minor: (amount: number, currency: string) => string): string {
-  const escape = (value: string): string => `"${value.replaceAll('"', '""')}"`
+  const escape = (value: string): string => escapeCsvCell(value, { alwaysQuote: true })
   const lines = records.map(record => [
     record.id,
     record.name,
@@ -262,8 +271,8 @@ export function productsCsv(records: CommerceProductRecord[], currency: string, 
     minor(record.price, currency),
     currency,
     record.isAvailable ? 'Available' : 'Unavailable',
-    String(record.inventoryCount),
-    String(record.preparationTime),
+    String(record.inventoryCount ?? ''),
+    String(record.preparationTime ?? ''),
     record.categoryName,
     record.manufacturerName,
     record.allergens.join('; '),

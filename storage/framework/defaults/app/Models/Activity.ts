@@ -1,11 +1,19 @@
-import { defineModel } from '@stacksjs/orm'
+import type { Faker, ModelOwnership, StacksModelStatic } from '@stacksjs/orm'
+import type { NumberValidatorType, StringValidatorType } from '@stacksjs/validation/runtime'
+import { defineModel, selfOwnership } from '@stacksjs/orm'
 import { schema } from '@stacksjs/validation/runtime'
 
-export default defineModel({
+const definition = {
   name: 'Activity',
   table: 'activities',
   primaryKey: 'id',
   autoIncrement: true,
+
+  // The generated routes show a person their own activity. A row's `team_id`
+  // would otherwise scope them to the whole team, handing every member the
+  // other members' addresses; a team's feed is read through an action that
+  // checks the reader's role.
+  ownership: selfOwnership('user_id') as ModelOwnership,
 
   traits: {
     gdpr: { erasure: 'anonymize', basis: 'legitimate_interests', purpose: 'Activity feed' },
@@ -28,9 +36,9 @@ export default defineModel({
       required: true,
       fillable: true,
       validation: {
-        rule: schema.string().max(50),
+        rule: schema.string().max(50) as StringValidatorType,
       },
-      factory: faker => faker.helpers.arrayElement([
+      factory: (faker: Faker): string => faker.helpers.arrayElement([
         'user.created', 'user.updated', 'user.deleted',
         'order.created', 'order.completed', 'order.cancelled',
         'product.created', 'product.updated', 'product.deleted',
@@ -43,36 +51,36 @@ export default defineModel({
       required: true,
       fillable: true,
       validation: {
-        rule: schema.string().max(500),
+        rule: schema.string().max(500) as StringValidatorType,
       },
-      factory: faker => faker.lorem.sentence(),
+      factory: (faker: Faker): string => faker.lorem.sentence(),
     },
 
     subjectType: {
       required: false,
       fillable: true,
       validation: {
-        rule: schema.string().max(100),
+        rule: schema.string().max(100) as StringValidatorType,
       },
-      factory: faker => faker.helpers.arrayElement(['User', 'Order', 'Product', 'Post', 'Comment', 'Subscription']),
+      factory: (faker: Faker): string => faker.helpers.arrayElement(['User', 'Order', 'Product', 'Post', 'Comment', 'Subscription']),
     },
 
     subjectId: {
       required: false,
       fillable: true,
       validation: {
-        rule: schema.number(),
+        rule: schema.number() as NumberValidatorType,
       },
-      factory: faker => faker.number.int({ min: 1, max: 100 }),
+      factory: (faker: Faker): number => faker.number.int({ min: 1, max: 100 }),
     },
 
     causer: {
       required: false,
       fillable: true,
       validation: {
-        rule: schema.string().max(100),
+        rule: schema.string().max(100) as StringValidatorType,
       },
-      factory: faker => faker.person.fullName(),
+      factory: (faker: Faker): string => faker.person.fullName(),
     },
 
     properties: {
@@ -80,9 +88,37 @@ export default defineModel({
       fillable: true,
       type: 'text',
       validation: {
-        rule: schema.string(),
+        rule: schema.string() as StringValidatorType,
       },
-      factory: () => JSON.stringify({ ip: '192.168.1.1', browser: 'Chrome' }),
+      factory: (): string => JSON.stringify({ ip: '192.168.1.1', browser: 'Chrome' }),
+    },
+
+    // The team the subject belongs to, so a team reads its own feed.
+    teamId: {
+      required: false,
+      fillable: true,
+      validation: {
+        rule: schema.number() as NumberValidatorType,
+      },
+    },
+
+    // The router's request id (`X-Request-Id`), to match a row to its request's logs.
+    requestId: {
+      required: false,
+      fillable: true,
+      validation: {
+        rule: schema.string().max(100) as StringValidatorType,
+      },
+    },
+
+    // On an update, each attribute that changed: JSON `{ name: { from, to } }`.
+    changes: {
+      required: false,
+      fillable: true,
+      type: 'text',
+      validation: {
+        rule: schema.string() as StringValidatorType,
+      },
     },
 
     ipAddress: {
@@ -90,13 +126,17 @@ export default defineModel({
       required: false,
       fillable: true,
       validation: {
-        rule: schema.string().max(45),
+        rule: schema.string().max(45) as StringValidatorType,
       },
-      factory: faker => faker.internet.ip(),
+      factory: (faker: Faker): string => faker.internet.ip(),
     },
   },
 
   dashboard: {
     columns: ['description', 'type', 'subjectType', 'causer', 'createdAt'],
   },
-} as const)
+} as const
+
+const ActivityModel: StacksModelStatic<typeof definition> = defineModel(definition)
+
+export default ActivityModel

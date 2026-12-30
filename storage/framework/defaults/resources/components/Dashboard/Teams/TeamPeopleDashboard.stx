@@ -1,4 +1,4 @@
-@import('../UI/Button', '../UI/ConfirmDialog', '../UI/Table')
+@import('../UI/Button', '../UI/ConfirmDialog', '../UI/Table', '../UI/ErrorBanner')
 
 <script client>
 import { dashboardApi } from '../../../../functions/dashboard-api'
@@ -16,6 +16,7 @@ interface TeamMember {
   role: string
   status: string
   joinedAt: string | null
+  lastActiveAt: string | null
 }
 
 interface TeamInvitation {
@@ -51,11 +52,14 @@ const busyMemberId = state<number | null>(null)
 const busyInvitationId = state<number | null>(null)
 const memberToRemove = state<TeamMember | null>(null)
 const invitationToRevoke = state<TeamInvitation | null>(null)
+const removeError = state('')
+const revokeError = state('')
 
 const teamId = derived(() => Number(route.params.id))
 
-function roleLabel(role: string): string {
-  return role.charAt(0).toUpperCase() + role.slice(1)
+function roleLabel(role: string | null | undefined): string {
+  const text = String(role || '').trim()
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : 'Unknown'
 }
 
 function memberCountLabel(): string {
@@ -91,9 +95,9 @@ const MEMBER_COLUMNS = [
  * one to activate, as the hand-rolled button did.
  */
 const MEMBER_ACTIONS = [
-  { action: 'suspend', label: 'Suspend', icon: 'i-hugeicons-pause', class: 'text-amber-500', when: { key: 'statusAction', equals: 'suspend' } },
-  { action: 'activate', label: 'Activate', icon: 'i-hugeicons-play', class: 'text-green-500', when: { key: 'statusAction', equals: 'activate' } },
-  { action: 'remove', label: 'Remove', icon: 'i-hugeicons-delete-02', class: 'text-red-500', when: { key: 'removable', equals: true } },
+  { action: 'suspend', label: 'Suspend', icon: 'i-hugeicons-pause', class: 'text-amber-700 dark:text-amber-400', when: { key: 'statusAction', equals: 'suspend' } },
+  { action: 'activate', label: 'Activate', icon: 'i-hugeicons-play', class: 'text-green-700 dark:text-green-400', when: { key: 'statusAction', equals: 'activate' } },
+  { action: 'remove', label: 'Remove', icon: 'i-hugeicons-delete-02', class: 'text-red-600 dark:text-red-400', when: { key: 'removable', equals: true } },
 ]
 
 const INVITATION_COLUMNS = [
@@ -105,12 +109,12 @@ const INVITATION_COLUMNS = [
 
 const INVITATION_ACTIONS = [
   { action: 'resend', label: 'Resend invitation to', icon: 'i-hugeicons-mail-send-01' },
-  { action: 'revoke', label: 'Revoke invitation to', icon: 'i-hugeicons-cancel-01', class: 'text-red-500' },
+  { action: 'revoke', label: 'Revoke invitation to', icon: 'i-hugeicons-cancel-01', class: 'text-red-600 dark:text-red-400' },
 ]
 
 const memberRows = derived(() => members().map(member => ({
   ...member,
-  initial: member.name.charAt(0).toUpperCase(),
+  initial: (member.name || member.email || '?').charAt(0).toUpperCase(),
   statusLabel: roleLabel(member.status),
   statusAction: member.role === 'owner' ? 'none' : member.status === 'active' ? 'suspend' : 'activate',
   removable: member.role !== 'owner',
@@ -122,31 +126,41 @@ const invitationRows = derived(() => invitations().map(invitation => ({
   deliveryLabel: roleLabel(invitation.deliveryStatus),
 })))
 
+let loadSeq = 0
+
 async function fetchPeople(): Promise<void> {
+  const req = ++loadSeq
   isLoading.set(true)
   loadError.set('')
   try {
-    const data = await dashboardApi<TeamPeopleResponse>(`/api/dashboard/teams/${teamId()}/people`)
+    const data = await dashboardApi<TeamPeopleResponse>(`/api/dashboard/teams/${encodeURIComponent(String(teamId()))}/people`)
+    if (req !== loadSeq)
+      return
     team.set(data.team)
     members.set(data.members)
     invitations.set(data.invitations)
   }
   catch (error) {
+    if (req !== loadSeq)
+      return
     loadError.set(error instanceof Error ? error.message : 'Team details could not be loaded.')
   }
   finally {
-    isLoading.set(false)
+    if (req === loadSeq)
+      isLoading.set(false)
   }
 }
 
 async function handleInvite(): Promise<void> {
+  if (isInviting())
+    return
   inviteError.set('')
   inviteSuccess.set('')
   isInviting.set(true)
   const email = inviteEmail().trim()
 
   try {
-    await dashboardApi(`/api/dashboard/teams/${teamId()}/invitations`, {
+    await dashboardApi(`/api/dashboard/teams/${encodeURIComponent(String(teamId()))}/invitations`, {
       method: 'POST',
       body: {
         email,
@@ -168,11 +182,13 @@ async function handleInvite(): Promise<void> {
 }
 
 async function updateMemberRole(member: TeamMember, event: Event): Promise<void> {
+  if (busyMemberId() !== null)
+    return
   const role = String((event.target as HTMLSelectElement).value)
   busyMemberId.set(member.id)
   loadError.set('')
   try {
-    await dashboardApi(`/api/dashboard/teams/${teamId()}/members/${member.id}`, {
+    await dashboardApi(`/api/dashboard/teams/${encodeURIComponent(String(teamId()))}/members/${encodeURIComponent(String(member.id))}`, {
       method: 'PATCH',
       body: { role },
     })
@@ -189,11 +205,13 @@ async function updateMemberRole(member: TeamMember, event: Event): Promise<void>
 }
 
 async function toggleMemberStatus(member: TeamMember): Promise<void> {
+  if (busyMemberId() !== null)
+    return
   const status = member.status === 'active' ? 'suspended' : 'active'
   busyMemberId.set(member.id)
   loadError.set('')
   try {
-    await dashboardApi(`/api/dashboard/teams/${teamId()}/members/${member.id}`, {
+    await dashboardApi(`/api/dashboard/teams/${encodeURIComponent(String(teamId()))}/members/${encodeURIComponent(String(member.id))}`, {
       method: 'PATCH',
       body: { status },
     })
@@ -209,20 +227,23 @@ async function toggleMemberStatus(member: TeamMember): Promise<void> {
 
 async function removeMember(): Promise<void> {
   const member = memberToRemove()
-  if (!member)
+  if (!member || busyMemberId() !== null)
     return
 
   busyMemberId.set(member.id)
+  removeError.set('')
   loadError.set('')
   try {
-    await dashboardApi(`/api/dashboard/teams/${teamId()}/members/${member.id}`, {
+    await dashboardApi(`/api/dashboard/teams/${encodeURIComponent(String(teamId()))}/members/${encodeURIComponent(String(member.id))}`, {
       method: 'DELETE',
     })
     members.set(members().filter(row => row.id !== member.id))
     memberToRemove.set(null)
   }
   catch (error) {
-    loadError.set(error instanceof Error ? error.message : 'Member could not be removed.')
+    const msg = error instanceof Error ? error.message : 'Member could not be removed.'
+    removeError.set(msg)
+    loadError.set(msg)
   }
   finally {
     busyMemberId.set(null)
@@ -230,10 +251,12 @@ async function removeMember(): Promise<void> {
 }
 
 async function resendInvitation(invitation: TeamInvitation): Promise<void> {
+  if (busyInvitationId() !== null)
+    return
   busyInvitationId.set(invitation.id)
   loadError.set('')
   try {
-    await dashboardApi(`/api/dashboard/teams/${teamId()}/invitations/${invitation.id}/resend`, {
+    await dashboardApi(`/api/dashboard/teams/${encodeURIComponent(String(teamId()))}/invitations/${encodeURIComponent(String(invitation.id))}/resend`, {
       method: 'POST',
     })
     inviteSuccess.set(`Invitation resent to ${invitation.email}.`)
@@ -251,20 +274,23 @@ async function resendInvitation(invitation: TeamInvitation): Promise<void> {
 
 async function revokeInvitation(): Promise<void> {
   const invitation = invitationToRevoke()
-  if (!invitation)
+  if (!invitation || busyInvitationId() !== null)
     return
 
   busyInvitationId.set(invitation.id)
+  revokeError.set('')
   loadError.set('')
   try {
-    await dashboardApi(`/api/dashboard/teams/${teamId()}/invitations/${invitation.id}`, {
+    await dashboardApi(`/api/dashboard/teams/${encodeURIComponent(String(teamId()))}/invitations/${encodeURIComponent(String(invitation.id))}`, {
       method: 'DELETE',
     })
     invitations.set(invitations().filter(row => row.id !== invitation.id))
     invitationToRevoke.set(null)
   }
   catch (error) {
-    loadError.set(error instanceof Error ? error.message : 'Invitation could not be revoked.')
+    const msg = error instanceof Error ? error.message : 'Invitation could not be revoked.'
+    revokeError.set(msg)
+    loadError.set(msg)
   }
   finally {
     busyInvitationId.set(null)
@@ -272,37 +298,46 @@ async function revokeInvitation(): Promise<void> {
 }
 
 function handleMemberAction(payload: { action: string, row: TeamMember }): void {
-  if (payload.action === 'remove')
+  if (payload.action === 'remove') {
+    removeError.set('')
     memberToRemove.set(payload.row)
-  else
+  }
+  else {
     void toggleMemberStatus(payload.row)
+  }
 }
 
 function handleInvitationAction(payload: { action: string, row: TeamInvitation }): void {
-  if (payload.action === 'resend')
+  if (payload.action === 'resend') {
     void resendInvitation(payload.row)
-  else if (payload.action === 'revoke')
+  }
+  else if (payload.action === 'revoke') {
+    revokeError.set('')
     invitationToRevoke.set(payload.row)
+  }
 }
 
-onMount(() => {
-  fetchPeople()
+let lastLoadedTeamId: number | null = null
+effect(() => {
+  const id = teamId()
+  if (Number.isFinite(id) && id > 0 && id !== lastLoadedTeamId) {
+    lastLoadedTeamId = id
+    void fetchPeople()
+  }
 })
 </script>
 
-<div class="flex flex-col gap-6 p-6">
+<div class="flex flex-col gap-6">
   <PageHeader
     title="Team members"
     :description="team() ? `Manage members and invitations for ${team()?.name}` : 'Manage team members and invitations'"
   />
 
-  <div :show="loadError()" role="alert" class="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 rounded-lg dark:border-red-800">
-    <p class="text-red-700 text-sm dark:text-red-400">{{ loadError() }}</p>
-  </div>
+  <ErrorBanner :message="loadError()" :loading="isLoading()" @retry="fetchPeople" />
 
-  <form class="p-6 bg-white dark:bg-neutral-900 border border-neutral-200/70 rounded-xl dark:border-neutral-800" @submit.prevent="handleInvite">
+  <form data-dashboard-card="default" class="p-6 bg-white dark:bg-neutral-900 border border-neutral-200/70 rounded-xl dark:border-neutral-800" @submit.prevent="handleInvite">
     <div class="flex gap-3 items-start">
-      <span class="shrink-0 mt-0.5 h-5 w-5 text-blue-500 i-hugeicons-user-add-02"></span>
+      <span aria-hidden="true" class="shrink-0 mt-0.5 h-5 w-5 text-blue-500 i-hugeicons-user-add-02"></span>
       <div>
         <h2 class="font-semibold text-neutral-900 dark:text-white">Invite a teammate</h2>
         <p class="mt-1 text-neutral-500 text-sm dark:text-neutral-400">They will receive a secure link that expires after seven days.</p>
@@ -323,16 +358,18 @@ onMount(() => {
           type="email"
           x-model="inviteEmail"
           required
+          :disabled="isInviting()"
           autocomplete="email"
           placeholder="teammate@example.com"
-          class="block mt-1.5 px-3 h-9 w-full text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-neutral-950 border border-neutral-300 rounded-lg dark:border-neutral-700 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+          class="block mt-1.5 px-3 h-9 w-full text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-neutral-950 border border-neutral-300 rounded-lg dark:border-neutral-700 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/40 disabled:opacity-50"
         />
       </label>
       <label class="block">
         <span class="font-medium text-neutral-700 text-sm dark:text-neutral-300">Role</span>
         <select
           x-model="inviteRole"
-          class="block mt-1.5 px-3 h-9 w-full text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-neutral-950 border border-neutral-300 rounded-lg dark:border-neutral-700 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+          :disabled="isInviting()"
+          class="block mt-1.5 px-3 h-9 w-full text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-neutral-950 border border-neutral-300 rounded-lg dark:border-neutral-700 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/40 disabled:opacity-50"
         >
           <option value="admin">Admin</option>
           <option value="member">Member</option>
@@ -351,7 +388,7 @@ onMount(() => {
     </div>
   </form>
 
-  <section class="overflow-hidden bg-white dark:bg-neutral-900 border border-neutral-200/70 rounded-xl dark:border-neutral-800">
+  <section data-dashboard-card="default" class="overflow-hidden bg-white dark:bg-neutral-900 border border-neutral-200/70 rounded-xl dark:border-neutral-800">
     <div class="flex items-center justify-between px-6 py-4 border-b border-neutral-200 dark:border-neutral-800">
       <div>
         <h2 class="font-semibold text-neutral-900 dark:text-white">Members</h2>
@@ -390,8 +427,8 @@ onMount(() => {
           <select
             :value="row.role"
             :aria-label="'Role for ' + row.name"
-            :disabled="busyMemberId() === row.id"
-            class="px-2.5 h-8 text-neutral-800 text-sm dark:text-neutral-100 bg-white dark:bg-neutral-950 border border-neutral-300 rounded-lg dark:border-neutral-700"
+            :disabled="busyMemberId() !== null"
+            class="px-2.5 h-8 text-neutral-800 text-sm dark:text-neutral-100 bg-white dark:bg-neutral-950 border border-neutral-300 rounded-lg dark:border-neutral-700 disabled:opacity-50"
             @change="updateMemberRole(row, $event)"
           >
             <option value="admin">Admin</option>
@@ -403,7 +440,7 @@ onMount(() => {
     </Table>
   </section>
 
-  <section class="overflow-hidden bg-white dark:bg-neutral-900 border border-neutral-200/70 rounded-xl dark:border-neutral-800">
+  <section data-dashboard-card="default" class="overflow-hidden bg-white dark:bg-neutral-900 border border-neutral-200/70 rounded-xl dark:border-neutral-800">
     <div class="px-6 py-4 border-b border-neutral-200 dark:border-neutral-800">
       <h2 class="font-semibold text-neutral-900 dark:text-white">Pending invitations</h2>
       <p class="mt-0.5 text-neutral-500 text-sm dark:text-neutral-400">Track delivery, resend links, or revoke access before acceptance.</p>
@@ -432,7 +469,8 @@ onMount(() => {
   :description="memberToRemove() ? `${memberToRemove()?.name} will immediately lose access to this team.` : ''"
   confirmLabel="Remove member"
   :busy="Boolean(busyMemberId())"
-  @close="memberToRemove.set(null)"
+  :error="removeError()"
+  @close="busyMemberId() === null && (memberToRemove.set(null), removeError.set(''))"
   @confirm="removeMember()"
 />
 
@@ -442,6 +480,7 @@ onMount(() => {
   :description="invitationToRevoke() ? `${invitationToRevoke()?.email} will no longer be able to use this invitation link.` : ''"
   confirmLabel="Revoke invitation"
   :busy="Boolean(busyInvitationId())"
-  @close="invitationToRevoke.set(null)"
+  :error="revokeError()"
+  @close="busyInvitationId() === null && (invitationToRevoke.set(null), revokeError.set(''))"
   @confirm="revokeInvitation()"
 />

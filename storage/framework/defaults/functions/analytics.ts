@@ -19,6 +19,12 @@ export interface TrafficDataPoint {
   pageViews: number
 }
 
+export interface AnalyticsMetricPoint extends TrafficDataPoint {
+  successfulRequests: number
+  averageResponseTime: number | null
+  errorRate: number | null
+}
+
 export interface PageData {
   path: string
   entries: number
@@ -66,6 +72,7 @@ export interface WebAnalyticsResponse {
   }
   overview: AnalyticsOverview
   traffic: TrafficDataPoint[]
+  metrics?: AnalyticsMetricPoint[]
   pages: PageData[]
   referrers: ReferrerData[]
   devices: DeviceData[]
@@ -95,6 +102,7 @@ export interface SalesAnalyticsResponse {
     average: number
   }>
   paymentMethods: Array<{
+    id: string
     method: string
     currency: string
     amount: number

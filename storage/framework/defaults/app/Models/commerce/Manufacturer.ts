@@ -1,7 +1,9 @@
+import type { Faker, StacksModelStatic } from '@stacksjs/orm'
+import type { BooleanValidatorType, StringValidatorType } from '@stacksjs/validation/runtime'
 import { defineModel } from '@stacksjs/orm'
 import { schema } from '@stacksjs/validation/runtime'
 
-export default defineModel({
+const definition = {
   name: 'Manufacturer',
   table: 'manufacturers',
   primaryKey: 'id',
@@ -28,11 +30,11 @@ export default defineModel({
     },
 
     useApi: {
-      // Public catalog: anyone may browse, only authenticated callers may
-      // write. Declared explicitly because the trait now defaults BOTH sides to
-      // `auth` — an undeclared read route is how a customer list leaks
-      // (stacksjs/stacks#2224). Behaviour here is unchanged.
-      middleware: { read: [], write: ['auth'] },
+      // Public catalog: anyone may browse, and only an admin may write. The
+      // rows belong to the store, so `auth` alone let any signed-in customer
+      // change them. Reads are declared because the trait defaults both sides
+      // to `auth` (stacksjs/stacks#2224).
+      middleware: { read: [], write: ['auth', 'role:admin'] },
       uri: 'product-manufacturers',
     },
 
@@ -47,36 +49,36 @@ export default defineModel({
       order: 1,
       fillable: true,
       validation: {
-        rule: schema.string().required().max(100),
+        rule: schema.string().required().max(100) as StringValidatorType,
         message: {
           max: 'Manufacturer name must have a maximum of 100 characters',
         },
       },
-      factory: faker => `${faker.company.name()} ${faker.string.alphanumeric(6)}`,
+      factory: (faker: Faker): string => `${faker.company.name()} ${faker.string.alphanumeric(6)}`,
     },
 
     description: {
       order: 2,
       fillable: true,
       validation: {
-        rule: schema.string().max(2000),
+        rule: schema.string().max(2000) as StringValidatorType,
         message: {
           max: 'Description must have a maximum of 2000 characters',
         },
       },
-      factory: faker => `${faker.company.catchPhrase()}. ${faker.company.buzzPhrase()}`,
+      factory: (faker: Faker): string => `${faker.company.catchPhrase()}. ${faker.company.buzzPhrase()}`,
     },
 
     country: {
       order: 3,
       fillable: true,
       validation: {
-        rule: schema.string().required().max(100),
+        rule: schema.string().required().max(100) as StringValidatorType,
         message: {
           max: 'Country must have a maximum of 100 characters',
         },
       },
-      factory: faker => faker.location.country(),
+      factory: (faker: Faker): string => faker.location.country(),
     },
 
     featured: {
@@ -84,9 +86,9 @@ export default defineModel({
       order: 4,
       fillable: true,
       validation: {
-        rule: schema.boolean(),
+        rule: schema.boolean() as BooleanValidatorType,
       },
-      factory: faker => faker.datatype.boolean({ probability: 0.2 }),
+      factory: (faker: Faker): boolean => faker.datatype.boolean({ probability: 0.2 }),
     },
   },
 
@@ -97,4 +99,8 @@ export default defineModel({
       description: { input: 'longtext' },
     },
   },
-} as const)
+} as const
+
+const ManufacturerModel: StacksModelStatic<typeof definition> = defineModel(definition)
+
+export default ManufacturerModel

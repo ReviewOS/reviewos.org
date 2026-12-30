@@ -1,4 +1,4 @@
-import { dashboardApi } from './dashboard-api'
+import { dashboardApi, DashboardApiError } from './dashboard-api'
 
 export interface DashboardQueryLog {
   id: number | string
@@ -65,7 +65,26 @@ export async function fetchDashboardQueries(query: URLSearchParams): Promise<Das
   return dashboardApi<DashboardQueryResponse>(`/api/dashboard/queries?${query}`)
 }
 
+function queryLogId(value: unknown): number | null {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value)))
+    return null
+  const id = Number(value)
+  return Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
 export async function fetchDashboardQuery(id: string): Promise<DashboardQueryLog | null> {
-  const response = await dashboardApi<DashboardQueryShowResponse>(`/api/dashboard/queries/${encodeURIComponent(id)}`)
-  return response.query
+  try {
+    const response = await dashboardApi<DashboardQueryShowResponse>(`/api/dashboard/queries/${encodeURIComponent(id)}`)
+    const query = response?.query
+    const requestedId = queryLogId(id)
+    if (query !== null && (!query || typeof query.query !== 'string' || !Number.isFinite(query.duration)
+      || requestedId === null || queryLogId(query.id) !== requestedId))
+      throw new Error('Invalid query detail response.')
+    return query
+  }
+  catch (error) {
+    if (error instanceof DashboardApiError && error.status === 404)
+      return null
+    throw error
+  }
 }

@@ -1,18 +1,49 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { payments } from '@stacksjs/commerce'
+import { toSnakeCaseKeys } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
+import { commerceAliasError, commerceMinorAmountError, commercePaymentError, normalizeCommerceCurrency } from './commerce-action'
 
 export default new Action({
   name: 'Payment Store',
   description: 'Payment Store ORM Action',
   method: 'POST',
-  async handle(request: RequestInstance) {
+  model: Payment,
+  async handle(request) {
     await request.validate()
 
-    // Only the fields the request sent: an absent one copied through
-    // request.get() reached the query as undefined, which binds NULL and
-    // erased the stored value or the column default (stacksjs/stacks#3010).
-    const data = request.only(['order_id', 'customer_id', 'amount', 'method', 'status'])
+    const error = commercePaymentError(request)
+      ?? commerceMinorAmountError(request, 'amount', 'Amount', { required: true, min: 1 })
+      ?? commerceAliasError(request, ['reference_number', 'card_last_four', 'card_brand', 'billing_email', 'transaction_id', 'payment_provider'], ['order_id', 'customer_id'])
+    if (error)
+      return error
+
+    const data = toSnakeCaseKeys(request.only([
+      'order_id',
+      'orderId',
+      'customer_id',
+      'customerId',
+      'amount',
+      'method',
+      'status',
+      'currency',
+      'reference_number',
+      'referenceNumber',
+      'card_last_four',
+      'cardLastFour',
+      'card_brand',
+      'cardBrand',
+      'billing_email',
+      'billingEmail',
+      'transaction_id',
+      'transactionId',
+      'payment_provider',
+      'paymentProvider',
+      'notes',
+    ]))
+    const fieldError = normalizeCommerceCurrency(data)
+    if (fieldError)
+      return fieldError
 
     const model = await payments.store(data as Parameters<typeof payments.store>[0])
 

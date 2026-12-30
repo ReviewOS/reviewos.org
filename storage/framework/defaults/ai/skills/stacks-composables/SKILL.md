@@ -1,6 +1,6 @@
 ---
 name: stacks-composables
-description: Use when choosing or implementing reactive composables in STX, data queries, forms, consent, browser APIs, motion, or debugging client delivery. Covers @stacksjs/composables, STX eager and demand browser delivery, and the difference between callable signals and module Refs.
+description: Use for stx reactive composables - signals, queries, forms, motion, eager vs demand delivery.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -31,11 +31,12 @@ compiler-delivered client surface.
      `browser-auto-imports.json`: that manifest is compile-time only, and 22 of
      the 27 `use*` it declares are absent from the runtime. -->
 
-`useAsync`, `useClickOutside`, `useColorMode`, `useCounter`, `useDark`,
-`useDebounce`, `useDebouncedValue`, `useEventListener`, `useFetch`, `useFocus`,
-`useHead`, `useInterval`, `useLocalStorage`, `useMutation`, `useQuery`,
-`useRef`, `useRoute`, `useSearchParams`, `useSeoMeta`, `useSessionStorage`,
-`useStore`, `useThrottle`, `useTimeout`, `useToggle`, `useWebSocket`.
+`useAsync`, `useAsyncData`, `useClickOutside`, `useColorMode`, `useCounter`,
+`useDark`, `useDebounce`, `useDebouncedValue`, `useEventListener`, `useEventSource`,
+`useFetch`, `useFocus`, `useHead`, `useInterval`, `useLocalStorage`, `useMutation`,
+`usePreferences`, `useQuery`, `useRef`, `useRoute`, `useSearchParams`, `useSeoMeta`,
+`useSessionStorage`, `useStore`, `useStream`, `useThrottle`, `useTimeout`, `useToast`,
+`useToggle`, `useWebSocket`.
 
 <!-- auto-imported:end -->
 
@@ -72,7 +73,7 @@ signal into a module helper expecting a `Ref` is not an implicit conversion.
 | DOM/input | useFocus, useEventListener, onClickOutside, observers, useScroll, useMouse |
 | Timing/watch | useIntervalFn, useTimeoutFn, useTimeoutPoll, watchDebounced, watchPausable |
 | Media/device | useMediaQuery, usePreferredReducedMotion, useGeolocation, useDeviceOrientation |
-| Browser facilities | clipboard, permissions, fullscreen, workers, virtual lists, sharing |
+| Browser facilities | useClipboard (`copy(text)`, `copied` for 1.5s), useDocumentVisibility, usePermission, useFullscreen, useWebWorkerFn, useVirtualList, useShare |
 
 Inspect the barrel and the individual implementation for other exports rather
 than installing a second library for a feature Stacks already has.
@@ -100,7 +101,10 @@ fallback are not established by the primitive alone.
 `useCookieConsent({ policyVersion, storageKey, onChange })` stores a versioned
 decision. Necessary consent is always enabled; optional categories default to
 declined. `accept`, `acceptAll`, `declineAll`, and `withdraw` change it;
-`allows(category)` gates loading. A changed policy version asks again, blocked
+`allows(category)` gates loading. Every caller with the same `storageKey` shares
+one decision, across tabs, and `onChange` runs in each. `openCookieSettings()`
+(or `<CookieSettings />`) reopens `<CookieConsent />` through its `onOpen`. Outside
+a component, call `stop()`. A changed policy version asks again, blocked
 storage falls back to no stored decision, and returned visitor consent is
 independent of a signed-in session. Import this helper explicitly.
 

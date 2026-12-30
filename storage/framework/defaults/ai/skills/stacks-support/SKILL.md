@@ -1,8 +1,9 @@
 ---
 name: stacks-support
-description: Use when connecting an application to HQ.support, issuing customer sessions, creating support conversations, forwarding customer events, or controlling its stx messenger. Covers @stacksjs/support and services.supporthq.
+description: Use for HQ.support - customer sessions, conversations, event forwarding, messenger.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
+allowed-tools: Read Edit Write Bash Grep Glob
 ---
 
 # Native customer support
@@ -61,7 +62,10 @@ in a plain host. Package tests alone do not prove the hosted product is ready.
 `APP_URL` origin, creates `resources/components/HqSupport.stx`, mounts it in the
 chosen app-local layout (`--layout` selects another), and writes
 `SUPPORTHQ_ENABLED=true` / `SUPPORTHQ_MESSENGER=true`. Existing customized components
-are preserved. Plain `support:install` connects server keys without enabling UI.
+are preserved. Plain `support:install` connects server keys and adds the SDK as
+a runtime dependency. Use `buddy support:install --sdk-only` to install the
+published package before connecting a project. Buddy preserves a declared SDK
+version and moves a development-only declaration to runtime.
 
 The native `/api/support/config` and authenticated `/api/support/session` routes
 exist only when the session integration is enabled. The session action reads
@@ -71,17 +75,28 @@ fields explicitly with `config.services.supporthq.expose`. A custom tenant-aware
 session action may pass the helper an authorized `resolveTenant` callback.
 
 The stx component uses `mountNativeSupport` from the browser subpath and native
-`authFetch`, so access-token refresh remains native. Navigation, page removal,
+`authFetch`, so access-token refresh remains native. It passes `readCsrfToken`
+so the bridge uses the native double-submit cookie from the current page.
+Navigation, page removal,
 logout, sign-in and cross-tab auth changes clear the old messenger before any
-new customer session is booted. Customer credentials remain element properties.
+new customer session is booted. When a browser restores a cached page from
+history, the bridge requests a fresh session for the current account. Customer
+credentials remain element properties.
 No framework upgrade enables this integration or sends customer data by itself.
 
 `buddy support:doctor` checks usage, bounded summaries and, when native UI is
 enabled, the approved exact app origin and published versioned widget manifest.
 It creates no customer probe or conversation. `support:sync-docs` sends only
-explicitly selected Markdown files (one to twenty, at most100KB each), defaults
+explicitly selected Markdown files (one to twenty, at most 100KB each), defaults
 to internal drafts, and supports `--dry-run`, `--public`, `--publish` and `--locale`.
 Manual edits conflict instead of being overwritten. `support:import intercom`
 accepts a selected private JSON bundle, `--dry-run` for a server rollback rehearsal,
-and `--resume` / `--status` for counts-only migration control. Neither command prints
-customer source bodies or integration keys.
+and `--resume` / `--status` for counts-only migration control.
+
+## Gotchas
+
+- `SUPPORTHQ_KEY` and `SUPPORTHQ_READ_KEY` are server-only secrets; never pass them to the browser or embed a customer `sessionToken` as an HTML attribute (set it as an element property).
+- Always supply a stable `idempotencyKey` on `track`, `conversations.create`, and `conversations.reply`; the client never auto-retries writes.
+- Always call `shutdown()` on logout, account switch, or tenant change so prior customer sessions never bleed across identities.
+- `createFakeSupportService` from `@stacksjs/support/testing` exercises wire contracts only; it does not prove hosted persistence, metering, or origin approval.
+- Use `stacks-support-elements` (`@stacksjs/support-elements`) for embedding the standalone custom elements (`hq-support-*`), hosted Shadow DOM controller (`createSupport`), and messenger locale/RTL helpers.

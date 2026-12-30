@@ -1,6 +1,4 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
-import { db } from '@stacksjs/database/runtime'
 import { transaction } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
 import { dashboardOperationalError } from '../dashboard-response'
@@ -16,15 +14,14 @@ export default new Action({
   name: 'TagDestroyAction',
   description: 'Deletes a CMS tag from the dashboard.',
   method: 'DELETE',
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const id = rowId(request)
 
     if (!id)
       return response.json({ message: 'A valid tag id is required.' }, 422)
 
     try {
-      const deleted = await transaction(async (rawTrx) => {
-        const trx = rawTrx as unknown as typeof db
+      const deleted = await transaction(async (trx) => {
         const tag = await trx.selectFrom('tags').select(['id']).where('id', '=', id).executeTakeFirst()
         if (!tag)
           return false
@@ -32,7 +29,6 @@ export default new Action({
         await trx
           .deleteFrom('taggable_models')
           .where('tag_id', '=', id)
-          .where('taggable_type', '=', 'posts')
           .execute()
         await trx.deleteFrom('tags').where('id', '=', id).execute()
         return true

@@ -1,11 +1,10 @@
 import type { ConfiguredAIOptions } from '@stacksjs/ai'
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { buddyState, createAIClient } from '@stacksjs/ai'
 import { config } from '@stacksjs/config'
 import { response } from '@stacksjs/router'
 import { dashboardOperationalError } from '../dashboard-response'
-import { buddyProviderStatus, buddySystemPrompt, publicBuddyHistory } from './buddy-chat'
+import { appendScopedBuddyHistory, buddyProviderStatus, buddySystemPrompt, buddyUserScope, getScopedBuddyHistory, publicBuddyHistory } from './buddy-chat'
 
 export default new Action({
   name: 'BuddyChatAction',
@@ -13,7 +12,7 @@ export default new Action({
   method: 'POST',
   apiResponse: true,
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const message = String(request.get('message') || '').trim()
     if (message.length < 3)
       return response.json({ message: 'Question must be at least 3 characters.' }, 422)
@@ -26,18 +25,18 @@ export default new Action({
       return response.json({ message: problem }, 503)
 
     try {
-      const history = publicBuddyHistory(buddyState.getState().conversationHistory, 20)
+      const scope = await buddyUserScope(request)
+      const history = publicBuddyHistory(getScopedBuddyHistory(scope, buddyState.getState().conversationHistory), 20)
       const result = await createAIClient(aiConfig, provider).generate(
         [...history, { role: 'user', content: message }],
         {
           system: buddySystemPrompt(),
           maxTokens: 1_200,
-          temperature: 0.2,
         },
       )
 
-      buddyState.addToHistory({ role: 'user', content: message })
-      buddyState.addToHistory({ role: 'assistant', content: result.content })
+      appendScopedBuddyHistory(scope, { role: 'user', content: message }, msg => buddyState.addToHistory(msg))
+      appendScopedBuddyHistory(scope, { role: 'assistant', content: result.content }, msg => buddyState.addToHistory(msg))
 
       return {
         content: result.content,

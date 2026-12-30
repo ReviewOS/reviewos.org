@@ -1,3 +1,34 @@
+<script server>
+/*
+ * What the server can say before hydration. Every attribute below is bound
+ * again on the client, which takes over once mounted; until then the field is
+ * this HTML. Without it a password field is a plain text field that shows what
+ * is typed, the field has no name for assistive tech, and a form posted
+ * without JavaScript sends nothing under the field's name. A prop bound to a
+ * client signal is not here (stx keeps it for the client), so only values the
+ * server knows are rendered.
+ */
+export const ssrName = typeof $props.name === 'string' ? $props.name : ''
+export const ssrLabel = [$props.ariaLabel, $props['aria-label'], $props.label].find(value => typeof value === 'string' && value !== '') ?? ''
+export const ssrType = typeof $props.type === 'string' && $props.type !== '' ? $props.type : 'text'
+export const ssrPlaceholder = typeof $props.placeholder === 'string' ? $props.placeholder : ''
+export const ssrAutocomplete = typeof $props.autocomplete === 'string' ? $props.autocomplete : ''
+// The visible label and its required mark, and the field's box: its height,
+// padding and border take room, so a field that gained them on hydration
+// pushed everything below it down. The colours stay with the client, which
+// knows the error state; what is here is the same in every state.
+export const ssrLabelText = typeof $props.label === 'string' ? $props.label : ''
+export const ssrRequired = $props.required !== undefined && $props.required !== false && $props.required !== 'false'
+// The same sizes as the client's sizeClasses.
+const ssrSizes: Record<string, string> = {
+  xs: 'px-2 py-1 text-[11px] h-6',
+  sm: 'px-2.5 py-1 text-[12px] h-7',
+  md: 'px-3 py-1.5 text-[13px] h-8',
+  lg: 'px-3.5 py-2 text-[14px] h-9',
+}
+export const ssrBoxClass = `block w-full border rounded-lg ${ssrSizes[typeof $props.size === 'string' ? $props.size : 'md'] ?? ssrSizes.md}`
+</script>
+
 <script client>
 type InputType = 'text' | 'email' | 'password' | 'number' | 'tel' | 'url' | 'search' | 'date' | 'time' | 'datetime-local'
 type InputSize = 'xs' | 'sm' | 'md' | 'lg'
@@ -38,8 +69,31 @@ const liveClass = useReactiveProp('class', '')
 const liveAutofocus = useReactiveProp('autofocus', false)
 // A pattern the browser holds the text to, as a native input's.
 const livePattern = useReactiveProp('pattern', '')
+// Show a password visibility toggle button on password inputs by default.
+const liveRevealable = useReactiveProp('revealable', true)
+const liveShowPasswordLabel = useReactiveProp('showPasswordLabel', 'Show password')
+const liveHidePasswordLabel = useReactiveProp('hidePasswordLabel', 'Hide password')
+// Optional combobox / listbox ARIA attributes forwarded directly to the `<input>`.
+const liveRole = useReactiveProp('role', '')
+const liveAriaExpanded = useReactiveProp('ariaExpanded', '')
+const liveAriaControls = useReactiveProp('ariaControls', '')
+const liveAriaAutocomplete = useReactiveProp('ariaAutocomplete', '')
+const liveAriaActiveDescendant = useReactiveProp('ariaActiveDescendant', '')
 const emit = defineEmits(['update:value', 'input', 'change', 'blur', 'keydown'])
 const generatedId = useId('input')
+const passwordRevealed = state(false)
+
+const canRevealPassword = derived(() => liveType() === 'password' && liveRevealable() && !liveDisabled())
+const effectiveType = derived(() => (canRevealPassword() && passwordRevealed()) ? 'text' : liveType())
+
+effect(() => {
+  if (liveDisabled() && passwordRevealed())
+    passwordRevealed.set(false)
+})
+
+function togglePasswordVisibility(): void {
+  passwordRevealed.set(!passwordRevealed())
+}
 
 const sizeClasses: Record<InputSize, string> = {
   xs: 'px-2 py-1 text-[11px] h-6',
@@ -49,6 +103,9 @@ const sizeClasses: Record<InputSize, string> = {
 }
 
 const inputId = derived(() => liveId() || generatedId)
+const errorId = derived(() => `${inputId()}-error`)
+const hintId = derived(() => `${inputId()}-hint`)
+const describedBy = derived(() => liveError() ? errorId() : (liveHint() ? hintId() : null))
 const inputClass = derived(() => [
   'block w-full',
   'bg-white dark:bg-white/10',
@@ -56,8 +113,9 @@ const inputClass = derived(() => [
   'text-stone-900 dark:text-neutral-100',
   'placeholder:text-stone-400 dark:placeholder:text-neutral-500',
   'transition-all duration-150',
-  'focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:ring-offset-0',
+  'focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:ring-offset-0',
   sizeClasses[liveSize()] || sizeClasses.md,
+  canRevealPassword() ? 'pr-9' : '',
   liveMonospace() ? 'font-mono' : '',
   // Digits of one width, so a column of amounts lines up and a number does not shift as it is typed.
   liveType() === 'number' ? 'tabular-nums' : '',
@@ -101,26 +159,45 @@ function handleKeydown(event: KeyboardEvent): void {
 </script>
 
 <div :class="liveFullWidth() ? 'w-full' : ''">
+  @if(ssrLabelText)
+  <label :show="liveLabel()" x-no-cloak :for="inputId()" class="block mb-1.5 font-medium text-[13px] tracking-tight" :class="liveError() ? 'text-red-600 dark:text-red-400' : 'text-stone-600 dark:text-neutral-400'">
+    <span :text="liveLabel()">{{ ssrLabelText }}</span>
+    <span :show="liveRequired()" @if(ssrRequired)x-no-cloak@endif aria-hidden="true" class="ml-0.5 text-red-600 dark:text-red-400">*</span>
+  </label>
+  @else
   <template :if="liveLabel()">
     <label :for="inputId()" class="block mb-1.5 font-medium text-[13px] tracking-tight" :class="liveError() ? 'text-red-600 dark:text-red-400' : 'text-stone-600 dark:text-neutral-400'">
       <span :text="liveLabel()"></span>
-      <span :if="liveRequired()" class="ml-0.5 text-red-500">*</span>
+      <span :if="liveRequired()" aria-hidden="true" class="ml-0.5 text-red-600 dark:text-red-400">*</span>
     </label>
   </template>
+  @endif
 
   <div class="relative">
     @if($slots.iconLeft)
-      <div class="flex absolute inset-y-0 left-0 items-center pl-2.5 text-neutral-400 pointer-events-none">
+      <div aria-hidden="true" class="flex absolute inset-y-0 left-0 items-center pl-2.5 text-neutral-400 pointer-events-none">
         <slot name="iconLeft" />
       </div>
     @endif
     <input
+      data-dashboard-field
+      type="{{ ssrType }}"
+      @if(ssrPlaceholder)placeholder="{{ ssrPlaceholder }}"@endif
+      @if(ssrAutocomplete)autocomplete="{{ ssrAutocomplete }}"@endif
+      @if(ssrName)name="{{ ssrName }}"@endif
+      @if(ssrLabel)aria-label="{{ ssrLabel }}"@endif
       :id="inputId()"
-      :type="liveType()"
+      :type="effectiveType()"
       x-model="liveValue"
       :placeholder="livePlaceholder()"
       :aria-label="liveAriaLabel() || liveLabel() || null"
+      :role="liveRole() || null"
+      :aria-expanded="liveAriaExpanded() || null"
+      :aria-controls="liveAriaControls() || null"
+      :aria-autocomplete="liveAriaAutocomplete() || null"
+      :aria-activedescendant="liveAriaActiveDescendant() || null"
       :aria-invalid="liveError() ? 'true' : null"
+      :aria-describedby="describedBy()"
       :autocomplete="liveAutocomplete() || null"
       :name="liveName() || null"
       :min="bound(liveMin())"
@@ -133,7 +210,7 @@ function handleKeydown(event: KeyboardEvent): void {
       :list="liveList() || null"
       :autofocus="liveAutofocus() || null"
       :pattern="livePattern() || null"
-      class="{{ $slots.iconLeft ? 'pl-8' : '' }}"
+      class="{{ ssrBoxClass }}{{ $slots.iconLeft ? ' !pl-8' : '' }}"
       :class="inputClass()"
       @input="handleInput"
       @change="handleChange"
@@ -143,8 +220,18 @@ function handleKeydown(event: KeyboardEvent): void {
       :readonly="liveReadonly()"
       :required="liveRequired()"
     >
+    <button
+      :if="canRevealPassword()"
+      type="button"
+      class="flex absolute inset-y-0 right-0 items-center justify-center px-2.5 text-stone-400 dark:text-neutral-400 hover:text-stone-700 dark:hover:text-neutral-200 rounded-r-lg focus-visible:ring-2 focus-visible:ring-blue-500/40 focus:outline-none"
+      :aria-label="passwordRevealed() ? liveHidePasswordLabel() : liveShowPasswordLabel()"
+      :aria-pressed="String(passwordRevealed())"
+      @click="togglePasswordVisibility"
+    >
+      <span aria-hidden="true" :class="passwordRevealed() ? 'h-4 w-4 i-hugeicons-view-off' : 'h-4 w-4 i-hugeicons-view'"></span>
+    </button>
   </div>
 
-  <p :if="liveError()" class="mt-1.5 text-[12px] text-red-600 dark:text-red-400" :text="liveError()"></p>
-  <p :if="!liveError() && liveHint()" class="mt-1.5 text-[12px] text-stone-500 dark:text-neutral-400" :text="liveHint()"></p>
+  <p :if="liveError()" :id="errorId()" role="alert" class="mt-1.5 text-[12px] text-red-600 dark:text-red-400" :text="liveError()"></p>
+  <p :if="!liveError() && liveHint()" :id="hintId()" class="mt-1.5 text-[12px] text-stone-500 dark:text-neutral-400" :text="liveHint()"></p>
 </div>

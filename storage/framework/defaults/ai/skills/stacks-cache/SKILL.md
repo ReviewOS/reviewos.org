@@ -1,6 +1,6 @@
 ---
 name: stacks-cache
-description: Use when implementing caching in Stacks - memory cache, Redis cache, cache-aside pattern (getOrSet), TTL management, cache stats, or cache configuration. Covers @stacksjs/cache and config/cache.ts.
+description: Use for caching - memory/Redis drivers, cache-aside (getOrSet), TTLs, and cache stats. Covers config/cache.ts.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -112,6 +112,13 @@ RefreshAheadPattern, WriteThroughPattern, BatchOperations, CacheInvalidation,
 CacheLock, CircuitBreaker, memoize and RateLimiter from ts-cache. Read the
 installed upstream types before using these advanced classes; their signatures
 are distinct from StacksCache and auth's RateLimiter.
+
+## Gotchas
+
+- Keep the Redis cache prefix (`stacks:cache`) disjoint from queue (`stacks:queue`), failed jobs (`stacks:failed`), batches (`stacks:batches`), and realtime (`stacks:realtime:`); using bare `stacks` flushes your job queue when the cache flushes.
+- Tags label shared entries for grouped invalidation; they do not enforce tenant isolation. Include tenant/owner scope in `cacheKey(namespace, deps)` as well.
+- `@stacksjs/cache/key` is pure and browser-bundleable; the root `@stacksjs/cache` entrypoint pulls in server drivers (Redis/SQLite).
+- Re-exported `ts-cache` classes (`RateLimiter`, `CacheLock`, `CircuitBreaker`) have distinct signatures from `StacksCache` and `@stacksjs/auth`'s `RateLimiter`.
 
 ## Source and verification
 

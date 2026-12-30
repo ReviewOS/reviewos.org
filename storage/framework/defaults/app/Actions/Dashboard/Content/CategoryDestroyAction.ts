@@ -1,6 +1,4 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
-import { db } from '@stacksjs/database/runtime'
 import { transaction } from '@stacksjs/orm'
 import { response } from '@stacksjs/router'
 import { dashboardOperationalError } from '../dashboard-response'
@@ -16,15 +14,14 @@ export default new Action({
   name: 'CategoryDestroyAction',
   description: 'Deletes a CMS category from the dashboard.',
   method: 'DELETE',
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const id = rowId(request)
 
     if (!id)
       return response.json({ message: 'A valid category id is required.' }, 422)
 
     try {
-      const deleted = await transaction(async (rawTrx) => {
-        const trx = rawTrx as unknown as typeof db
+      const deleted = await transaction(async (trx) => {
         const category = await trx.selectFrom('categorizables').where('categorizable_type', '=', 'posts').select(['id']).where('id', '=', id).executeTakeFirst()
         if (!category)
           return false

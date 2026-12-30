@@ -1,5 +1,13 @@
+<script server>
+import { dashboardBrand } from '@stacksjs/defaults/resources/functions/dashboard/brand'
+
+const brand = dashboardBrand()
+export const barTitle = brand.custom ? brand.name : 'Dashboard'
+</script>
 <script client>
 import { useScrollLock } from '@stacksjs/composables'
+// The page this phone is on, as the desktop bar names it.
+const pageTitle = useReactiveProp('pageTitle', '')
 const isOpen = state(false)
 const isDesktop = useMediaQuery('(min-width: 1024px)')
 const scrollLocked = useScrollLock()
@@ -17,44 +25,65 @@ function openSidebar(): void {
   })
 }
 
-function closeSidebar(): void {
+function closeSidebar(restoreFocus = true): void {
   if (!isOpen()) return
   isOpen.set(false)
   scrollLocked.value = false
   emit('close')
-  void nextTick(() => menuButton.current?.focus())
+  if (restoreFocus)
+    void nextTick(() => menuButton.current?.focus())
+}
+
+function isElementFocusableVisible(element: HTMLElement): boolean {
+  const style = element.ownerDocument.defaultView?.getComputedStyle(element)
+  if (style && (style.display === 'none' || style.visibility === 'hidden'))
+    return false
+  return element.getClientRects().length > 0
 }
 
 function handleKeydown(event: KeyboardEvent): void {
-  if (!isOpen()) return
+  if (!isOpen() || event.defaultPrevented) return
+  // Defer to any top-layer modal <dialog> stacked above the mobile drawer.
+  if (dialog.current?.ownerDocument.querySelector('dialog[open]'))
+    return
   if (event.key === 'Escape') {
     event.preventDefault()
+    event.stopPropagation()
     closeSidebar()
     return
   }
 
   if (event.key !== 'Tab') return
   const focusable = [...(dialog.current?.querySelectorAll<HTMLElement>(
-    'a[href]:not([tabindex="-1"]), button:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])',
-  ) || [])].filter(element => element.offsetParent !== null)
+    'a[href]:not([tabindex="-1"]), button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])',
+  ) || [])].filter(isElementFocusableVisible)
   if (focusable.length === 0) return
 
   const first = focusable[0]
   const last = focusable[focusable.length - 1]
-  if (event.shiftKey && event.target === first) {
+  const targetNode = event.target as Node | null
+  if (!targetNode || !dialog.current?.contains(targetNode) || targetNode === dialog.current) {
+    event.preventDefault()
+    ;(event.shiftKey ? last : first).focus()
+    return
+  }
+  if (event.shiftKey && targetNode === first) {
     event.preventDefault()
     last.focus()
   }
-  else if (!event.shiftKey && event.target === last) {
+  else if (!event.shiftKey && targetNode === last) {
     event.preventDefault()
     first.focus()
   }
 }
 
 function handlePanelClick(event: MouseEvent): void {
+  if (event.defaultPrevented)
+    return
   const target = event.target as HTMLElement | null
-  if (target?.closest('a[href]'))
-    closeSidebar()
+  const link = target?.closest<HTMLAnchorElement>('a[href]')
+  if (link)
+    closeSidebar(false)
 }
 
 // Widening past the breakpoint closes the drawer the same way a tap does, so
@@ -62,26 +91,34 @@ function handlePanelClick(event: MouseEvent): void {
 // sidebar back. Setting the state alone did neither.
 effect(() => {
   if (isDesktop() && isOpen())
-    closeSidebar()
+    closeSidebar(false)
 })
 
 useEventListener('keydown', handleKeydown)
-useEventListener('stx:navigate', closeSidebar)
+useEventListener('stx:navigate', () => closeSidebar(false))
+useEventListener('stacks:close-mobile-sidebar', () => closeSidebar(false))
+
+onDestroy(() => {
+  if (isOpen())
+    closeSidebar(false)
+})
 </script>
 
-<div class="flex lg:hidden sticky top-0 z-40 gap-3 items-center px-4 h-14 bg-white/95 dark:bg-neutral-950/95 border-b border-neutral-200 dark:border-neutral-800 backdrop-blur-xl">
+<div data-dashboard-mobile-bar class="flex lg:hidden sticky top-0 z-40 gap-3 items-center px-4 h-14 bg-white/95 dark:bg-neutral-950/95 border-b border-neutral-200 dark:border-neutral-800 backdrop-blur-xl">
   <button
     ref="dashboardMobileMenuButton"
     type="button"
-    class="inline-flex items-center justify-center -ml-2 p-2 h-10 w-10 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg"
+    class="inline-flex items-center justify-center -ml-2 p-2 h-10 w-10 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg focus-visible:ring-2 focus-visible:ring-blue-500/40 focus:outline-none"
     aria-label="Open dashboard navigation"
     :aria-expanded="String(isOpen())"
     aria-controls="dashboard-mobile-navigation"
     @click="openSidebar()"
   >
-    <span class="h-5 w-5 i-hugeicons-menu-01"></span>
+    <span aria-hidden="true" class="h-5 w-5 i-hugeicons-menu-01"></span>
   </button>
-  <span class="font-semibold text-neutral-900 text-sm dark:text-white">Dashboard</span>
+  <span :if="!pageTitle()" class="font-semibold text-neutral-900 text-sm truncate dark:text-white">{{ barTitle }}</span>
+  <span :if="pageTitle()" class="font-semibold text-neutral-900 text-sm truncate dark:text-white" :text="pageTitle()"></span>
+  <slot name="actions" />
 </div>
 
 <template :if="isOpen()">
@@ -93,29 +130,49 @@ useEventListener('stx:navigate', closeSidebar)
     aria-modal="true"
     aria-label="Dashboard navigation"
   >
-    <button
-      type="button"
+    <div
+      aria-hidden="true"
       class="absolute inset-0 h-full w-full bg-neutral-950/55 backdrop-blur-sm cursor-default"
-      aria-label="Close dashboard navigation"
-      tabindex="-1"
       @click="closeSidebar()"
-    ></button>
+    ></div>
 
     <div
+      data-dashboard-mobile-drawer
       class="overflow-hidden relative h-full max-w-[calc(100vw-3rem)] w-80 bg-white dark:bg-neutral-950 border-neutral-200 border-r dark:border-neutral-800 shadow-2xl"
       @click="handlePanelClick($event)"
     >
       <button
         ref="dashboardMobileCloseButton"
         type="button"
-        class="inline-flex absolute right-3 top-3 z-20 items-center justify-center p-2 h-10 w-10 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg"
+        class="inline-flex absolute right-2 top-1.5 z-20 items-center justify-center p-2 h-9 w-9 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg focus-visible:ring-2 focus-visible:ring-blue-500/40 focus:outline-none cursor-pointer"
         aria-label="Close dashboard navigation"
         @click="closeSidebar()"
       >
-        <span class="h-5 w-5 i-hugeicons-cancel-01"></span>
+        <span aria-hidden="true" class="h-5 w-5 i-hugeicons-cancel-01"></span>
       </button>
 
       <slot />
     </div>
   </div>
 </template>
+
+<style>
+html[data-dashboard-layout] [data-dashboard-mobile-drawer] {
+  background: var(--dashboard-window);
+  color: var(--dashboard-text);
+  border-color: var(--dashboard-border);
+}
+
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])) [data-dashboard-mobile-drawer] {
+  background: var(--dash-arc-panel, #efebe4);
+}
+
+html[data-appearance="arc"]:where(:not([data-dashboard-layout])).dark [data-dashboard-mobile-drawer] {
+  background: var(--dash-arc-panel, #19191d);
+}
+
+/* Keep the close button clear of the sidebar's own controls on the drawer's first row. */
+[data-dashboard-mobile-drawer] .dashboard-sidebar-chrome-actions {
+  padding-right: 3rem;
+}
+</style>

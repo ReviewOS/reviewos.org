@@ -1,6 +1,6 @@
 ---
 name: stacks-browser
-description: Use when working with browser/frontend functionality in Stacks - the useAuth composable (login, register, logout, token management), Stripe billing utilities (loadCardElement, confirmPayment), the API fetch client, browser model loading, or auto-imported browser utilities. Covers @stacksjs/browser.
+description: Use for frontend auth/billing/API helpers - useAuth, Stripe elements, browser API client.
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
@@ -43,6 +43,15 @@ inspect the result, rather than assuming a resolved call means signed-in state.
 Browser state uses imported storage helpers, not direct document/window mutation
 inside STX scripts.
 
+First-party sign-in relies on the server's HttpOnly cookie. `authFetch()` sends
+it, including the CSRF header on writes, and `fetchAuthUser()` confirms identity.
+Migrate code that reads `localStorage.token` to those methods. `getToken()` is
+empty for a cookie session. Explicit bearer packs, configured cross-origin
+bearers, and refresh tokens live in this page's memory only. `AUTH_BEARER: true`
+opts a custom same-origin API into the same memory-only bearer transport. On
+reload the cookie remains usable until it expires. A storage event with no
+credential clears the in-memory state in other tabs after successful sign-out.
+
 refreshSession coalesces concurrent refresh attempts. A server refusal clears the
 session and returns false; a network failure, 5xx, 408 or 429 keeps the existing
 credential and returns false. authFetch retries the eligible request after
@@ -63,19 +72,22 @@ session. A burst of such 401s makes one /me request, one clear and one
 onSessionExpired(listener) call. Answers to requests sent before a new sign-in
 are ignored. logout() does not fire onSessionExpired.
 
-completeSocialLogin applies the native handoff through the same storage refs and
+completeSocialLogin applies the native handoff through the same browser state and
 strips its URL fragment. The default callback sends a one-use stx_handoff code.
 Called with no argument, completeSocialLogin redeems it with a credentialed POST
 to /auth/handoff (AUTH_HANDOFF_PATH); a refused or unreachable redemption
-resolves null and leaves the existing session alone. A stx_auth pack from a
+resolves null and leaves the existing session alone. An account with 2FA on
+resolves `{ requires_two_factor, challenge_token }` instead, with nothing
+stored: finish it with verifyTwoFactorLogin(challenge_token, code), as after
+login() (stacksjs/stacks#3596). A stx_auth pack from a
 custom callback still works. Use socialHandoffRedirect on the server; a
 hand-built inline script writing token/user keys duplicates the
 encoding/security contract.
 
-authGuard controls client navigation; guard server pages/actions independently.
-With a stored but unconfirmed token it checks /api/me instead of redirecting,
-so a network blip on page load keeps the user on the page. A 401 then, or any
-later session expiry on that page, redirects to /login once.
+authGuard controls client navigation. Guard server pages/actions independently.
+It checks /api/me for a valid cookie, so a network blip on page load keeps the
+user on the page. A 401 then, or any later session expiry on that page, redirects
+to /login once.
 
 ## API transports and errors
 
@@ -145,3 +157,11 @@ must be finite non-negative numbers. Invalid options reject before invoking
 work. Retry runs once plus the allowed retries, preserving the final error.
 Backoff/jitter delays saturate at the platform timer maximum (2147483647 ms),
 including numeric overflow. Large delays never fall through to one-ms timers.
+
+## Gotchas
+
+- **`getToken()` is empty for HttpOnly cookie sessions:** use `authFetch()` (sends credentials + `X-CSRF-Token` on writes) and `fetchAuthUser()` instead of reading `localStorage.token`.
+- **403 never signs a user out:** only a verified 401 on `/api/me` clears the session and fires `onSessionExpired`; show a forbidden state on 403.
+- **`initApi()` does not configure the legacy `Fetch` facade:** prefer `authFetch()` or STX `useFetch`/`useMutation` for cookie + CSRF flows.
+- **`loadBrowserModels()` is synchronous over bundled definitions:** it does not scan `app/Models/` over HTTP, and only models declaring `traits.useApi.uri` register.
+- **Always call `dispose()` on `createModelViewer()`** during component teardown to release GPU buffers, and keep STL URLs same-origin.

@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Textarea')
 <script client>
 interface AuthorRecord {
   id: string
@@ -43,6 +44,8 @@ function close(): void {
 }
 
 function submit(): void {
+  if (busy())
+    return
   const draft: AuthorDraft = {
     name: name().trim(),
     email: email().trim(),

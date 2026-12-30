@@ -1,4 +1,4 @@
-@import('../UI/Table')
+@import('../UI/Table', '../UI/Button', '../UI/ErrorBanner')
 
 <script client>
 import { dashboardApi } from '../../../../functions/dashboard-api'
@@ -26,6 +26,7 @@ const records = state<TaxonomyRecord[]>([])
 const loading = state(true)
 const loadError = state('')
 const dialogOpen = state(false)
+const editingRecord = state<TaxonomyRecord | null>(null)
 const saving = state(false)
 const saveError = state('')
 const deletingRecord = state<TaxonomyRecord | null>(null)
@@ -59,6 +60,8 @@ function columns() {
     { key: 'description', label: 'Description', emptyText: 'No description', class: 'max-w-md truncate text-gray-500 dark:text-neutral-400' },
     {
       key: 'stateLabel',
+      sortKey: resource() === 'tags' ? 'postCount' : 'stateLabel',
+      type: resource() === 'tags' ? 'number' as const : 'text' as const,
       label: resource() === 'tags' ? 'Posts' : 'Status',
       sortable: true,
       class: 'text-gray-500 dark:text-neutral-400',
@@ -67,6 +70,7 @@ function columns() {
 }
 
 const ROW_ACTIONS = [
+  { action: 'edit', label: 'Edit' },
   { action: 'delete', label: 'Delete' },
 ]
 
@@ -81,7 +85,10 @@ function visibleRecords(): TaxonomyRecord[] {
 }
 
 function handleRowAction(payload: { action: string, row: TaxonomyRecord }): void {
-  openDelete(payload.row)
+  if (payload.action === 'edit')
+    openEdit(payload.row)
+  else
+    openDelete(payload.row)
 }
 
 function secondaryMetricLabel(): string {
@@ -94,45 +101,69 @@ function secondaryMetric(): number {
     : records().filter(record => record.active).length
 }
 
+let loadSeq = 0
+
 async function loadRecords(): Promise<void> {
+  const req = ++loadSeq
   loading.set(true)
   loadError.set('')
   try {
     const data = await dashboardApi<Record<string, unknown>>(`/api/dashboard/${resource()}`)
+    if (req !== loadSeq)
+      return
     const rows = data[resource()]
     if (!Array.isArray(rows))
       throw new TypeError(`${title()} were not returned in the expected shape.`)
     records.set(rows.map(normalize))
   }
   catch (error) {
+    if (req !== loadSeq)
+      return
     loadError.set(error instanceof Error ? error.message : String(error))
     pushToast('error', `Could not load ${resource()}`, { detail: loadError() })
   }
   finally {
-    loading.set(false)
+    if (req === loadSeq)
+      loading.set(false)
   }
 }
 
 function openCreate(): void {
+  editingRecord.set(null)
+  saveError.set('')
+  dialogOpen.set(true)
+}
+
+function openEdit(record: TaxonomyRecord): void {
+  editingRecord.set(record)
   saveError.set('')
   dialogOpen.set(true)
 }
 
 function closeCreate(): void {
-  if (!saving())
+  if (!saving()) {
     dialogOpen.set(false)
+    editingRecord.set(null)
+  }
 }
 
-async function createRecord(draft: TaxonomyDraft): Promise<void> {
+async function saveRecord(draft: TaxonomyDraft): Promise<void> {
+  if (saving())
+    return
+  const editing = editingRecord()
   saving.set(true)
   saveError.set('')
   try {
-    await dashboardApi(`/api/dashboard/${resource()}`, {
-      method: 'POST',
-      body: draft,
-    })
+    await dashboardApi(
+      editing ? `/api/dashboard/${resource()}/${encodeURIComponent(String(editing.id))}` : `/api/dashboard/${resource()}`,
+      {
+        method: editing ? 'PATCH' : 'POST',
+        body: draft,
+      },
+    )
     dialogOpen.set(false)
-    pushToast('success', `${singular().replace(/^\w/, letter => letter.toUpperCase())} created`)
+    editingRecord.set(null)
+    pushToast('success', `${singular().replace(/^\w/, letter => letter.toUpperCase())} ${editing ? 'updated' : 'created'}`)
     await loadRecords()
   }
   catch (error) {
@@ -168,12 +199,12 @@ function deleteLabel(): string {
 
 async function deleteRecord(): Promise<void> {
   const record = deletingRecord()
-  if (!record)
+  if (!record || deleting())
     return
   deleting.set(true)
   deleteError.set('')
   try {
-    await dashboardApi(`/api/dashboard/${resource()}/${record.id}`, { method: 'DELETE' })
+    await dashboardApi(`/api/dashboard/${resource()}/${encodeURIComponent(String(record.id))}`, { method: 'DELETE' })
     deletingRecord.set(null)
     pushToast('success', `${singular().replace(/^\w/, letter => letter.toUpperCase())} deleted`)
     await loadRecords()
@@ -191,11 +222,10 @@ onMount(() => {
 })
 </script>
 
-<div class="space-y-6 max-w-full min-w-0">
-  <header class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+<div class="flex flex-col gap-6 max-w-full min-w-0">
+  <header data-dashboard-page-heading class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
     <div>
-      <p class="font-semibold text-blue-600 text-xs tracking-wide uppercase dark:text-blue-400">Content</p>
-      <h1 class="mt-1 font-bold text-2xl text-gray-900 dark:text-white">{{ title() }}</h1>
+      <h1 class="font-bold text-2xl text-gray-900 dark:text-white">{{ title() }}</h1>
       <p class="mt-1 text-gray-500 text-sm dark:text-neutral-400">{{ description() }}</p>
     </div>
     <div class="flex gap-2">
@@ -204,16 +234,17 @@ onMount(() => {
     </div>
   </header>
 
-  <div :if="loadError()" role="alert" class="flex gap-4 items-center justify-between p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900"><span>{{ loadError() }}</span><Button variant="secondary" size="sm" @click="loadRecords()">Retry</Button></div>
+  <ErrorBanner :message="loadError()" :loading="loading()" @retry="loadRecords()" />
 
   <section :aria-label="title() + ' metrics'" class="grid gap-3 grid-cols-1 sm:grid-cols-3">
-    <article class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700"><p class="text-gray-500 text-xs dark:text-neutral-400">Total</p><p class="mt-2 font-semibold text-2xl text-gray-900 dark:text-white">{{ records().length }}</p></article>
-    <article class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700"><p class="text-gray-500 text-xs dark:text-neutral-400">{{ secondaryMetricLabel() }}</p><p class="mt-2 font-semibold text-2xl text-gray-900 dark:text-white">{{ secondaryMetric() }}</p></article>
-    <article class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700"><p class="text-gray-500 text-xs dark:text-neutral-400">Newest</p><p class="mt-2 font-semibold text-gray-900 text-lg truncate dark:text-white">{{ records()[0]?.name || 'None' }}</p></article>
+    <article data-dashboard-card="default" class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700"><p class="text-gray-500 text-xs dark:text-neutral-400">Total</p><p class="mt-2 font-semibold text-2xl text-gray-900 dark:text-white">{{ records().length }}</p></article>
+    <article data-dashboard-card="default" class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700"><p class="text-gray-500 text-xs dark:text-neutral-400">{{ secondaryMetricLabel() }}</p><p class="mt-2 font-semibold text-2xl text-gray-900 dark:text-white">{{ secondaryMetric() }}</p></article>
+    <article data-dashboard-card="default" class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700"><p class="text-gray-500 text-xs dark:text-neutral-400">Newest</p><p class="mt-2 font-semibold text-gray-900 text-lg truncate dark:text-white">{{ records()[0]?.name || 'None' }}</p></article>
   </section>
 
-  <section class="overflow-hidden max-w-full min-w-0 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+  <section data-dashboard-card="default" class="overflow-hidden max-w-full min-w-0 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
     <Table
+      :if="!loadError() || records().length > 0"
       :columns="columns()"
       :data="visibleRecords()"
       :loading="loading()"
@@ -233,10 +264,11 @@ onMount(() => {
 <TaxonomyEditorDialog
   :open="dialogOpen()"
   :kind="singular()"
+  :record="editingRecord()"
   :busy="saving()"
   :error="saveError()"
   @close="closeCreate"
-  @submit="createRecord"
+  @submit="saveRecord"
 />
 
 <ConfirmDialog

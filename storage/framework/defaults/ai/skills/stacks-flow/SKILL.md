@@ -5,6 +5,7 @@ disable-model-invocation: true
 license: MIT
 compatibility: Bun >= 1.3.0, TypeScript
 allowed-tools: Read Edit Write Bash Grep Glob
+argument-hint: "[goal or current state]"
 ---
 
 # Stacks flow
@@ -51,11 +52,13 @@ The route most work travels.
 
 Keep steps 1 to 4 in one unbroken context window where you can, so the grilling,
 the plan and the slicing all build on the same thinking. Each slice in step 4 can
-then start fresh from its own ticket. When a session is running long, make the
+then start fresh from its own ticket and its spec. When a session is running long, make the
 cut at a phase boundary rather than mid-phase: [PHASE-BOUNDARIES.md](PHASE-BOUNDARIES.md)
 has the ordered tree.
 
 ## On-ramps
+
+A starting situation that generates work, then merges onto the main flow.
 
 - **Incoming issues or external PRs need sorting** goes to
   **`/stacks-triage`**, which verifies the report and produces an agent-ready
@@ -64,9 +67,6 @@ has the ordered tree.
 - **A large effort still has unresolved decisions across sessions** goes to
   **`/stacks-wayfinder`**. Resolve decision tickets, then synthesize their
   answers through `stacks-to-spec` before implementing the result.
-
-A starting situation that generates work, then merges onto the main flow.
-
 - **Something is broken** goes to **`/stacks-investigate`**. It refuses to
   theorise until it has a **tight** feedback loop, one command that already goes
   red on *this* bug, then fixes with a regression test. When the real finding is

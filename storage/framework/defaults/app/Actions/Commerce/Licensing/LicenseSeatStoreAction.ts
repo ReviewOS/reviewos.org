@@ -1,4 +1,3 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { licensing } from '@stacksjs/commerce'
 import { response } from '@stacksjs/router'
@@ -10,9 +9,10 @@ export default new Action({
   name: 'License Seat Store',
   description: 'Assign a team license seat to a member of its team.',
   method: 'POST',
+  model: 'LicenseSeat',
   apiResponse: true,
 
-  async handle(request: RequestInstance) {
+  async handle(request) {
     const access = await seatLicense(request)
     if (access.error)
       return access.error

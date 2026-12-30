@@ -1,5 +1,34 @@
 import type { ResponseStatus } from '@stacksjs/bun-router'
-import { response } from '@stacksjs/router'
+import type { RequestInstance } from '@stacksjs/types'
+import { hasAnyRole } from '@stacksjs/auth'
+import { isLocalDeployment } from '@stacksjs/env'
+import { DASHBOARD_ADMIN_ROLES, response } from '@stacksjs/router'
+
+export { DASHBOARD_ADMIN_ROLES }
+export const DASHBOARD_ADMIN_ROLE_MIDDLEWARE = `role:${DASHBOARD_ADMIN_ROLES.join(',')}` as const
+
+/**
+ * Defense-in-depth admin gate for high-privilege operational actions
+ * (reading/writing `.env`, editing `cloud/deploy-script.ts`, spawning
+ * `buddy deploy`, scaffolding files in `resources/`).
+ *
+ * In local development, the single local developer passes straight through.
+ * Outside local deployments, any signed-in non-admin user is refused with 403
+ * even if the app did not add a custom `dashboard.access` override.
+ */
+export async function requireDashboardAdmin(request: Pick<RequestInstance, 'user'>): Promise<Response | null> {
+  if (isLocalDeployment())
+    return null
+
+  const user = await request.user()
+  if (!user)
+    return response.json({ message: 'Authentication required.' }, 401)
+
+  if (!(await hasAnyRole(user, [...DASHBOARD_ADMIN_ROLES])))
+    return response.json({ message: 'Administrator role required.' }, 403)
+
+  return null
+}
 
 /**
  * The feature whose models this error says were never loaded, if it is the

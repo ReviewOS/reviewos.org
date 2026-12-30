@@ -1,6 +1,6 @@
 import { formatCurrency } from '@stacksjs/commerce/money'
 import { config } from '@stacksjs/config'
-import { escapeHtml, mail, safe, template } from '@stacksjs/email'
+import { mail, template } from '@stacksjs/email'
 
 export interface OrderConfirmationItem {
   name: string
@@ -22,6 +22,8 @@ export interface OrderConfirmationOptions {
   /** What the discount was ("BUY 4, GET 4 FREE"). */
   discountTitle?: string
   shipping: number
+  /** The row is left out when 0. */
+  tax?: number
   total: number
   shippingAddress?: string
   /** Absolute URL the receipt CTA should link to (e.g. `/orders/123?key=...`). */
@@ -38,7 +40,7 @@ export interface OrderConfirmationOptions {
  * outage doesn't fail the order.
  */
 export async function sendOrderConfirmation(options: OrderConfirmationOptions): Promise<void> {
-  const appName = config.app.name || 'PetStore'
+  const appName = config.app.name || 'Stacks'
   const fromAddress = config.email.from?.address || 'hello@stacksjs.com'
 
   const currency = options.currency || 'USD'
@@ -48,10 +50,13 @@ export async function sendOrderConfirmation(options: OrderConfirmationOptions): 
       orderId: options.orderId,
       orderUrl: options.orderUrl,
       customerName: options.customerName || 'there',
-      // A template variable is a scalar - an array would be interpolated as
-      // "[object Object],[object Object]". The rows are rendered here and
-      // marked safe, with every value the customer supplied escaped first.
-      itemRows: safe(renderItemRows(options.items, currency)),
+      // Structured items are rendered declaratively by the template with
+      // automatic HTML escaping — avoiding raw HTML interpolation.
+      items: options.items.map(item => ({
+        name: String(item.name ?? ''),
+        qty: Number(item.qty) || 0,
+        lineTotalLabel: formatCurrency(Number(item.lineTotal) || 0, currency),
+      })),
       subtotal: options.subtotal,
       shipping: options.shipping,
       total: options.total,
@@ -61,6 +66,7 @@ export async function sendOrderConfirmation(options: OrderConfirmationOptions): 
       shippingLabel: formatCurrency(options.shipping, currency),
       discountLabel: options.discount ? `-${formatCurrency(options.discount, currency)}` : '',
       discountTitle: options.discountTitle || '',
+      taxLabel: options.tax ? formatCurrency(options.tax, currency) : '',
       totalLabel: formatCurrency(options.total, currency),
       shippingAddress: options.shippingAddress || '',
       appName,
@@ -75,15 +81,6 @@ export async function sendOrderConfirmation(options: OrderConfirmationOptions): 
     html,
     text,
   })
-}
-
-function renderItemRows(items: OrderConfirmationItem[], currency: string): string {
-  return items
-    .map(item => `<tr>
-      <td style="padding: 12px 0; color: #d4d4d4; font-size: 15px;">${escapeHtml(item.name)} &times; ${Number(item.qty) || 0}</td>
-      <td style="padding: 12px 0; color: #ececec; font-size: 15px; text-align: right;">${escapeHtml(formatCurrency(Number(item.lineTotal) || 0, currency))}</td>
-    </tr>`)
-    .join('\n')
 }
 
 export default sendOrderConfirmation

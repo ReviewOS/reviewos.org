@@ -7,8 +7,9 @@ export default new Action({
   name: 'Category Store',
   description: 'Category Store ORM Action',
   method: 'POST',
-  async handle(request: RequestInstance) {
-    await request.validate({
+  model: 'Categorizable',
+  async handle(request) {
+    const data = await request.validate({
       name: {
         rule: schema.string().required(),
         message: {
@@ -29,11 +30,6 @@ export default new Action({
         },
       },
     })
-    const data = {
-      name: request.get('name'),
-      description: request.get('description'),
-      categorizable_type: request.get('categorizable_type'),
-    }
 
     const model = await categorizable.store(data)
 

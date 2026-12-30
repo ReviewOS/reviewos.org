@@ -1,6 +1,7 @@
 import type { HqClient, HqUnavailable } from '@stacksjs/hq/client'
 import type { DashboardHqDriverOptions, DashboardProviderName, DashboardProviderSelection, HqServiceName, HqServiceOptions } from '@stacksjs/types'
 import { createHqClient } from '@stacksjs/hq/client'
+import { HQ_SERVICE_LABELS } from '@stacksjs/hq/registry'
 
 /**
  * The seam between a dashboard section and the data behind it.
@@ -156,28 +157,10 @@ export async function readThroughProvider<T>(
   }
 }
 
-/**
- * The reason the Analytics section has no data from `hq` yet.
- *
- * Logs and Errors read from LogHQ and BugHQ with a project read key (see
- * `dashboardHqClient` below). AnalyticsHQ has no read-key endpoint, so
- * selecting `hq` for analytics still yields an empty section that says so.
- */
-export const HQ_READ_UNAVAILABLE
-  = 'No data. The hosted provider has no read API yet, so this section cannot be filled from it.'
-
 /** The hosted service behind each domain that can be read today. */
-const HQ_DOMAIN_SERVICE = { logs: 'loghq', errors: 'bughq' } as const satisfies Partial<Record<DashboardProviderDomain, HqServiceName>>
+const HQ_DOMAIN_SERVICE = { logs: 'loghq', errors: 'bughq', analytics: 'analyticshq' } as const satisfies Record<DashboardProviderDomain, HqServiceName>
 
-const HQ_LABELS: Record<HqServiceName, string> = {
-  bughq: 'BugHQ',
-  loghq: 'LogHQ',
-  analyticshq: 'AnalyticsHQ',
-  statushq: 'StatusHQ',
-  commshq: 'CommsHQ',
-  supporthq: 'HQ.support',
-  reportshq: 'ReportsHQ',
-}
+const HQ_LABELS: Record<HqServiceName, string> = HQ_SERVICE_LABELS
 
 export type DashboardHqDomain = keyof typeof HQ_DOMAIN_SERVICE
 

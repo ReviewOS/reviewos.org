@@ -1,17 +1,20 @@
-import type { RequestInstance } from '@stacksjs/types'
 import { Action } from '@stacksjs/actions/runtime'
 import { response } from '@stacksjs/router'
-import { setDashboardFileVisibility } from './file-manager'
+import { requireDashboardFileDiskAccess, setDashboardFileVisibility } from './file-manager'
 import { dashboardFileFailure } from './file-response'
 
 export default new Action({
   name: 'FileVisibilityAction',
   description: 'Sets a file or directory public or private on a configured storage disk.',
   method: 'PUT',
-  async handle(request: RequestInstance) {
+  async handle(request) {
     try {
+      const disk = String(request.get('disk', 'public'))
+      const denied = await requireDashboardFileDiskAccess(request, disk)
+      if (denied)
+        return denied
       const updated = await setDashboardFileVisibility({
-        disk: String(request.get('disk', 'public')),
+        disk,
         path: request.get('path'),
         visibility: request.get('visibility'),
       })

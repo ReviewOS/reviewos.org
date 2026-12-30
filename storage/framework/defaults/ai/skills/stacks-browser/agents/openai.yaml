@@ -1,0 +1,3 @@
+interface:
+  display_name: "Stacks Browser"
+  short_description: "Frontend auth/billing/API helpers."

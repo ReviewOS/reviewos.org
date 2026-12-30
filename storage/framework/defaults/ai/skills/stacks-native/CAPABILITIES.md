@@ -190,23 +190,35 @@ Retained evidence:
 
 ## queue: sqs
 
-Status: **unsupported**. Topology: managed-service.
+Status: **partial**. Topology: managed-service.
+
+Implementation: [storage/framework/core/queue/src/drivers/sqs.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/queue/src/drivers/sqs.ts).
 
 Prerequisites:
 
-- AWS SQS
+- AWS SQS credentials and queue URL/prefix
 
 Limitations:
 
-- Configuration shape is reserved; dispatch fails loudly.
+- CI validates AWS SigV4 signing and SQS JSON 1.0 requests against an injectable transport without a live AWS SQS queue.
+
+Retained evidence:
+
+- [storage/framework/core/queue/tests/laravel-parity.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/queue/tests/laravel-parity.test.ts)
 
 ## queue: memory
 
-Status: **unsupported**. Topology: in-process.
+Status: **supported**. Topology: in-process.
+
+Implementation: [storage/framework/core/queue/src/drivers/memory.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/queue/src/drivers/memory.ts).
 
 Limitations:
 
-- Reserved driver name; dispatch fails loudly.
+- Not persistent and not shared across processes.
+
+Retained evidence:
+
+- [storage/framework/core/queue/tests/laravel-parity.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/queue/tests/laravel-parity.test.ts)
 
 ## queue: beanstalkd
 
@@ -235,6 +247,20 @@ Retained evidence:
 - [storage/framework/core/cache/tests/Memory.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cache/tests/Memory.test.ts)
 - [storage/framework/core/cache/tests/ttl.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cache/tests/ttl.test.ts)
 
+## cache: lru
+
+Status: **supported**. Topology: in-process.
+
+Implementation: [storage/framework/core/cache/src/drivers/lru.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cache/src/drivers/lru.ts).
+
+Limitations:
+
+- Not shared across processes. Bounded by maxKeys: the least recently used key is evicted.
+
+Retained evidence:
+
+- [storage/framework/core/cache/tests/lru.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cache/tests/lru.test.ts)
+
 ## cache: sqlite
 
 Status: **supported**. Topology: embedded.
@@ -254,6 +280,24 @@ Retained evidence:
 - [storage/framework/core/cache/tests/sqlite-cache.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cache/tests/sqlite-cache.test.ts)
 - [storage/framework/core/cache/tests/sqlite-concurrent-open.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cache/tests/sqlite-concurrent-open.test.ts)
 - [storage/framework/core/cache/tests/tag-index-processes.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cache/tests/tag-index-processes.test.ts)
+
+## cache: database
+
+Status: **supported**. Topology: worker-and-embedded-sqlite.
+
+Implementation: [storage/framework/core/cache/src/drivers/database.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cache/src/drivers/database.ts).
+
+Prerequisites:
+
+- Configured application SQL database and cache table
+
+Limitations:
+
+- Values must be JSON-serializable. Shared across workers via the configured SQL database.
+
+Retained evidence:
+
+- [storage/framework/core/cache/tests/database-and-hardening.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cache/tests/database-and-hardening.test.ts)
 
 ## cache: redis
 
@@ -288,6 +332,20 @@ Prerequisites:
 Limitations:
 
 - No dedicated CI service matrix.
+
+## cache: failover
+
+Status: **supported**. Topology: in-process.
+
+Implementation: [storage/framework/core/cache/src/drivers/failover.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cache/src/drivers/failover.ts).
+
+Limitations:
+
+- Durability and cross-process sharing depend on the underlying configured stores.
+
+Retained evidence:
+
+- [storage/framework/core/cache/tests/flexible-memo-failover.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cache/tests/flexible-memo-failover.test.ts)
 
 ## storage: local
 
@@ -326,11 +384,12 @@ Prerequisites:
 
 Limitations:
 
-- CI covers request construction but not a live provider round trip.
+- CI covers SigV4 signing and an in-process HTTP wire round trip, not a hosted cloud bucket.
 
 Retained evidence:
 
 - [storage/framework/core/storage/tests/s3-presigned-post.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/storage/tests/s3-presigned-post.test.ts)
+- [storage/framework/core/storage/tests/s3-roundtrip.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/storage/tests/s3-roundtrip.test.ts)
 
 ## storage: bun
 
@@ -370,6 +429,42 @@ Retained evidence:
 
 - [storage/framework/core/storage/tests/azure-adapter.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/storage/tests/azure-adapter.test.ts)
 - [storage/framework/core/storage/tests/azure-signing.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/storage/tests/azure-signing.test.ts)
+
+## storage: gcs
+
+Status: **partial**. Topology: managed-object-storage.
+
+Implementation: [storage/framework/core/storage/src/adapters/gcs.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/storage/src/adapters/gcs.ts).
+
+Prerequisites:
+
+- A Google Cloud Storage bucket and service account credentials or OAuth2 access token
+
+Limitations:
+
+- CI covers OAuth2/V4 signing and REST request construction against an injectable fetch transport, not a live GCS bucket.
+
+Retained evidence:
+
+- [storage/framework/core/storage/tests/storage-features.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/storage/tests/storage-features.test.ts)
+
+## storage: sftp
+
+Status: **partial**. Topology: client-server.
+
+Implementation: [storage/framework/core/storage/src/adapters/sftp.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/storage/src/adapters/sftp.ts).
+
+Prerequisites:
+
+- An SFTP/SSH server and SSH credentials or custom SftpClientTransport
+
+Limitations:
+
+- CI validates the adapter contract against an injectable transport without a live SSH/SFTP server round trip.
+
+Retained evidence:
+
+- [storage/framework/core/storage/tests/storage-features.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/storage/tests/storage-features.test.ts)
 
 ## mail: log
 
@@ -411,11 +506,12 @@ Prerequisites:
 
 Limitations:
 
-- CI validates configuration and request behavior without a live delivery assertion.
+- CI covers a real loopback TCP RFC-5321 round trip (EHLO, AUTH, DATA, 550 bounce), not a remote mail relay.
 
 Retained evidence:
 
 - [storage/framework/core/email/tests/driver-credentials.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/email/tests/driver-credentials.test.ts)
+- [storage/framework/core/email/tests/smtp-live-roundtrip.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/email/tests/smtp-live-roundtrip.test.ts)
 
 ## mail: ses
 
@@ -507,6 +603,48 @@ Limitations:
 Retained evidence:
 
 - [storage/framework/core/email/tests/commshq-driver.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/email/tests/commshq-driver.test.ts)
+
+## mail: stacks-mail
+
+Status: **experimental**. Topology: managed-service.
+
+Implementation: [storage/framework/core/email/src/drivers/stacks-mail.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/email/src/drivers/stacks-mail.ts).
+
+Prerequisites:
+
+- Stacks Mail API credentials
+
+Limitations:
+
+- CI does not yet run a live Stacks Mail delivery assertion.
+
+## mail: failover
+
+Status: **supported**. Topology: in-process.
+
+Implementation: [storage/framework/core/email/src/drivers/failover.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/email/src/drivers/failover.ts).
+
+Limitations:
+
+- Delivery semantics depend on the underlying configured mail drivers.
+
+Retained evidence:
+
+- [storage/framework/core/email/tests/email-features.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/email/tests/email-features.test.ts)
+
+## mail: round-robin
+
+Status: **supported**. Topology: in-process.
+
+Implementation: [storage/framework/core/email/src/drivers/round-robin.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/email/src/drivers/round-robin.ts).
+
+Limitations:
+
+- Rotation state is per-process and delivery semantics depend on the underlying configured mail drivers.
+
+Retained evidence:
+
+- [storage/framework/core/email/tests/email-features.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/email/tests/email-features.test.ts)
 
 ## realtime: websocket
 
@@ -606,6 +744,90 @@ Retained evidence:
 - [storage/framework/core/realtime/tests/durable-replay-process.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/realtime/tests/durable-replay-process.test.ts)
 - [storage/framework/core/realtime/tests/durable-replay-http.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/realtime/tests/durable-replay-http.test.ts)
 
+## malware: auto
+
+Status: **partial**. Topology: client-server.
+
+Implementation: [storage/framework/core/malware/src/drivers/resolve.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/malware/src/drivers/resolve.ts).
+
+Prerequisites:
+
+- A zavd or clamd socket, or TCP 127.0.0.1:3310, for protection
+
+Limitations:
+
+- With no scanner answering it falls back to none and passes everything, warning once; production should name a driver.
+
+Retained evidence:
+
+- [storage/framework/core/malware/tests/malware.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/malware/tests/malware.test.ts)
+
+## malware: clamd
+
+Status: **partial**. Topology: client-server.
+
+Implementation: [storage/framework/core/malware/src/drivers/clamd.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/malware/src/drivers/clamd.ts).
+
+Prerequisites:
+
+- clamd or zavd over a Unix socket or TCP
+
+Limitations:
+
+- CI runs the wire protocol against a fake clamd that decodes real INSTREAM framing; a live ClamAV or zavd round trip runs only when CLAMD_SOCKET or ZAVD_SOCKET is set.
+- clamd's StreamMaxLength caps a scan independently of maxScanBytes.
+
+Retained evidence:
+
+- [storage/framework/core/malware/tests/malware.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/malware/tests/malware.test.ts)
+- [storage/framework/core/storage/tests/malware-stream.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/storage/tests/malware-stream.test.ts)
+
+## malware: guardian
+
+Status: **experimental**. Topology: client-server.
+
+Implementation: [storage/framework/core/malware/src/drivers/resolve.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/malware/src/drivers/resolve.ts).
+
+Prerequisites:
+
+- zavd listening on guardian.socket
+
+Limitations:
+
+- Scans through the zavd socket; the in-process engine (@zig-utils/anti-virus over bun:ffi) is not wired until that package ships.
+
+Retained evidence:
+
+- [storage/framework/core/malware/tests/malware.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/malware/tests/malware.test.ts)
+
+## malware: eicar
+
+Status: **supported**. Topology: in-process.
+
+Implementation: [storage/framework/core/malware/src/drivers/simple.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/malware/src/drivers/simple.ts).
+
+Limitations:
+
+- Detects only the EICAR test file. For tests and local development, not protection.
+
+Retained evidence:
+
+- [storage/framework/core/malware/tests/malware.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/malware/tests/malware.test.ts)
+
+## malware: none
+
+Status: **supported**. Topology: in-process.
+
+Implementation: [storage/framework/core/malware/src/drivers/simple.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/malware/src/drivers/simple.ts).
+
+Limitations:
+
+- Scanning is off: every input is clean.
+
+Retained evidence:
+
+- [storage/framework/core/malware/tests/malware.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/malware/tests/malware.test.ts)
+
 ## deploy: ts-cloud-hetzner
 
 Status: **experimental**. Topology: hetzner-vm-systemd-rpx.
@@ -647,6 +869,64 @@ Limitations:
 Retained evidence:
 
 - [storage/framework/core/buddy/tests/deploy-ssh-target.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/buddy/tests/deploy-ssh-target.test.ts)
+
+## deploy: aws-shield-advanced
+
+Status: **experimental**. Topology: managed-service.
+
+Implementation: [storage/framework/core/cloud/src/drivers/aws-shield.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cloud/src/drivers/aws-shield.ts).
+
+Prerequisites:
+
+- Active AWS Shield Advanced organization/account subscription
+- AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY with shield:* permissions
+
+Limitations:
+
+- AWS Shield Standard is free and automatic on CloudFront, Route 53, ALB, and Elastic IPs without this driver.
+- No live AWS Shield Advanced subscription ($3,000/month) is exercised in CI; verified via signed JSON-RPC contract tests.
+
+Retained evidence:
+
+- [storage/framework/core/cloud/tests/aws-shield.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cloud/tests/aws-shield.test.ts)
+
+## deploy: forge
+
+Status: **experimental**. Topology: managed-service.
+
+Implementation: [storage/framework/core/cloud/src/drivers/forge.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cloud/src/drivers/forge.ts).
+
+Prerequisites:
+
+- Laravel Forge account and FORGE_API_TOKEN
+
+Limitations:
+
+- Forge owns server provisioning and PHP-oriented deploy scripts; use toSshDeployTarget() with ts-cloud-ssh for declarative Stacks deploys.
+- No live Laravel Forge account is exercised in CI; verified via REST v1 contract tests.
+
+Retained evidence:
+
+- [storage/framework/core/cloud/tests/forge.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cloud/tests/forge.test.ts)
+
+## deploy: fastly
+
+Status: **experimental**. Topology: managed-service.
+
+Implementation: [storage/framework/core/cloud/src/drivers/fastly.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cloud/src/drivers/fastly.ts).
+
+Prerequisites:
+
+- Fastly account, FASTLY_API_KEY, and FASTLY_SERVICE_ID (or declarative reconcileService)
+
+Limitations:
+
+- Fronts origins on any cloud or SSH provider independently of the compute provider.
+- No live Fastly account is exercised in CI; verified via REST and purge contract tests.
+
+Retained evidence:
+
+- [storage/framework/core/cloud/tests/fastly.test.ts](https://github.com/stacksjs/stacks/blob/main/storage/framework/core/cloud/tests/fastly.test.ts)
 
 ## Optional application bundles
 

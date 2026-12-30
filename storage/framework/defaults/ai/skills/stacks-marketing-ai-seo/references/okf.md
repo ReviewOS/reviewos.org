@@ -2,6 +2,16 @@
 
 Google's v0.1 markdown spec for representing site content as an agent-readable bundle. Introduced on the [Google Cloud blog](https://cloud.google.com/blog/products/data-analytics/how-the-open-knowledge-format-can-improve-data-sharing) on 2026-06-12 and shipped inside Knowledge Catalog.
 
+## Contents
+- [What it is](#what-it-is)
+- [Honest framing](#honest-framing)
+- [What it does for AI search today](#what-it-does-for-ai-search-today)
+- [Where OKF fits in the agent-readable stack](#where-okf-fits-in-the-agent-readable-stack)
+- [How to ship one](#how-to-ship-one)
+- [Hosting & discovery](#hosting--discovery)
+- [When to skip](#when-to-skip)
+- [What to watch](#what-to-watch)
+
 ## What it is
 
 OKF is a directory of cross-linked markdown files. Each file has:
@@ -53,9 +63,9 @@ A secondary benefit that pays off today regardless: **generating the bundle is i
 | `sitemap.xml` | Tells a crawler which URLs exist |
 | `robots.txt` (with AI bot rules) | Permits or blocks AI crawlers |
 | `llms.txt` | Points an agent at the handful of pages you most want read |
-| `/stacks-marketing-pricing.md` | Structured pricing for agent-buyer comparisons |
+| `/pricing.md` | Structured pricing for agent-buyer comparisons |
 | **`/okf/` bundle** | Hands over the content itself as cross-linked concepts |
-| Schema markup | Per-page structured data (Article, FAQPage, Product, etc.) |
+| Schema markup | Per-page structured data (Article, Organization, Product, etc.) |
 
 These stack rather than compete. `llms.txt` is a signpost, OKF is the library.
 

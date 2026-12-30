@@ -143,7 +143,19 @@ export const ciStore = defineStore('ci', () => {
 
   const tabRunners = derived(() => runners()[activeTab()] ?? { running: 0, queued: 0, cap: 0 })
 
+  let sessionGeneration = 0
+  let loadSeq = 0
+  let sessionAbort: AbortController | null = null
+
+  function currentSignal(): AbortSignal | undefined {
+    if (!sessionAbort && typeof AbortController !== 'undefined')
+      sessionAbort = new AbortController()
+    return sessionAbort?.signal
+  }
+
   async function load(): Promise<void> {
+    const gen = sessionGeneration
+    const req = ++loadSeq
     loading.set(true)
     error.set('')
     try {
@@ -153,7 +165,10 @@ export const ciStore = defineStore('ci', () => {
         fetchedAt: string
         disabled?: boolean
         error?: string
-      }>('/api/dashboard/ci/status')
+      }>('/api/dashboard/ci/status', { signal: currentSignal() })
+
+      if (gen !== sessionGeneration || req !== loadSeq)
+        return
 
       if (data.disabled) {
         disabled.set(true)
@@ -181,10 +196,13 @@ export const ciStore = defineStore('ci', () => {
         activeTab.set(firstOrg)
     }
     catch (e) {
+      if (gen !== sessionGeneration || req !== loadSeq || (e instanceof Error && e.name === 'AbortError'))
+        return
       error.set(e instanceof Error ? e.message : String(e))
     }
     finally {
-      loading.set(false)
+      if (gen === sessionGeneration && req === loadSeq)
+        loading.set(false)
     }
   }
 
@@ -197,7 +215,15 @@ export const ciStore = defineStore('ci', () => {
 
   // ─── Drilldown actions ──────────────────────────────────────────
 
+  let drilldownRequest = 0
+  let drilldownAbort: AbortController | null = null
+  const inFlightJobRuns = new Set<number>()
+
   async function openDrilldown(repo: { owner: string, name: string, fullName: string }): Promise<void> {
+    const req = ++drilldownRequest
+    inFlightJobRuns.clear()
+    drilldownAbort?.abort()
+    drilldownAbort = typeof AbortController !== 'undefined' ? new AbortController() : null
     drilldown.set({ owner: repo.owner, name: repo.name, fullName: repo.fullName })
     drilldownRuns.set([])
     drilldownJobsByRunId.set({})
@@ -207,23 +233,34 @@ export const ciStore = defineStore('ci', () => {
     try {
       const data = await dashboardApi<{ runs?: WorkflowRun[], error?: string, disabled?: boolean }>(
         `/api/dashboard/ci/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/runs?limit=20`,
+        { signal: drilldownAbort?.signal },
       )
+      if (req !== drilldownRequest)
+        return
       if (data.error)
         throw new Error(data.error)
       drilldownRuns.set(data.runs ?? [])
     }
     catch (e) {
+      if (req !== drilldownRequest || (e instanceof Error && e.name === 'AbortError'))
+        return
       drilldownError.set(e instanceof Error ? e.message : String(e))
     }
     finally {
-      loadingDrilldown.set(false)
+      if (req === drilldownRequest)
+        loadingDrilldown.set(false)
     }
   }
 
   function closeDrilldown(): void {
+    drilldownRequest++
+    inFlightJobRuns.clear()
+    drilldownAbort?.abort()
+    drilldownAbort = null
     drilldown.set(null)
     drilldownRuns.set([])
     drilldownJobsByRunId.set({})
+    loadingJobsForRunId.set(null)
     expandedRunId.set(null)
     drilldownError.set(null)
   }
@@ -235,6 +272,7 @@ export const ciStore = defineStore('ci', () => {
     if (!force && runnerHistoryByOrg()[org] !== undefined) return
     if (loadingRunnerHistory()[org]) return
 
+    const gen = sessionGeneration
     loadingRunnerHistory.set({ ...loadingRunnerHistory(), [org]: true })
     runnerHistoryErrors.set({ ...runnerHistoryErrors(), [org]: '' })
     try {
@@ -242,7 +280,9 @@ export const ciStore = defineStore('ci', () => {
         samples?: Array<{ queued: number, sampledAt: string }>
         error?: string
         disabled?: boolean
-      }>(`/api/dashboard/ci/runner-history?org=${encodeURIComponent(org)}`)
+      }>(`/api/dashboard/ci/runner-history?org=${encodeURIComponent(org)}`, { signal: currentSignal() })
+      if (gen !== sessionGeneration)
+        return
       if (data.disabled) {
         runnerHistoryByOrg.set({ ...runnerHistoryByOrg(), [org]: [] })
         return
@@ -255,13 +295,16 @@ export const ciStore = defineStore('ci', () => {
       })
     }
     catch (e) {
+      if (gen !== sessionGeneration || (e instanceof Error && e.name === 'AbortError'))
+        return
       runnerHistoryErrors.set({
         ...runnerHistoryErrors(),
         [org]: e instanceof Error ? e.message : 'Runner history could not be loaded.',
       })
     }
     finally {
-      loadingRunnerHistory.set({ ...loadingRunnerHistory(), [org]: false })
+      if (gen === sessionGeneration)
+        loadingRunnerHistory.set({ ...loadingRunnerHistory(), [org]: false })
     }
   }
 
@@ -273,33 +316,65 @@ export const ciStore = defineStore('ci', () => {
     }
     expandedRunId.set(runId)
 
-    // Already cached? Don't re-fetch.
-    if (drilldownJobsByRunId()[runId])
+    // Already cached or currently fetching? Don't re-fetch.
+    if (drilldownJobsByRunId()[runId] || inFlightJobRuns.has(runId))
       return
 
     const target = drilldown()
     if (!target) return
+    const gen = sessionGeneration
+    const req = drilldownRequest
 
+    inFlightJobRuns.add(runId)
     loadingJobsForRunId.set(runId)
     try {
       const data = await dashboardApi<{ jobs?: WorkflowJob[], error?: string }>(
         `/api/dashboard/ci/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.name)}/runs/${runId}/jobs`,
+        { signal: drilldownAbort?.signal },
       )
+      if (gen !== sessionGeneration || req !== drilldownRequest)
+        return
       if (data.error)
         throw new Error(data.error)
       drilldownJobsByRunId.set({ ...drilldownJobsByRunId(), [runId]: data.jobs ?? [] })
     }
     catch (e) {
-      // Set empty list on error so the row shows "no jobs" rather
-      // than spinning forever. The outer drawer error surface picks
-      // up the failure message instead.
-      drilldownJobsByRunId.set({ ...drilldownJobsByRunId(), [runId]: [] })
+      if (gen !== sessionGeneration || req !== drilldownRequest || (e instanceof Error && e.name === 'AbortError'))
+        return
+      // Leave the run uncached so expanding it again retries the request.
       drilldownError.set(e instanceof Error ? e.message : String(e))
     }
     finally {
-      if (loadingJobsForRunId() === runId)
+      inFlightJobRuns.delete(runId)
+      if (gen === sessionGeneration && req === drilldownRequest && loadingJobsForRunId() === runId)
         loadingJobsForRunId.set(null)
     }
+  }
+
+  function reset(): void {
+    sessionGeneration++
+    loadSeq++
+    sessionAbort?.abort()
+    sessionAbort = null
+    closeDrilldown()
+    allRepos.set([])
+    runners.set({})
+    orgs.set([])
+    error.set('')
+    disabled.set(false)
+    lastFetched.set(null)
+    runnerHistoryByOrg.set({})
+    loadingRunnerHistory.set({})
+    runnerHistoryErrors.set({})
+    loading.set(false)
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    const g = globalThis as typeof globalThis & { __stacksCiAuthListener?: () => void }
+    if (g.__stacksCiAuthListener)
+      window.removeEventListener('stacks:auth-changed', g.__stacksCiAuthListener)
+    g.__stacksCiAuthListener = reset
+    window.addEventListener('stacks:auth-changed', reset)
   }
 
   return {
@@ -334,6 +409,7 @@ export const ciStore = defineStore('ci', () => {
     loadingRunnerHistory,
     runnerHistoryErrors,
     loadRunnerHistory,
+    reset,
   }
 }, {
   persist: {

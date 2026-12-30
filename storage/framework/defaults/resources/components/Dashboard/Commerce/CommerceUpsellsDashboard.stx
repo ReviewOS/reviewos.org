@@ -1,3 +1,4 @@
+@import('../UI/Button', '../UI/Select', '../UI/ErrorBanner')
 <script client>
 import type { UpsellOfferRecord, UpsellSummary } from '../../../../app/Actions/Dashboard/Commerce/upsell-offer-records'
 import { formatCurrency } from '@stacksjs/commerce/money'
@@ -105,12 +106,14 @@ function closeDialog(): void {
 }
 
 async function saveOffer(payload: Record<string, unknown>): Promise<void> {
+  if (saving())
+    return
   const current = editingRecord()
   const editing = dialogMode() === 'edit' && current !== null
   saving.set(true)
   validationErrors.set({})
   try {
-    await dashboardApi(editing ? `/api/dashboard/commerce/upsells/${current.id}` : '/api/dashboard/commerce/upsells', {
+    await dashboardApi(editing ? `/api/dashboard/commerce/upsells/${encodeURIComponent(String(current.id))}` : '/api/dashboard/commerce/upsells', {
       method: editing ? 'PATCH' : 'POST',
       body: payload,
     })
@@ -148,11 +151,11 @@ function closeDelete(): void {
 
 async function deleteOffer(): Promise<void> {
   const current = deletingRecord()
-  if (!current)
+  if (!current || deleting())
     return
   deleting.set(true)
   try {
-    await dashboardApi(`/api/dashboard/commerce/upsells/${current.id}`, { method: 'DELETE' })
+    await dashboardApi(`/api/dashboard/commerce/upsells/${encodeURIComponent(String(current.id))}`, { method: 'DELETE' })
     deletingRecord.set(null)
     detailsRecord.set(null)
     pushToast('success', 'Offer deleted', { detail: current.name })
@@ -174,16 +177,16 @@ onMount(() => {
 <div class="flex flex-col gap-6">
   <PageHeader title="Upsells" description="One-time, discounted offers on the order confirmation page. Accepting adds the items to the order just placed, with no second checkout.">
   <div class="flex flex-wrap gap-2">
-    <Button variant="secondary" :loading="loading()" @click="load()"><span :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>Refresh</Button>
-    <Button @click="openAdd()"><span class="h-4 w-4 i-hugeicons-add-01"></span>Add offer</Button>
+    <Button variant="secondary" :loading="loading()" @click="load()"><span aria-hidden="true" :if="!loading()" class="h-4 w-4 i-hugeicons-refresh"></span>Refresh</Button>
+    <Button @click="openAdd()"><span aria-hidden="true" class="h-4 w-4 i-hugeicons-add-01"></span>Add offer</Button>
   </div>
   </PageHeader>
 
-  <div :if="loadError()" class="p-4 text-red-700 text-sm dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 rounded-lg dark:border-red-900">{{ loadError() }}</div>
+  <ErrorBanner :message="loadError()" :loading="loading()" @retry="load()" />
 
   <MetricCards label="Upsell metrics" columns="grid-cols-2 lg:grid-cols-4" :items="metricCards()" />
 
-  <section :if="summary().top.length > 0" aria-label="Best offers" class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
+  <section :if="summary().top.length > 0" aria-label="Best offers" data-dashboard-card="default" class="p-4 bg-white dark:bg-neutral-800 border border-gray-200 rounded-lg dark:border-neutral-700">
     <h2 class="font-semibold text-gray-900 text-sm dark:text-white">Best offers</h2>
     <ol class="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 mt-3">
       <li :for="(entry, index) in summary().top" :key="entry.id" class="flex gap-3 items-baseline">
