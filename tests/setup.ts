@@ -50,6 +50,8 @@ Bun.env.MAIL_MAILER = 'smtp'
 Bun.env.MAIL_DRIVER = 'smtp'
 Bun.env.MAIL_HOST = '127.0.0.1'
 Bun.env.MAIL_PORT = '1'
+// Stacks captures mail in memory during tests, where every send succeeds.
+Bun.env.STACKS_TEST_MAIL = 'configured'
 
 // A run-local hook secret, when the checkout has not configured one. An empty
 // secret deliberately disables the post-receive endpoint (a default secret is
