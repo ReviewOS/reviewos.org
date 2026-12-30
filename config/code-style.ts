@@ -1,5 +1,14 @@
 import type { PickierOptions } from 'pickier'
 
+/** Hand-written migrations that ran in production before the rule against them existed. */
+const migrationsAlreadyRun = [
+  '0000000077-alter-password_resets-columns.sql',
+  '0000000207-alter-deployments-columns.sql',
+  '0000000300-alter-repository-cascades.sql',
+  '0000000352-alter-repositories-malware_scan_policy.sql',
+  '0000000149-alter-repositories-malware_scan_policy.sql',
+]
+
 const config: PickierOptions = {
   format: {
     extensions: ['ts', 'js', 'stx', 'json', 'yaml', 'md'],
@@ -15,6 +24,8 @@ const config: PickierOptions = {
   },
 
   pluginRules: {
+    // Schema changes come from the models.
+    'pickier/no-handrolled-migrations': ['error', { allow: migrationsAlreadyRun }],
     // Disable regexp rules that cause false positives on route definitions
     'regexp/no-unused-capturing-group': 'off',
     'regexp/no-super-linear-backtracking': 'off',
@@ -82,6 +93,8 @@ const config: PickierOptions = {
     '**/temp/**',
     // Build caches and vendored deps — never user-editable source
     '**/cache/**',
+    // Stacks' own files. An upgrade replaces them, so a fix here would not last.
+    '**/storage/framework/defaults/**',
     '**/storage/framework/cache/**',
     '**/storage/framework/auto-imports/**',
     // The generated auto-import declarations, which are the same category as

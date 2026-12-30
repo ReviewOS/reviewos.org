@@ -74,6 +74,8 @@ function mirrorFor(request: any): { path: string } | null {
  * it turns into "the reference does not exist", which sends somebody looking at
  * their workflow instead of at the mirror.
  */
+// Git's own wire protocol, streamed: kept whole next to its route.
+// pickier-disable-next-line pickier/no-inline-route-handlers
 route.get('/actions/{host}/{owner}/{repository}/info/refs', async (request: any) => {
   const url = new URL(request.url)
   const service = url.searchParams.get('service')
@@ -126,6 +128,8 @@ route.get('/actions/{host}/{owner}/{repository}/info/refs', async (request: any)
 }).skipCsrf().middleware('throttle:300,1m')
 
 /** The fetch itself. */
+// Git's own wire protocol, streamed: kept whole next to its route.
+// pickier-disable-next-line pickier/no-inline-route-handlers
 route.post('/actions/{host}/{owner}/{repository}/git-upload-pack', async (request: any) => {
   const mirror = mirrorFor(request)
 

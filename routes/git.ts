@@ -412,6 +412,8 @@ async function carriesMergeCommit(
  * actually happened, and the honest test is whether the commit the branch used
  * to point at is still reachable from the one it now points at.
  */
+// Git's own wire protocol, streamed: kept whole next to its route.
+// pickier-disable-next-line pickier/no-inline-route-handlers
 route.post(GATE_ENDPOINT, async (request: any) => {
   const secret = hookSecret()
   if (!secret)
@@ -893,6 +895,8 @@ async function scanPushed(
  * walking the commits of a large push takes longer than anybody should stand at
  * a prompt for.
  */
+// Git's own wire protocol, streamed: kept whole next to its route.
+// pickier-disable-next-line pickier/no-inline-route-handlers
 route.post(HOOK_ENDPOINT, async (request: any) => {
   const secret = hookSecret()
   if (!secret)
