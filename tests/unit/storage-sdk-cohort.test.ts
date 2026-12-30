@@ -5,13 +5,19 @@ import { resolve } from 'node:path'
 const root = resolve(import.meta.dir, '../..')
 const manifest = (path: string) => JSON.parse(readFileSync(resolve(root, path), 'utf8'))
 
-test('the installed storage SDK matches its declaration and override', () => {
-  // Bun honors overrides before dependencies. A partial bump otherwise installs
-  // an older SDK successfully, even with an exact dependency declaration.
+test('the storage SDK is the one Stacks supplies, with its own parts', () => {
+  // Bun honors overrides before dependencies, so a pin left here would hold
+  // back the SDK, or one part of it, through every Stacks upgrade.
   const application = manifest('package.json')
-  const declared = application.dependencies['@stacksjs/ts-cloud']
-  expect(declared).toMatch(/^\d+\.\d+\.\d+$/)
-  expect(application.overrides['@stacksjs/ts-cloud']).toBe(declared)
-  expect(manifest('node_modules/@stacksjs/ts-cloud/package.json').version).toBe(declared)
-  expect(manifest('node_modules/@ts-cloud/core/package.json').version).toBe(declared)
+  const parts = ['@stacksjs/ts-cloud', '@ts-cloud/core', '@ts-cloud/aws-types']
+  for (const name of parts) {
+    expect(application.dependencies[name]).toBeUndefined()
+    expect(application.overrides[name]).toBeUndefined()
+  }
+
+  const installed = manifest('node_modules/@stacksjs/ts-cloud/package.json').version
+  const wanted = manifest('node_modules/stacks/package.json').dependencies['@stacksjs/ts-cloud']
+  expect(Bun.semver.satisfies(installed, wanted)).toBe(true)
+  for (const name of parts)
+    expect(manifest(`node_modules/${name}/package.json`).version).toBe(installed)
 })
